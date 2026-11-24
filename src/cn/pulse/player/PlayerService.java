@@ -93,6 +93,24 @@ public class PlayerService extends Service {
   if(savedPosition>0)issueSeek();else startWhenReady();savePlayback();
  }
  private void setSource(int ticket,AudioPlayer target,String source,Map<String,String> headers){
+  if(ticket!=generation)return;
+  if(UsbExclusive.enabled(this) && UsbExclusive.platformSupported()){
+   status="正在准备 USB 独占输出…";update();
+   resolver.execute(()->{int rate=UsbExclusive.probeRate(this,source,headers);main.post(()->{if(ticket!=generation || player!=target)return;usbStatus=UsbExclusive.apply(audio,rate);status="正在载入…";openSource(ticket,target,source,headers);});});
+   return;
+  }
+  openSource(ticket,target,source,headers);
+ }
+ private String usbStatus="";
+ public String usbStatus(){return usbStatus;}
+ /** Toggling the USB output re-opens the current song at the same position so the new output takes effect. */
+ public void outputModeChanged(){
+  if(!UsbExclusive.enabled(this)){UsbExclusive.clear(audio);usbStatus="";}
+  if(current()==null || (!ready && !loading))return;
+  boolean continuing=playWhenReady;int at=position(),length=savedDuration;resetPlayer();savedPosition=at;savedDuration=length;
+  if(continuing)load(index,at);else{status="输出已切换，点播放继续";savePlayback();update();}
+ }
+ private void openSource(int ticket,AudioPlayer target,String source,Map<String,String> headers){
   if(ticket!=generation)return;try{mediaSource=source;mediaHeaders=headers;target.source(this,source,headers);target.prepare();}catch(Exception e){loadError(ticket,"无法打开音频，请重新导入或检查链接");}
  }
  private void loadError(int ticket,String message){if(ticket!=generation)return;generation++;releaseAnalysis();ready=false;loading=false;seeking=false;playWhenReady=false;resumeFocus=false;mediaSource=null;if(player!=null){player.release();player=null;}status=message;savePlayback();update();}
@@ -201,5 +219,5 @@ public class PlayerService extends Service {
   if(foreground)((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(1,notification());
  }
  public void onTaskRemoved(Intent root){savePlayback();super.onTaskRemoved(root);}
- public void onDestroy(){savePlayback();main.removeCallbacks(checkpoint);listeners.clear();analysisOwners.clear();releaseAnalysis();generation++;resolver.shutdownNow();unregisterReceiver(noisy);audio.abandonAudioFocusRequest(focus);if(player!=null)player.release();session.release();super.onDestroy();}
+ public void onDestroy(){savePlayback();main.removeCallbacks(checkpoint);listeners.clear();analysisOwners.clear();releaseAnalysis();generation++;resolver.shutdownNow();UsbExclusive.clear(audio);unregisterReceiver(noisy);audio.abandonAudioFocusRequest(focus);if(player!=null)player.release();session.release();super.onDestroy();}
 }
