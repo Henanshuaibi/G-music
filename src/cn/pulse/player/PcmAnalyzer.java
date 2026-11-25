@@ -63,12 +63,12 @@ public final class PcmAnalyzer implements AutoCloseable {
     if(output==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){MediaFormat f=codec.getOutputFormat();rate=f.getInteger(MediaFormat.KEY_SAMPLE_RATE);channels=f.getInteger(MediaFormat.KEY_CHANNEL_COUNT);encoding=f.containsKey(MediaFormat.KEY_PCM_ENCODING)?f.getInteger(MediaFormat.KEY_PCM_ENCODING):AudioFormat.ENCODING_PCM_16BIT;}
     else if(output>=0){
      ByteBuffer b=codec.getOutputBuffer(output).order(ByteOrder.LITTLE_ENDIAN);b.position(info.offset);b.limit(info.offset+info.size);
-     int bytes=encoding==AudioFormat.ENCODING_PCM_FLOAT?4:encoding==AudioFormat.ENCODING_PCM_8BIT?1:2;
-     if(encoding!=AudioFormat.ENCODING_PCM_FLOAT && encoding!=AudioFormat.ENCODING_PCM_16BIT && encoding!=AudioFormat.ENCODING_PCM_8BIT)throw new IllegalStateException("不支持该音频采样格式");
+     int bytes=encoding==AudioFormat.ENCODING_PCM_FLOAT || encoding==AudioFormat.ENCODING_PCM_32BIT?4:encoding==AudioFormat.ENCODING_PCM_24BIT_PACKED?3:encoding==AudioFormat.ENCODING_PCM_8BIT?1:2;
+     if(encoding!=AudioFormat.ENCODING_PCM_FLOAT && encoding!=AudioFormat.ENCODING_PCM_32BIT && encoding!=AudioFormat.ENCODING_PCM_24BIT_PACKED && encoding!=AudioFormat.ENCODING_PCM_16BIT && encoding!=AudioFormat.ENCODING_PCM_8BIT)throw new IllegalStateException("不支持该音频采样格式");
      int frame=0;
      while(b.remaining()>=channels*bytes){
       if(count==0)packetTime=info.presentationTimeUs/1000+frame*1000L/rate;
-      float value=0;for(int ch=0;ch<channels;ch++)value+=encoding==AudioFormat.ENCODING_PCM_FLOAT?b.getFloat():encoding==AudioFormat.ENCODING_PCM_8BIT?((b.get()&255)-128)/128f:b.getShort()/32768f;
+      float value=0;for(int ch=0;ch<channels;ch++)value+=encoding==AudioFormat.ENCODING_PCM_FLOAT?b.getFloat():encoding==AudioFormat.ENCODING_PCM_32BIT?b.getInt()/2147483648f:encoding==AudioFormat.ENCODING_PCM_24BIT_PACKED?((b.get()&255)|((b.get()&255)<<8)|(b.get()<<16))/8388608f:encoding==AudioFormat.ENCODING_PCM_8BIT?((b.get()&255)-128)/128f:b.getShort()/32768f;
       mono[count++]=value/channels;frame++;
       if(count==mono.length){
        // Keep roughly 50 analysis windows per second at every sample rate.

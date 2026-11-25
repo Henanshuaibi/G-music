@@ -1,0 +1,580 @@
+#include <stdint.h>
+#include <stddef.h>
+#include <stdatomic.h>
+#include <jni.h>
+
+/* Android Bionic LP64 libc declarations (linked directly against /system/lib64/libc.so) */
+typedef long pthread_t;
+typedef struct { int32_t __private[10]; } pthread_mutex_t;
+
+extern void *malloc(size_t size);
+extern void *calloc(size_t nmemb, size_t size);
+extern void free(void *ptr);
+extern void *memcpy(void *dst, const void *src, size_t n);
+extern void *memset(void *s, int c, size_t n);
+extern int ioctl(int fd, int op, ...);
+extern int *__errno(void);
+extern int pthread_create(pthread_t *thread, const void *attr, void *(*start_routine)(void *), void *arg);
+extern int pthread_join(pthread_t thread, void **retval);
+extern int pthread_mutex_init(pthread_mutex_t *mutex, const void *attr);
+extern int pthread_mutex_destroy(pthread_mutex_t *mutex);
+extern int pthread_mutex_lock(pthread_mutex_t *mutex);
+extern int pthread_mutex_unlock(pthread_mutex_t *mutex);
+extern int setpriority(int which, int who, int prio);
+struct gmusic_timespec { long tv_sec; long tv_nsec; };
+extern int nanosleep(const struct gmusic_timespec *req, struct gmusic_timespec *rem);
+
+#define GM_ERRNO (*__errno())
+#define GM_EINTR 4
+#define GM_EAGAIN 11
+#define GM_ENODEV 19
+#define GM_ESHUTDOWN 108
+
+#define _GM_IOC(dir,type,nr,size) (((unsigned int)(dir) << 30) | ((unsigned int)(type) << 8) | ((unsigned int)(nr)) | ((unsigned int)(size) << 16))
+#define _GM_IO(type,nr) _GM_IOC(0U, (type), (nr), 0U)
+#define _GM_IOR(type,nr,sz) _GM_IOC(2U, (type), (nr), sizeof(sz))
+#define _GM_IOW(type,nr,sz) _GM_IOC(1U, (type), (nr), sizeof(sz))
+#define _GM_IOWR(type,nr,sz) _GM_IOC(3U, (type), (nr), sizeof(sz))
+
+struct usbdevfs_setinterface {
+    unsigned int interface;
+    unsigned int altsetting;
+};
+
+struct usbdevfs_iso_packet_desc {
+    unsigned int length;
+    unsigned int actual_length;
+    unsigned int status;
+};
+
+struct usbdevfs_urb {
+    unsigned char type;
+    unsigned char endpoint;
+    int status;
+    unsigned int flags;
+    void *buffer;
+    int buffer_length;
+    int actual_length;
+    int start_frame;
+    union {
+        int number_of_packets;
+        unsigned int stream_id;
+    };
+    int error_count;
+    unsigned int signr;
+    void *usercontext;
+    struct usbdevfs_iso_packet_desc iso_frame_desc[];
+};
+
+struct usbdevfs_ioctl {
+    int ifno;
+    int ioctl_code;
+    void *data;
+};
+
+#define USBDEVFS_MAXDRIVERNAME 255
+struct usbdevfs_disconnect_claim {
+    unsigned int interface;
+    unsigned int flags;
+    char driver[USBDEVFS_MAXDRIVERNAME + 1];
+};
+
+#define USBDEVFS_URB_ISO_ASAP 0x02
+#define USBDEVFS_URB_TYPE_ISO 0
+
+#define USBDEVFS_SETINTERFACE     ((int)_GM_IOR('U', 4, struct usbdevfs_setinterface))
+#define USBDEVFS_SUBMITURB        ((int)_GM_IOR('U', 10, struct usbdevfs_urb))
+#define USBDEVFS_DISCARDURB       ((int)_GM_IO('U', 11))
+#define USBDEVFS_REAPURB          ((int)_GM_IOW('U', 12, void *))
+#define USBDEVFS_REAPURBNDELAY    ((int)_GM_IOW('U', 13, void *))
+#define USBDEVFS_CLAIMINTERFACE   ((int)_GM_IOR('U', 15, unsigned int))
+#define USBDEVFS_RELEASEINTERFACE ((int)_GM_IOR('U', 16, unsigned int))
+#define USBDEVFS_IOCTL            ((int)_GM_IOWR('U', 18, struct usbdevfs_ioctl))
+#define USBDEVFS_CLEAR_HALT       ((int)_GM_IOR('U', 21, unsigned int))
+#define USBDEVFS_DISCONNECT       ((int)_GM_IO('U', 22))
+#define USBDEVFS_CONNECT          ((int)_GM_IO('U', 23))
+#define USBDEVFS_DISCONNECT_CLAIM ((int)_GM_IOR('U', 27, struct usbdevfs_disconnect_claim))
+#define USBDEVFS_GET_SPEED        ((int)_GM_IO('U', 31))
+#define USBDEVFS_FORBID_SUSPEND   ((int)_GM_IO('U', 33))
+#define USBDEVFS_ALLOW_SUSPEND    ((int)_GM_IO('U', 34))
+
+#define NUM_OUT_URBS 8
+#define NUM_FB_URBS 2
+#define FB_TAG_BASE 0xFB00
+
+typedef struct {
+    int fd;
+    int ep_out;
+    int ep_fb_in;
+    int nominal_rate;
+    int frame_bytes;
+    int max_pkt_bytes;
+    int max_frames_per_pkt;
+    int packets_per_sec;
+    int pkts_per_urb;
+
+    uint8_t *ring;
+    int ring_cap_frames;
+    int ring_read;
+    int ring_write;
+    int ring_count;
+    pthread_mutex_t ring_lock;
+
+    uint64_t rate_rem;
+    atomic_int playing;
+    atomic_int stopping;
+    atomic_int error_code;
+    atomic_int feedback_rate;
+    atomic_llong played_frames;
+
+    struct usbdevfs_urb *out_urbs[NUM_OUT_URBS];
+    uint8_t *out_bufs[NUM_OUT_URBS];
+    int out_submitted[NUM_OUT_URBS];
+
+    struct usbdevfs_urb *fb_urbs[NUM_FB_URBS];
+    uint8_t *fb_bufs[NUM_FB_URBS];
+    int fb_submitted[NUM_FB_URBS];
+
+    pthread_t thread;
+    int thread_started;
+} UacStream;
+
+static int claim_interface_force(int fd, int ifno) {
+    if (ifno < 0) return 0;
+    struct usbdevfs_disconnect_claim dc;
+    memset(&dc, 0, sizeof(dc));
+    dc.interface = (unsigned int)ifno;
+    dc.flags = 0;
+    if (ioctl(fd, USBDEVFS_DISCONNECT_CLAIM, &dc) == 0) return 0;
+
+    struct usbdevfs_ioctl dis;
+    dis.ifno = ifno;
+    dis.ioctl_code = USBDEVFS_DISCONNECT;
+    dis.data = NULL;
+    ioctl(fd, USBDEVFS_IOCTL, &dis);
+
+    unsigned int u = (unsigned int)ifno;
+    if (ioctl(fd, USBDEVFS_CLAIMINTERFACE, &u) == 0) return 0;
+    return -GM_ERRNO;
+}
+
+static void release_and_reconnect(int fd, int ifno) {
+    if (ifno < 0) return;
+    unsigned int u = (unsigned int)ifno;
+    ioctl(fd, USBDEVFS_RELEASEINTERFACE, &u);
+    struct usbdevfs_ioctl conn;
+    conn.ifno = ifno;
+    conn.ioctl_code = USBDEVFS_CONNECT;
+    conn.data = NULL;
+    ioctl(fd, USBDEVFS_IOCTL, &conn);
+}
+
+static void fill_out_urb(UacStream *s, struct usbdevfs_urb *urb) {
+    int eff_rate = atomic_load(&s->feedback_rate);
+    if (eff_rate <= 0) eff_rate = s->nominal_rate;
+    int is_playing = atomic_load(&s->playing);
+    int fb = s->frame_bytes;
+    uint8_t *base = (uint8_t *)urb->buffer;
+    int tot_bytes = 0;
+    long long consumed_total = 0;
+
+    pthread_mutex_lock(&s->ring_lock);
+    for (int p = 0; p < s->pkts_per_urb; p++) {
+        s->rate_rem += (uint64_t)eff_rate;
+        int frames = (int)(s->rate_rem / (uint64_t)s->packets_per_sec);
+        s->rate_rem %= (uint64_t)s->packets_per_sec;
+        if (frames > s->max_frames_per_pkt) frames = s->max_frames_per_pkt;
+
+        uint8_t *dst = base + tot_bytes;
+        int pkt_bytes = frames * fb;
+
+        if (is_playing && frames > 0 && s->ring_count > 0) {
+            int take = frames < s->ring_count ? frames : s->ring_count;
+            int first = s->ring_cap_frames - s->ring_read;
+            if (first > take) first = take;
+            memcpy(dst, s->ring + (size_t)s->ring_read * fb, (size_t)first * fb);
+            int second = take - first;
+            if (second > 0) {
+                memcpy(dst + (size_t)first * fb, s->ring, (size_t)second * fb);
+            }
+            s->ring_read = (s->ring_read + take) % s->ring_cap_frames;
+            s->ring_count -= take;
+            consumed_total += take;
+            if (take < frames) {
+                memset(dst + (size_t)take * fb, 0, (size_t)(frames - take) * fb);
+            }
+        } else if (pkt_bytes > 0) {
+            memset(dst, 0, (size_t)pkt_bytes);
+        }
+
+        urb->iso_frame_desc[p].length = (unsigned int)pkt_bytes;
+        urb->iso_frame_desc[p].actual_length = 0;
+        urb->iso_frame_desc[p].status = 0;
+        tot_bytes += pkt_bytes;
+    }
+    pthread_mutex_unlock(&s->ring_lock);
+
+    if (consumed_total > 0) {
+        atomic_fetch_add(&s->played_frames, consumed_total);
+    }
+    urb->buffer_length = tot_bytes;
+    urb->actual_length = 0;
+    urb->status = 0;
+    urb->error_count = 0;
+    urb->flags = USBDEVFS_URB_ISO_ASAP;
+}
+
+static void handle_feedback_urb(UacStream *s, int fb_idx) {
+    struct usbdevfs_urb *urb = s->fb_urbs[fb_idx];
+    s->fb_submitted[fb_idx] = 0;
+    if (urb->status == 0 && urb->iso_frame_desc[0].status == 0) {
+        unsigned int alen = urb->iso_frame_desc[0].actual_length;
+        const uint8_t *b = (const uint8_t *)urb->buffer;
+        uint32_t q16 = 0;
+        if (alen >= 4) {
+            q16 = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+        } else if (alen == 3) {
+            q16 = ((uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16)) << 2;
+        }
+        if (q16 > 0) {
+            int hz = (int)(((uint64_t)q16 * (uint64_t)s->packets_per_sec + 32768ULL) >> 16);
+            if (hz < s->nominal_rate / 2) {
+                uint32_t q16_alt = q16 << 2;
+                hz = (int)(((uint64_t)q16_alt * (uint64_t)s->packets_per_sec + 32768ULL) >> 16);
+            }
+            int lo = (s->nominal_rate * 7) / 8;
+            int hi = (s->nominal_rate * 9) / 8;
+            if (hz >= lo && hz <= hi) {
+                atomic_store(&s->feedback_rate, hz);
+            }
+        }
+    }
+    if (!atomic_load(&s->stopping)) {
+        memset(urb->buffer, 0, 8);
+        urb->iso_frame_desc[0].length = 4;
+        urb->iso_frame_desc[0].actual_length = 0;
+        urb->iso_frame_desc[0].status = 0;
+        urb->buffer_length = 4;
+        urb->flags = USBDEVFS_URB_ISO_ASAP;
+        if (ioctl(s->fd, USBDEVFS_SUBMITURB, urb) == 0) {
+            s->fb_submitted[fb_idx] = 1;
+        }
+    }
+}
+
+/* Submits all unsubmitted OUT URBs; returns total OUT URBs currently in flight, or <0 on fatal disconnect. */
+static int submit_pending_out_urbs(UacStream *s) {
+    int in_flight = 0;
+    for (int i = 0; i < NUM_OUT_URBS; i++) {
+        if (s->out_submitted[i]) {
+            in_flight++;
+            continue;
+        }
+        fill_out_urb(s, s->out_urbs[i]);
+        if (ioctl(s->fd, USBDEVFS_SUBMITURB, s->out_urbs[i]) == 0) {
+            s->out_submitted[i] = 1;
+            in_flight++;
+        } else {
+            int err = GM_ERRNO;
+            if (err == GM_ENODEV || err == GM_ESHUTDOWN) return -err;
+        }
+    }
+    return in_flight;
+}
+
+static void *uac_iso_worker(void *arg) {
+    UacStream *s = (UacStream *)arg;
+    setpriority(0, 0, -19);
+
+    int in_flight = submit_pending_out_urbs(s);
+    if (in_flight <= 0) {
+        atomic_store(&s->error_code, in_flight < 0 ? in_flight : -GM_ERRNO);
+        return NULL;
+    }
+
+    if (s->ep_fb_in > 0) {
+        for (int i = 0; i < NUM_FB_URBS; i++) {
+            s->fb_urbs[i]->iso_frame_desc[0].length = 4;
+            s->fb_urbs[i]->iso_frame_desc[0].actual_length = 0;
+            s->fb_urbs[i]->iso_frame_desc[0].status = 0;
+            s->fb_urbs[i]->buffer_length = 4;
+            s->fb_urbs[i]->flags = USBDEVFS_URB_ISO_ASAP;
+            if (ioctl(s->fd, USBDEVFS_SUBMITURB, s->fb_urbs[i]) == 0) {
+                s->fb_submitted[i] = 1;
+            }
+        }
+    }
+
+    int consec_err = 0;
+    while (!atomic_load(&s->stopping)) {
+        /* Never call blocking REAPURB when 0 OUT URBs are in flight; recover by resubmitting after a brief pause. */
+        in_flight = submit_pending_out_urbs(s);
+        if (in_flight < 0) {
+            atomic_store(&s->error_code, in_flight);
+            break;
+        }
+        if (in_flight == 0) {
+            if (++consec_err > 100) {
+                atomic_store(&s->error_code, -GM_EAGAIN);
+                break;
+            }
+            struct gmusic_timespec ts = { 0, 2000000L };
+            nanosleep(&ts, NULL);
+            continue;
+        }
+
+        struct usbdevfs_urb *reaped = NULL;
+        int rc = ioctl(s->fd, USBDEVFS_REAPURB, &reaped);
+        if (rc < 0) {
+            int err = GM_ERRNO;
+            if (err == GM_EINTR || err == GM_EAGAIN) continue;
+            if (err == GM_ENODEV || err == GM_ESHUTDOWN || ++consec_err > 60) {
+                atomic_store(&s->error_code, -err);
+                break;
+            }
+            struct gmusic_timespec ts = { 0, 1000000L };
+            nanosleep(&ts, NULL);
+            continue;
+        }
+        consec_err = 0;
+        if (reaped == NULL || atomic_load(&s->stopping)) continue;
+
+        uintptr_t tag = (uintptr_t)reaped->usercontext;
+        if (tag >= FB_TAG_BASE && tag < FB_TAG_BASE + NUM_FB_URBS) {
+            handle_feedback_urb(s, (int)(tag - FB_TAG_BASE));
+        } else if (tag >= 1 && tag <= NUM_OUT_URBS) {
+            int idx = (int)(tag - 1);
+            s->out_submitted[idx] = 0;
+            fill_out_urb(s, reaped);
+            if (ioctl(s->fd, USBDEVFS_SUBMITURB, reaped) == 0) {
+                s->out_submitted[idx] = 1;
+            } else {
+                int err = GM_ERRNO;
+                if (err == GM_ENODEV || err == GM_ESHUTDOWN) {
+                    atomic_store(&s->error_code, -err);
+                    break;
+                }
+                /* Transient submit error: out_submitted[idx] stays 0 and submit_pending_out_urbs retries on next turn! */
+            }
+        }
+    }
+    return NULL;
+}
+
+JNIEXPORT jint JNICALL Java_cn_pulse_player_UsbDacDriver_nativeGetSpeed(JNIEnv *env, jclass cls, jint fd) {
+    (void)env; (void)cls;
+    if (fd < 0) return 0;
+    int sp = ioctl(fd, USBDEVFS_GET_SPEED, 0);
+    return sp < 0 ? 0 : sp;
+}
+
+JNIEXPORT jint JNICALL Java_cn_pulse_player_UsbDacDriver_nativeClaim(JNIEnv *env, jclass cls, jint fd, jint acIf, jint asIf) {
+    (void)env; (void)cls;
+    if (fd < 0) return -1;
+    int r = claim_interface_force(fd, acIf);
+    if (r < 0) return r;
+    if (asIf >= 0 && asIf != acIf) {
+        r = claim_interface_force(fd, asIf);
+        if (r < 0) {
+            release_and_reconnect(fd, acIf);
+            return r;
+        }
+    }
+    ioctl(fd, USBDEVFS_FORBID_SUSPEND, 0);
+    return 0;
+}
+
+JNIEXPORT jint JNICALL Java_cn_pulse_player_UsbDacDriver_nativeSetAlt(JNIEnv *env, jclass cls, jint fd, jint asIf, jint alt) {
+    (void)env; (void)cls;
+    struct usbdevfs_setinterface si;
+    si.interface = (unsigned int)asIf;
+    si.altsetting = (unsigned int)alt;
+    return ioctl(fd, USBDEVFS_SETINTERFACE, &si) == 0 ? 0 : -GM_ERRNO;
+}
+
+JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeRelease(JNIEnv *env, jclass cls, jint fd, jint acIf, jint asIf) {
+    (void)env; (void)cls;
+    if (fd < 0) return;
+    if (asIf >= 0) {
+        struct usbdevfs_setinterface si = { (unsigned int)asIf, 0U };
+        ioctl(fd, USBDEVFS_SETINTERFACE, &si);
+    }
+    ioctl(fd, USBDEVFS_ALLOW_SUSPEND, 0);
+    release_and_reconnect(fd, asIf);
+    if (acIf >= 0 && acIf != asIf) {
+        release_and_reconnect(fd, acIf);
+    }
+}
+
+JNIEXPORT jlong JNICALL Java_cn_pulse_player_UsbDacDriver_nativeOpen(
+        JNIEnv *env, jclass cls, jint fd, jint epOut, jint epFbIn,
+        jint sampleRate, jint frameBytes, jint maxPktBytes, jint packetsPerSec) {
+    (void)env; (void)cls;
+    if (fd < 0 || sampleRate <= 0 || frameBytes < 2 || frameBytes > 16 || maxPktBytes < frameBytes || packetsPerSec < 125) {
+        return 0;
+    }
+    UacStream *s = (UacStream *)calloc(1, sizeof(UacStream));
+    if (!s) return 0;
+
+    s->fd = fd;
+    s->ep_out = epOut & 0xff;
+    s->ep_fb_in = epFbIn > 0 ? (epFbIn & 0xff) : 0;
+    s->nominal_rate = sampleRate;
+    s->frame_bytes = frameBytes;
+    s->max_pkt_bytes = maxPktBytes;
+    s->max_frames_per_pkt = maxPktBytes / frameBytes;
+    s->packets_per_sec = packetsPerSec;
+    s->pkts_per_urb = packetsPerSec >= 4000 ? 32 : 8;
+    /* 1.5-second anti-stutter ring buffer so CPU sleep/GC or network jitter never underruns */
+    s->ring_cap_frames = (sampleRate * 3) / 2;
+    if (s->ring_cap_frames < 32768) s->ring_cap_frames = 32768;
+
+    pthread_mutex_init(&s->ring_lock, NULL);
+    s->ring = (uint8_t *)calloc((size_t)s->ring_cap_frames, (size_t)frameBytes);
+    if (!s->ring) {
+        pthread_mutex_destroy(&s->ring_lock);
+        free(s);
+        return 0;
+    }
+
+    unsigned int ep_clear = (unsigned int)s->ep_out;
+    ioctl(fd, USBDEVFS_CLEAR_HALT, &ep_clear);
+    if (s->ep_fb_in > 0) {
+        unsigned int fb_clear = (unsigned int)s->ep_fb_in;
+        ioctl(fd, USBDEVFS_CLEAR_HALT, &fb_clear);
+    }
+
+    size_t urb_sz = sizeof(struct usbdevfs_urb) + (size_t)s->pkts_per_urb * sizeof(struct usbdevfs_iso_packet_desc);
+    size_t buf_sz = (size_t)s->pkts_per_urb * (size_t)maxPktBytes;
+    for (int i = 0; i < NUM_OUT_URBS; i++) {
+        s->out_urbs[i] = (struct usbdevfs_urb *)calloc(1, urb_sz);
+        s->out_bufs[i] = (uint8_t *)calloc(1, buf_sz);
+        if (!s->out_urbs[i] || !s->out_bufs[i]) goto fail;
+        s->out_urbs[i]->type = USBDEVFS_URB_TYPE_ISO;
+        s->out_urbs[i]->endpoint = (unsigned char)s->ep_out;
+        s->out_urbs[i]->flags = USBDEVFS_URB_ISO_ASAP;
+        s->out_urbs[i]->buffer = s->out_bufs[i];
+        s->out_urbs[i]->number_of_packets = s->pkts_per_urb;
+        s->out_urbs[i]->usercontext = (void *)(uintptr_t)(i + 1);
+    }
+
+    if (s->ep_fb_in > 0) {
+        size_t fb_urb_sz = sizeof(struct usbdevfs_urb) + sizeof(struct usbdevfs_iso_packet_desc);
+        for (int i = 0; i < NUM_FB_URBS; i++) {
+            s->fb_urbs[i] = (struct usbdevfs_urb *)calloc(1, fb_urb_sz);
+            s->fb_bufs[i] = (uint8_t *)calloc(1, 16);
+            if (!s->fb_urbs[i] || !s->fb_bufs[i]) goto fail;
+            s->fb_urbs[i]->type = USBDEVFS_URB_TYPE_ISO;
+            s->fb_urbs[i]->endpoint = (unsigned char)s->ep_fb_in;
+            s->fb_urbs[i]->flags = USBDEVFS_URB_ISO_ASAP;
+            s->fb_urbs[i]->buffer = s->fb_bufs[i];
+            s->fb_urbs[i]->number_of_packets = 1;
+            s->fb_urbs[i]->usercontext = (void *)(uintptr_t)(FB_TAG_BASE + i);
+        }
+    }
+
+    if (pthread_create(&s->thread, NULL, uac_iso_worker, s) != 0) goto fail;
+    s->thread_started = 1;
+    return (jlong)(uintptr_t)s;
+
+fail:
+    for (int i = 0; i < NUM_OUT_URBS; i++) { free(s->out_urbs[i]); free(s->out_bufs[i]); }
+    for (int i = 0; i < NUM_FB_URBS; i++) { free(s->fb_urbs[i]); free(s->fb_bufs[i]); }
+    free(s->ring);
+    pthread_mutex_destroy(&s->ring_lock);
+    free(s);
+    return 0;
+}
+
+JNIEXPORT jint JNICALL Java_cn_pulse_player_UsbDacDriver_nativeWrite(
+        JNIEnv *env, jclass cls, jlong handle, jbyteArray data, jint offsetBytes, jint frames) {
+    (void)cls;
+    UacStream *s = (UacStream *)(uintptr_t)handle;
+    if (!s || frames <= 0 || atomic_load(&s->error_code) < 0) return -1;
+
+    int fb = s->frame_bytes;
+    pthread_mutex_lock(&s->ring_lock);
+    int space = s->ring_cap_frames - s->ring_count;
+    int to_write = frames < space ? frames : space;
+    if (to_write > 0) {
+        int first = s->ring_cap_frames - s->ring_write;
+        if (first > to_write) first = to_write;
+        (*env)->GetByteArrayRegion(env, data, offsetBytes, first * fb, (jbyte *)(s->ring + (size_t)s->ring_write * fb));
+        int second = to_write - first;
+        if (second > 0) {
+            (*env)->GetByteArrayRegion(env, data, offsetBytes + first * fb, second * fb, (jbyte *)s->ring);
+        }
+        s->ring_write = (s->ring_write + to_write) % s->ring_cap_frames;
+        s->ring_count += to_write;
+    }
+    pthread_mutex_unlock(&s->ring_lock);
+    return to_write;
+}
+
+JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeSetPlaying(JNIEnv *env, jclass cls, jlong handle, jboolean play) {
+    (void)env; (void)cls;
+    UacStream *s = (UacStream *)(uintptr_t)handle;
+    if (s) atomic_store(&s->playing, play ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeFlush(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    UacStream *s = (UacStream *)(uintptr_t)handle;
+    if (!s) return;
+    pthread_mutex_lock(&s->ring_lock);
+    s->ring_read = 0;
+    s->ring_write = 0;
+    s->ring_count = 0;
+    pthread_mutex_unlock(&s->ring_lock);
+    atomic_store(&s->played_frames, 0LL);
+}
+
+JNIEXPORT jlong JNICALL Java_cn_pulse_player_UsbDacDriver_nativePlayedFrames(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    UacStream *s = (UacStream *)(uintptr_t)handle;
+    return s ? (jlong)atomic_load(&s->played_frames) : 0LL;
+}
+
+JNIEXPORT jint JNICALL Java_cn_pulse_player_UsbDacDriver_nativeBufferedFrames(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    UacStream *s = (UacStream *)(uintptr_t)handle;
+    if (!s) return 0;
+    pthread_mutex_lock(&s->ring_lock);
+    int c = s->ring_count;
+    pthread_mutex_unlock(&s->ring_lock);
+    return c;
+}
+
+JNIEXPORT jint JNICALL Java_cn_pulse_player_UsbDacDriver_nativeStatus(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    UacStream *s = (UacStream *)(uintptr_t)handle;
+    if (!s) return -1;
+    int err = atomic_load(&s->error_code);
+    if (err < 0) return err;
+    int fb = atomic_load(&s->feedback_rate);
+    return fb > 0 ? fb : s->nominal_rate;
+}
+
+JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeClose(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    UacStream *s = (UacStream *)(uintptr_t)handle;
+    if (!s) return;
+    atomic_store(&s->playing, 0);
+    atomic_store(&s->stopping, 1);
+    for (int i = 0; i < NUM_OUT_URBS; i++) {
+        if (s->out_submitted[i] && s->out_urbs[i]) ioctl(s->fd, USBDEVFS_DISCARDURB, s->out_urbs[i]);
+    }
+    for (int i = 0; i < NUM_FB_URBS; i++) {
+        if (s->fb_submitted[i] && s->fb_urbs[i]) ioctl(s->fd, USBDEVFS_DISCARDURB, s->fb_urbs[i]);
+    }
+    if (s->thread_started) {
+        pthread_join(s->thread, NULL);
+    }
+    struct usbdevfs_urb *reaped = NULL;
+    while (ioctl(s->fd, USBDEVFS_REAPURBNDELAY, &reaped) == 0 && reaped != NULL) {}
+    for (int i = 0; i < NUM_OUT_URBS; i++) { free(s->out_urbs[i]); free(s->out_bufs[i]); }
+    for (int i = 0; i < NUM_FB_URBS; i++) { free(s->fb_urbs[i]); free(s->fb_bufs[i]); }
+    free(s->ring);
+    pthread_mutex_destroy(&s->ring_lock);
+    free(s);
+}

@@ -3,70 +3,264 @@ import android.content.Context;
 import android.media.*;
 import android.net.Uri;
 import android.os.Build;
+import java.io.*;
 import java.util.*;
 /**
- * USB 独占模式：Android 14 (API 34) 起，通过 AudioMixerAttributes 的 MIXER_BEHAVIOR_BIT_PERFECT
- * 让 USB 解码器以音源原始格式直出，绕过系统混音与重采样。低版本或不支持的设备保持普通输出。
+ * Hi-Fi 音质与 USB 独占控制：
+ * 1. 解析 FLAC STREAMINFO（含前置 ID3 标签）与 WAV fmt 头，获取真实采样率与 16/24/32bit 位深；
+ * 2. Android 14+ 通过 MIXER_BEHAVIOR_BIT_PERFECT 按采样率 + 位深双维度匹配 USB 解码器原生直出格式；
+ * 3. 管理 Hi-Res 32bit 浮点引擎与纯净音频焦点（拒绝通知压音）开关。
  */
 public final class UsbExclusive {
  private UsbExclusive(){}
  static final AudioAttributes MEDIA=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
  public static boolean enabled(Context c){return c.getSharedPreferences("playback",0).getBoolean("usbExclusive",false);}
  public static void setEnabled(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("usbExclusive",on).apply();}
- public static boolean platformSupported(){return Build.VERSION.SDK_INT>=34;}
+ public static boolean hiResEngine(Context c){return c.getSharedPreferences("playback",0).getBoolean("hiResEngine",true);}
+ public static void setHiResEngine(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("hiResEngine",on).apply();}
+ public static boolean pureFocus(Context c){return c.getSharedPreferences("playback",0).getBoolean("pureFocus",true);}
+ public static void setPureFocus(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("pureFocus",on).apply();}
+ /** UAC 硬件独占音量：0..100，首次默认 45（约 -27.5 dB，保护高敏入耳耳塞）；100 为 0.0 dB 满幅源码直通。 */
+ public static int uacVolume(Context c){int v=c.getSharedPreferences("playback",0).getInt("uacVolume",45);return Math.max(0,Math.min(100,v));}
+ public static void setUacVolume(Context c,int v){c.getSharedPreferences("playback",0).edit().putInt("uacVolume",Math.max(0,Math.min(100,v))).apply();}
+ public static float uacGain(int vol){if(vol<=0)return 0f;if(vol>=100)return 1f;return (float)Math.pow(10.0,((vol-100)*0.50)/20.0);}
+ public static String uacVolumeLabel(int vol){if(vol<=0)return "0%（静音）";if(vol>=100)return "100%（0.0 dB 满幅源码直通）";return String.format(Locale.US,"%d%%（%.1f dB）",vol,(vol-100)*0.50f);}
+ public static boolean platformSupported(){return true;}
+ public static boolean systemMixerSupported(){return Build.VERSION.SDK_INT>=34;}
  static boolean isUsb(int type){return type==AudioDeviceInfo.TYPE_USB_HEADSET || type==AudioDeviceInfo.TYPE_USB_DEVICE;}
- static AudioDeviceInfo usbOutput(AudioManager audio){for(AudioDeviceInfo d:audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS))if(isUsb(d.getType()))return d;return null;}
- /** Pure ranking: same sample rate as the song first, then 16-bit PCM (MediaPlayer's usual output), then stereo. */
- static int score(int rate,int encoding,int channels,int wantRate){
-  int s=0;if(wantRate>0){if(rate==wantRate)s+=100000;else if(rate>0)s-=Math.min(90000,Math.abs(rate-wantRate)/10);}
-  if(encoding==AudioFormat.ENCODING_PCM_16BIT)s+=100;if(channels==2)s+=10;return s;
+ static AudioDeviceInfo usbOutput(AudioManager audio){if(audio==null)return null;for(AudioDeviceInfo d:audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS))if(isUsb(d.getType()))return d;return null;}
+ static boolean hasUsbOutput(AudioManager audio){return usbOutput(audio)!=null;}
+
+ public static final class SourceSpec {
+  public static final SourceSpec UNKNOWN=new SourceSpec("",0,0,0,0,false);
+  public final String codec;public final int sampleRate,bitDepth,channels,bitrateKbps;public final boolean lossless;
+  public SourceSpec(String codec,int sampleRate,int bitDepth,int channels,int bitrateKbps,boolean lossless){
+   this.codec=codec==null?"":codec;this.sampleRate=Math.max(0,sampleRate);this.bitDepth=Math.max(0,bitDepth);
+   this.channels=Math.max(0,channels);this.bitrateKbps=Math.max(0,bitrateKbps);this.lossless=lossless;
+  }
+  public String badge(){
+   StringBuilder b=new StringBuilder();if(!codec.isEmpty())b.append(codec);
+   if(sampleRate>0){if(b.length()>0)b.append(' ');b.append(rateName(sampleRate));if(bitDepth>0)b.append('/').append(bitDepth).append("bit");}
+   return b.toString();
+  }
+  public String detail(){
+   if(codec.isEmpty() && sampleRate<=0)return "等待载入歌曲";
+   StringBuilder b=new StringBuilder();
+   if(!codec.isEmpty())b.append(codec).append(lossless?" 无损":"");
+   if(sampleRate>0){if(b.length()>0)b.append(" · ");b.append(rateName(sampleRate));}
+   if(bitDepth>0)b.append(" / ").append(bitDepth).append("bit");
+   if(channels==2)b.append(" / 立体声");else if(channels==1)b.append(" / 单声道");else if(channels>2)b.append(" / ").append(channels).append("声道");
+   if(bitrateKbps>0)b.append(" · ").append(bitrateKbps).append("kbps");
+   return b.toString();
+  }
  }
- /** candidates: {sampleRate, encoding, channelCount}; returns chosen index or -1. */
- static int pick(int[][] candidates,int wantRate){int best=-1,bestScore=Integer.MIN_VALUE;for(int i=0;i<candidates.length;i++){int s=score(candidates[i][0],candidates[i][1],candidates[i][2],wantRate);if(s>bestScore){bestScore=s;best=i;}}return best;}
+
+ public static final class Target {
+  public final AudioDeviceInfo device;public final AudioFormat format;public final SourceSpec spec;public final String status;
+  Target(AudioDeviceInfo device,AudioFormat format,SourceSpec spec,String status){this.device=device;this.format=format;this.spec=spec==null?SourceSpec.UNKNOWN:spec;this.status=status==null?"":status;}
+  public boolean bitPerfect(){return format!=null;}
+ }
+
+ static int encodingBits(int e){
+  switch(e){case AudioFormat.ENCODING_PCM_8BIT:return 8;case AudioFormat.ENCODING_PCM_16BIT:return 16;case AudioFormat.ENCODING_PCM_24BIT_PACKED:return 24;case AudioFormat.ENCODING_PCM_32BIT:case AudioFormat.ENCODING_PCM_FLOAT:return 32;default:return 0;}
+ }
+ static int score(int rate,int encoding,int channels,int wantRate){return score(rate,encoding,channels,wantRate,16,false);}
+ static int score(int rate,int encoding,int channels,int wantRate,int wantBits,boolean hiRes){
+  int s=0;
+  if(wantRate>0 && rate>0){
+   if(rate==wantRate)s+=1000000;
+   else if(rate>wantRate && rate%wantRate==0)s+=600000-Math.min(200000,rate/10);
+   else if(rate>wantRate)s+=300000-Math.min(250000,(rate-wantRate)/2);
+   else s-=Math.min(400000,(wantRate-rate)/2);
+  }
+  int bits=encodingBits(encoding);
+  if(!hiRes){
+   if(encoding==AudioFormat.ENCODING_PCM_16BIT)s+=500;else if(bits==24)s+=300;else if(bits==32)s+=200;
+  }else{
+   int target=wantBits>0?wantBits:24;
+   if(target<=16){
+    if(encoding==AudioFormat.ENCODING_PCM_16BIT)s+=600;
+    else if(encoding==AudioFormat.ENCODING_PCM_24BIT_PACKED)s+=550;
+    else if(encoding==AudioFormat.ENCODING_PCM_32BIT)s+=520;
+    else if(encoding==AudioFormat.ENCODING_PCM_FLOAT)s+=500;
+   }else if(target<=24){
+    if(encoding==AudioFormat.ENCODING_PCM_24BIT_PACKED)s+=700;
+    else if(encoding==AudioFormat.ENCODING_PCM_32BIT)s+=680;
+    else if(encoding==AudioFormat.ENCODING_PCM_FLOAT)s+=660;
+    else if(encoding==AudioFormat.ENCODING_PCM_16BIT)s+=100;
+   }else{
+    if(encoding==AudioFormat.ENCODING_PCM_32BIT)s+=720;
+    else if(encoding==AudioFormat.ENCODING_PCM_FLOAT)s+=700;
+    else if(encoding==AudioFormat.ENCODING_PCM_24BIT_PACKED)s+=600;
+    else if(encoding==AudioFormat.ENCODING_PCM_16BIT)s+=100;
+   }
+  }
+  if(channels==2)s+=50;
+  return s;
+ }
+ static int pick(int[][] candidates,int wantRate){return pick(candidates,wantRate,16,false);}
+ static int pick(int[][] candidates,int wantRate,int wantBits,boolean hiRes){
+  int best=-1,bestScore=Integer.MIN_VALUE;
+  for(int i=0;i<candidates.length;i++){int s=score(candidates[i][0],candidates[i][1],candidates[i][2],wantRate,wantBits,hiRes);if(s>bestScore){bestScore=s;best=i;}}
+  return best;
+ }
  static String encodingName(int e){switch(e){case AudioFormat.ENCODING_PCM_16BIT:return "16bit";case AudioFormat.ENCODING_PCM_24BIT_PACKED:return "24bit";case AudioFormat.ENCODING_PCM_32BIT:return "32bit";case AudioFormat.ENCODING_PCM_FLOAT:return "32bit float";case AudioFormat.ENCODING_PCM_8BIT:return "8bit";default:return "编码"+e;}}
  static String rateName(int rate){return (rate%1000==0?String.valueOf(rate/1000):String.format(Locale.US,"%.1f",rate/1000f))+"kHz";}
  static String formatName(int rate,int encoding,int channels){return rateName(rate)+" / "+encodingName(encoding)+(channels==2?" / 立体声":channels>0?" / "+channels+"声道":"");}
- /** Reads the song's sample rate off the main thread; 0 when unknown. */
- static int probeRate(Context context,String source,Map<String,String> headers){
-  MediaExtractor ex=new MediaExtractor();
-  try{ex.setDataSource(context,Uri.parse(source),headers);for(int i=0;i<ex.getTrackCount();i++){MediaFormat f=ex.getTrackFormat(i);String mime=f.getString(MediaFormat.KEY_MIME);if(mime!=null && mime.startsWith("audio/") && f.containsKey(MediaFormat.KEY_SAMPLE_RATE))return f.getInteger(MediaFormat.KEY_SAMPLE_RATE);}}
-  catch(Exception ignored){}finally{try{ex.release();}catch(Exception ignored){}}
+
+ /** Parses FLAC STREAMINFO (skipping ID3v2 if within buffer) or WAV fmt chunk from header bytes. */
+ static SourceSpec parseHeader(byte[] b,int len){
+  if(b==null || len<12)return null;
+  int off=id3Skip(b,len);
+  if(off>=0 && off+42<=len && b[off]=='f' && b[off+1]=='L' && b[off+2]=='a' && b[off+3]=='C')return parseFlacBlocks(b,off+4,len);
+  if(b[0]=='R' && b[1]=='I' && b[2]=='F' && b[3]=='F' && b[8]=='W' && b[9]=='A' && b[10]=='V' && b[11]=='E'){
+   int p=12;
+   while(p+8<=len){
+    int csize=(b[p+4]&255)|((b[p+5]&255)<<8)|((b[p+6]&255)<<16)|((b[p+7]&255)<<24);
+    if(csize<0)break;
+    if(b[p]=='f' && b[p+1]=='m' && b[p+2]=='t' && b[p+3]==' ' && csize>=16 && p+8+16<=len){
+     int fmt=(b[p+8]&255)|((b[p+9]&255)<<8),ch=(b[p+10]&255)|((b[p+11]&255)<<8);
+     int rate=(b[p+12]&255)|((b[p+13]&255)<<8)|((b[p+14]&255)<<16)|((b[p+15]&255)<<24);
+     int byteRate=(b[p+16]&255)|((b[p+17]&255)<<8)|((b[p+18]&255)<<16)|((b[p+19]&255)<<24);
+     int bits=(b[p+22]&255)|((b[p+23]&255)<<8);
+     if(fmt==0xfffe && csize>=40 && p+8+20<=len){int valid=(b[p+26]&255)|((b[p+27]&255)<<8);if(valid>0)bits=valid;}
+     boolean lossless=fmt==1 || fmt==3 || fmt==0xfffe;
+     if(rate>0)return new SourceSpec("WAV",rate,bits,ch,byteRate>0?(byteRate*8+500)/1000:0,lossless);
+     break;
+    }
+    long next=(long)p+8+csize+(csize&1);if(next>len)break;p=(int)next;
+   }
+  }
+  return null;
+ }
+ private static int id3Skip(byte[] b,int len){
+  if(len>=10 && b[0]=='I' && b[1]=='D' && b[2]=='3'){
+   int size=((b[6]&0x7f)<<21)|((b[7]&0x7f)<<14)|((b[8]&0x7f)<<7)|(b[9]&0x7f);
+   return 10+size+((b[5]&0x10)!=0?10:0);
+  }
   return 0;
  }
- /** Applies the preference before MediaPlayer opens its output. Returns a status line for the UI. */
- static String apply(AudioManager audio,int wantRate){if(!platformSupported())return "需要 Android 14 及以上，当前按普通模式播放";try{return Api34.apply(audio,wantRate);}catch(RuntimeException e){return "独占输出设置失败，按普通模式播放";}}
- static void clear(AudioManager audio){if(platformSupported())try{Api34.clear(audio);}catch(RuntimeException ignored){}}
- public static String describe(AudioManager audio,boolean on,String last){
+ private static SourceSpec parseFlacBlocks(byte[] b,int p,int len){
+  while(p+4<=len){
+   boolean last=(b[p]&0x80)!=0;int type=b[p]&0x7f,blen=((b[p+1]&255)<<16)|((b[p+2]&255)<<8)|(b[p+3]&255);
+   p+=4;if(p+blen>len)break;
+   if(type==0 && blen>=34){
+    int q=p+10,rate=((b[q]&255)<<12)|((b[q+1]&255)<<4)|((b[q+2]&240)>>>4);
+    int ch=((b[q+2]>>>1)&7)+1,bits=(((b[q+2]&1)<<4)|((b[q+3]&240)>>>4))+1;
+    if(rate>0)return new SourceSpec("FLAC",rate,bits,ch,0,true);
+   }
+   if(last)break;p+=blen;
+  }
+  return null;
+ }
+ private static SourceSpec probeStreamHeader(Context context,String source){
+  if(source==null || source.startsWith("https://") || source.startsWith("http://"))return null;
+  try(InputStream in=source.startsWith("content:")?context.getContentResolver().openInputStream(Uri.parse(source)):new FileInputStream(source)){
+   if(in==null)return null;
+   byte[] head=new byte[8192];int n=readFully(in,head,0,head.length);
+   SourceSpec direct=parseHeader(head,n);if(direct!=null)return direct;
+   int skip=id3Skip(head,n);
+   if(skip>n && skip<16*1024*1024){
+    long rem=skip-n;while(rem>0){long s=in.skip(rem);if(s<=0){if(in.read()<0)return null;s=1;}rem-=s;}
+    byte[] flac=new byte[256];int fn=readFully(in,flac,0,flac.length);
+    if(fn>=42 && flac[0]=='f' && flac[1]=='L' && flac[2]=='a' && flac[3]=='C')return parseFlacBlocks(flac,4,fn);
+   }
+  }catch(Exception ignored){}
+  return null;
+ }
+ private static int readFully(InputStream in,byte[] buf,int off,int len)throws IOException{int total=0;while(total<len){int r=in.read(buf,off+total,len-total);if(r<=0)break;total+=r;}return total;}
+ static String codecLabel(String mime){
+  if(mime==null)return "";String m=mime.toLowerCase(Locale.ROOT);
+  if(m.contains("flac"))return "FLAC";if(m.contains("raw")||m.contains("wav"))return "WAV";if(m.contains("alac"))return "ALAC";
+  if(m.contains("mp4a")||m.contains("aac"))return "AAC";if(m.contains("mpeg")||m.contains("mp3"))return "MP3";
+  if(m.contains("opus"))return "Opus";if(m.contains("vorbis")||m.contains("ogg"))return "Vorbis";
+  return "";
+ }
+ static boolean isLosslessMime(String mime){if(mime==null)return false;String m=mime.toLowerCase(Locale.ROOT);return m.contains("flac")||m.contains("raw")||m.contains("wav")||m.contains("alac");}
+ static SourceSpec fromMediaFormat(MediaFormat f,SourceSpec header){
+  if(f==null)return header==null?SourceSpec.UNKNOWN:header;
+  String mime=f.getString(MediaFormat.KEY_MIME);
+  String codec=header!=null && !header.codec.isEmpty()?header.codec:codecLabel(mime);
+  int rate=header!=null && header.sampleRate>0?header.sampleRate:(f.containsKey(MediaFormat.KEY_SAMPLE_RATE)?f.getInteger(MediaFormat.KEY_SAMPLE_RATE):0);
+  int ch=header!=null && header.channels>0?header.channels:(f.containsKey(MediaFormat.KEY_CHANNEL_COUNT)?f.getInteger(MediaFormat.KEY_CHANNEL_COUNT):0);
+  int bits=header!=null && header.bitDepth>0?header.bitDepth:0;
+  if(bits<=0 && f.containsKey("bits-per-sample"))try{bits=f.getInteger("bits-per-sample");}catch(Exception ignored){}
+  if(bits<=0 && f.containsKey(MediaFormat.KEY_PCM_ENCODING))try{bits=encodingBits(f.getInteger(MediaFormat.KEY_PCM_ENCODING));}catch(Exception ignored){}
+  int kbps=header!=null && header.bitrateKbps>0?header.bitrateKbps:0;
+  if(kbps<=0 && f.containsKey(MediaFormat.KEY_BIT_RATE))try{kbps=(f.getInteger(MediaFormat.KEY_BIT_RATE)+500)/1000;}catch(Exception ignored){}
+  boolean lossless=(header!=null && header.lossless)||isLosslessMime(mime);
+  return new SourceSpec(codec,rate,bits,ch,kbps,lossless);
+ }
+ static SourceSpec probe(Context context,String source,Map<String,String> headers){
+  SourceSpec header=context==null?null:probeStreamHeader(context,source);
+  if(header!=null && header.sampleRate>0 && header.bitDepth>0)return header;
+  MediaExtractor ex=new MediaExtractor();MediaDataSource http=null;
+  try{
+   if(source.startsWith("content:") && context!=null)ex.setDataSource(context,Uri.parse(source),headers);
+   else if(source.startsWith("https://")){http=new HttpAudioSource(source,headers);ex.setDataSource(http);}
+   else ex.setDataSource(source,headers);
+   for(int i=0;i<ex.getTrackCount();i++){MediaFormat f=ex.getTrackFormat(i);String mime=f.getString(MediaFormat.KEY_MIME);if(mime!=null && mime.startsWith("audio/"))return fromMediaFormat(f,header);}
+  }catch(Exception ignored){}finally{try{ex.release();}catch(Exception ignored){}if(http!=null)try{http.close();}catch(Exception ignored){}}
+  return header==null?SourceSpec.UNKNOWN:header;
+ }
+
+ static Target prepareOutput(Context context,AudioManager audio,String source,Map<String,String> headers,boolean exclusive,boolean hiRes){
+  SourceSpec spec=probe(context,source,headers);
+  if(!exclusive)return new Target(null,null,spec,"");
+  if(!systemMixerSupported())return new Target(null,null,spec,"系统混音未开放 bit-perfect，优先使用 UAC 硬件直驱");
+  try{return Api34.apply(audio,spec,hiRes);}catch(RuntimeException e){return new Target(null,null,spec,"系统混音独占未启用，优先使用 UAC 硬件直驱");}
+ }
+ static void clear(AudioManager audio){if(audio!=null && systemMixerSupported())try{Api34.clear(audio);}catch(RuntimeException ignored){}}
+
+ public static String describe(Context context,AudioManager audio,UsbDacDriver.Session uacSession,SourceSpec currentSpec,String lastUsb,String engineDetail,String sleepDesc){
+  boolean usb=enabled(context),hires=hiResEngine(context),pure=pureFocus(context);int vol=uacVolume(context);
+  HiFiDsp.Config dsp=HiFiDsp.load(context);
   StringBuilder b=new StringBuilder();
-  b.append("当前：").append(on?"已开启":"未开启").append("\n");
-  if(!platformSupported())b.append("系统：Android ").append(Build.VERSION.RELEASE).append("，需要 Android 14 及以上才能独占 USB 输出。\n");
-  else try{b.append(Api34.deviceInfo(audio));}catch(RuntimeException e){b.append("读取 USB 设备信息失败\n");}
-  if(last!=null && !last.isEmpty())b.append("最近一次：").append(last).append("\n");
-  b.append("\n说明：开启后 G music 以歌曲原始采样率直接输出到 USB 解码器/耳放，不经过系统混音和重采样。播放期间其他应用和通知声音会被静音；系统音量键可能不再生效，声音按满幅输出，请先把解码器或耳放的音量调低再播放。切换开关会从当前位置重新载入歌曲。");
+  b.append("【当前音源】").append(currentSpec==null?SourceSpec.UNKNOWN.detail():currentSpec.detail()).append("\n");
+  b.append("【解码引擎】").append(uacSession!=null && uacSession.healthy()?"UAC 原生硬件等时直驱 + 64bit 双精度管线":(hires?"Hi-Res 32bit 浮点直出 + 64bit 管线":"系统 MediaPlayer 兼容引擎"));
+  if(engineDetail!=null && !engineDetail.isEmpty())b.append("（").append(engineDetail).append("）");
+  b.append("\n");
+  b.append("【母带调音】").append(dsp.isBitPerfectBypass()?"全部关闭 · 100% 纯 Bit-Perfect 源码直通":dsp.shortTag()).append("\n");
+  if(sleepDesc!=null && !sleepDesc.isEmpty())b.append("【助眠定时】").append(sleepDesc).append("\n");
+  b.append("【USB 独占】").append(usb?"已开启（UAC 1.0/2.0 硬件直驱）":"未开启").append(" · 音量 ").append(uacVolumeLabel(vol)).append("\n");
+  try{b.append(UsbDacDriver.inspectDevice(context,uacSession));}catch(RuntimeException ignored){}
+  if(lastUsb!=null && !lastUsb.isEmpty())b.append("最近握手：").append(lastUsb).append("\n");
+  b.append("提示：调音台所有开关均在播放中实时无感切换，无需重开歌曲；当调音项全部关闭且独占音量设为 100% 时，即为零算术干预的纯源码直通。");
   return b.toString();
  }
+
  static final class Api34 {
-  static String apply(AudioManager audio,int wantRate){
-   AudioDeviceInfo d=usbOutput(audio);if(d==null)return "未检测到 USB 音频设备，按普通模式播放";
+  static Target apply(AudioManager audio,SourceSpec spec,boolean hiRes){
+   AudioDeviceInfo d=usbOutput(audio);if(d==null)return new Target(null,null,spec,"未检测到 USB 解码器，按普通输出播放");
    List<AudioMixerAttributes> all=audio.getSupportedMixerAttributes(d);ArrayList<AudioMixerAttributes> perfect=new ArrayList<>();
    for(AudioMixerAttributes m:all)if(m.getMixerBehavior()==AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT)perfect.add(m);
-   if(perfect.isEmpty())return "此设备或系统不支持 USB 独占（bit-perfect），按普通模式播放";
-   int[][] c=new int[perfect.size()][];for(int i=0;i<c.length;i++){AudioFormat f=perfect.get(i).getFormat();c[i]=new int[]{f.getSampleRate(),f.getEncoding(),f.getChannelCount()};}
-   int chosen=pick(c,wantRate);AudioMixerAttributes m=perfect.get(chosen);
-   if(!audio.setPreferredMixerAttributes(MEDIA,d,m))return "系统拒绝了独占输出请求，按普通模式播放";
-   String fmt=formatName(c[chosen][0],c[chosen][1],c[chosen][2]);
-   String note=wantRate>0 && c[chosen][0]!=wantRate?"（歌曲为 "+rateName(wantRate)+"，设备没有相同采样率）":"";
-   return "USB 独占 "+fmt+note+" · "+d.getProductName();
+   if(perfect.isEmpty())return new Target(d,null,spec,"此设备或系统未提供 bit-perfect 独占，按普通输出播放");
+   final int wantRate=spec.sampleRate,wantBits=spec.bitDepth;
+   Integer[] order=new Integer[perfect.size()];for(int i=0;i<order.length;i++)order[i]=i;
+   Arrays.sort(order,(a,b)->{
+    AudioFormat fa=perfect.get(a).getFormat(),fb=perfect.get(b).getFormat();
+    return Integer.compare(score(fb.getSampleRate(),fb.getEncoding(),fb.getChannelCount(),wantRate,wantBits,hiRes),score(fa.getSampleRate(),fa.getEncoding(),fa.getChannelCount(),wantRate,wantBits,hiRes));
+   });
+   for(int idx:order){
+    AudioMixerAttributes m=perfect.get(idx);
+    if(audio.setPreferredMixerAttributes(MEDIA,d,m)){
+     AudioFormat f=m.getFormat();
+     String fmt=formatName(f.getSampleRate(),f.getEncoding(),f.getChannelCount());
+     String note=wantRate>0 && f.getSampleRate()!=wantRate?"（音源 "+rateName(wantRate)+"）":"";
+     return new Target(d,f,spec,"USB 独占 "+fmt+note+" · "+d.getProductName());
+    }
+   }
+   return new Target(d,null,spec,"系统拒绝了独占输出请求，按普通输出播放");
   }
   static void clear(AudioManager audio){for(AudioDeviceInfo d:audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS))if(isUsb(d.getType()))try{audio.clearPreferredMixerAttributes(MEDIA,d);}catch(RuntimeException ignored){}}
   static String deviceInfo(AudioManager audio){
-   AudioDeviceInfo d=usbOutput(audio);if(d==null)return "USB 设备：未检测到，请插入 USB 解码器 / 耳放（OTG）。\n";
+   AudioDeviceInfo d=usbOutput(audio);if(d==null)return "USB 设备：未检测到（插入 Type-C 小尾巴/解码器后可自动接管）\n";
    StringBuilder b=new StringBuilder("USB 设备：").append(d.getProductName()).append("\n");
    TreeSet<String> formats=new TreeSet<>();for(AudioMixerAttributes m:audio.getSupportedMixerAttributes(d))if(m.getMixerBehavior()==AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT){AudioFormat f=m.getFormat();formats.add(formatName(f.getSampleRate(),f.getEncoding(),f.getChannelCount()));}
-   if(formats.isEmpty())b.append("独占支持：此设备或系统未提供 bit-perfect 输出，开启后仍按普通模式播放。\n");
-   else{b.append("可独占格式：");int n=0;for(String s:formats){if(n++>0)b.append("、");b.append(s);}b.append("\n");}
+   if(formats.isEmpty())b.append("独占支持：此设备或系统未开放 bit-perfect 接口\n");
+   else{b.append("支持档位：");int n=0;for(String s:formats){if(n++>0)b.append("、");b.append(s);}b.append("\n");}
    AudioMixerAttributes cur=audio.getPreferredMixerAttributes(MEDIA,d);
-   if(cur!=null){AudioFormat f=cur.getFormat();b.append("正在使用：").append(formatName(f.getSampleRate(),f.getEncoding(),f.getChannelCount())).append(cur.getMixerBehavior()==AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT?" 独占":"").append("\n");}
+   if(cur!=null){AudioFormat f=cur.getFormat();b.append("当前输出：").append(formatName(f.getSampleRate(),f.getEncoding(),f.getChannelCount())).append(cur.getMixerBehavior()==AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT?" · Bit-Perfect 直出":"").append("\n");}
    return b.toString();
   }
  }

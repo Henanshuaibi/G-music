@@ -32,10 +32,12 @@ public class PlayerService extends Service {
  private int generation=0;
  private MediaSession session;
  private AudioManager audio;
+ private PowerManager.WakeLock cpuWakeLock;
+ private android.net.wifi.WifiManager.WifiLock netWifiLock;
  private AudioFocusRequest focus;
  private boolean ready=false,loading=false,seeking=false,playWhenReady=false,foreground=false,resumeFocus=false;
- private int savedPosition=0,savedDuration=0,seekTarget=0;
- private final Runnable checkpoint=new Runnable(){public void run(){if(playing()){savePlayback();main.postDelayed(this,5000);}}};
+ private int savedPosition=0,savedDuration=0,seekTarget=0,autoRecoverCount=0;
+ private final Runnable checkpoint=new Runnable(){public void run(){if(playing()){savePlayback();preProbeNext();main.postDelayed(this,5000);}}};
  public class LocalBinder extends Binder {public PlayerService get(){return PlayerService.this;}}
  public IBinder onBind(Intent i){return new LocalBinder();}
  private final BroadcastReceiver noisy=new BroadcastReceiver(){public void onReceive(Context c,Intent i){pause();}};
@@ -50,6 +52,16 @@ public class PlayerService extends Service {
   });session.setActive(true);
   IntentFilter f=new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
   if(Build.VERSION.SDK_INT>=33)registerReceiver(noisy,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(noisy,f);
+  IntentFilter uf=new IntentFilter(UsbDacDriver.ACTION_USB_PERMISSION);
+  uf.addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED);
+  uf.addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED);
+  if(Build.VERSION.SDK_INT>=33)registerReceiver(usbReceiver,uf,Context.RECEIVER_EXPORTED);else registerReceiver(usbReceiver,uf);
+  hadUsbOutput=UsbExclusive.hasUsbOutput(audio);
+  audio.registerAudioDeviceCallback(usbDeviceCallback,main);
+  PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
+  if(pm!=null){cpuWakeLock=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"cn.pulse.player:audio");cpuWakeLock.setReferenceCounted(false);}
+  android.net.wifi.WifiManager wm=(android.net.wifi.WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);
+  if(wm!=null){netWifiLock=wm.createWifiLock(Build.VERSION.SDK_INT>=29?android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY:android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF,"cn.pulse.player:wifi");netWifiLock.setReferenceCounted(false);}
   update();
  }
  public int onStartCommand(Intent i,int flags,int id){if(i!=null){String a=i.getAction();if("toggle".equals(a))toggle();else if("next".equals(a))next(1);else if("prev".equals(a))next(-1);else if("favorite".equals(a))notificationFavorite(i.getStringExtra("source"));else if("playback_mode".equals(a))cyclePlaybackMode();}return START_NOT_STICKY;}
@@ -59,17 +71,24 @@ public class PlayerService extends Service {
  public int position(){if(ready && !seeking)try{savedPosition=Math.max(0,player.position());}catch(IllegalStateException ignored){}return savedPosition;}
  public int duration(){if(ready)try{savedDuration=Math.max(0,player.duration());}catch(IllegalStateException ignored){}return savedDuration;}
  public int audioSession(){return ready?player.session():0;}
- public void clear(){for(Track t:tracks)removedFromQueue.add(t.url);persistRemoved();resetPlayer();tracks.clear();index=-1;status="导入歌曲，点亮声音";persistQueue();update();stopPlaybackService();}
+ public void clear(){for(Track t:tracks)removedFromQueue.add(t.url);persistRemoved();resetPlayer();closeUacSession(true);tracks.clear();index=-1;status="导入歌曲，点亮声音";persistQueue();update();stopPlaybackService();}
  public void add(List<Track> t){tracks.addAll(t);for(Track track:t)removedFromQueue.remove(track.url);persistRemoved();persistQueue();}
- public void play(int n){load(n,0);}
+ public void play(int n){autoRecoverCount=0;load(n,0);}
  private void load(int n,int position){
   if(n<0 || n>=tracks.size())return;int knownDuration=n==index?savedDuration:0;resetPlayer();final int ticket=generation;index=n;savedPosition=Math.max(0,position);savedDuration=Math.max(knownDuration,Math.max(0,current().expectedMs));loading=true;playWhenReady=true;status="正在载入…";persistQueue();
   try{
    player=createPlayer(new AudioPlayer.Listener(){
     public void prepared(){if(ticket!=generation)return;onPrepared(ticket);}
-    public void completed(){if(ticket==generation && ready && playWhenReady && !seeking)autoNext();}
+    public void completed(){if(ticket==generation && ready && playWhenReady && !seeking){autoRecoverCount=0;autoNext();}}
     public void seekCompleted(){if(ticket!=generation || !ready || !seeking)return;if(savedPosition!=seekTarget){issueSeek();return;}seeking=false;savedPosition=player.position();if(analyzer!=null)analyzer.seek(savedPosition);startWhenReady();savePlayback();}
-    public void failed(){loadError(ticket,"无法播放：链接失效、格式不支持或网络不可用");}
+    public void failed(){
+     if(ticket!=generation)return;
+     int at=position();
+     if(audio!=null && ready && playWhenReady && at>1000 && autoRecoverCount<2){
+      autoRecoverCount++;closeUacSession(false);load(index,at);return;
+     }
+     loadError(ticket,"无法播放：链接失效、格式不支持或网络不可用");
+    }
    });
    ensureForeground();update();
   }catch(Exception e){loadError(ticket,"无法启动播放器，请重试");return;}
@@ -82,11 +101,15 @@ public class PlayerService extends Service {
    });}catch(Exception e){main.post(()->loadError(ticket,e.getMessage()==null?"B站音频暂不可用":e.getMessage()));}});
   }else setSource(ticket,target,source,new HashMap<>());
  }
- AudioPlayer createPlayer(AudioPlayer.Listener listener){return new AudioPlayer.Native(this,listener);}
+ AudioPlayer createPlayer(AudioPlayer.Listener listener){
+  if(!UsbExclusive.hiResEngine(this) && !UsbExclusive.enabled(this) && HiFiDsp.load(this).isBitPerfectBypass())return new AudioPlayer.Native(this,listener);
+  final int ticket=generation;
+  return new HiResPlayer(this,listener,(spec,note)->{if(ticket!=generation)return;sourceSpec=spec;engineNote=note;update();});
+ }
  void ensureForeground(){startService(new Intent(this,PlayerService.class));startForeground(1,notification());foreground=true;}
  boolean requestFocus(){return audio.requestAudioFocus(focus)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED;}
  void stopPlaybackService(){stopForeground(true);foreground=false;stopSelf();}
- private void resetPlayer(){if(listening!=null)listening.end(SystemClock.elapsedRealtime(),System.currentTimeMillis());generation++;releaseAnalysis();mediaSource=null;ready=false;loading=false;seeking=false;playWhenReady=false;resumeFocus=false;savedPosition=0;savedDuration=0;if(player!=null){player.release();player=null;}}
+ private void resetPlayer(){if(listening!=null)listening.end(SystemClock.elapsedRealtime(),System.currentTimeMillis());generation++;releaseAnalysis();mediaSource=null;sourceSpec=UsbExclusive.SourceSpec.UNKNOWN;engineNote="";usbBitPerfectActive=false;ready=false;loading=false;seeking=false;playWhenReady=false;resumeFocus=false;savedPosition=0;savedDuration=0;if(player!=null){player.release();player=null;}}
  private void onPrepared(int ticket){
   if(current().expectedMs>0 && player.duration()+5000<current().expectedMs){loadError(ticket,"实际音源短于标注分集，已停止播放，请换一个结果");return;}
   ready=true;loading=false;savedDuration=player.duration();savedPosition=clampPosition(savedPosition);
@@ -94,21 +117,212 @@ public class PlayerService extends Service {
  }
  private void setSource(int ticket,AudioPlayer target,String source,Map<String,String> headers){
   if(ticket!=generation)return;
-  if(UsbExclusive.enabled(this) && UsbExclusive.platformSupported()){
-   status="正在准备 USB 独占输出…";update();
-   resolver.execute(()->{int rate=UsbExclusive.probeRate(this,source,headers);main.post(()->{if(ticket!=generation || player!=target)return;usbStatus=UsbExclusive.apply(audio,rate);status="正在载入…";openSource(ticket,target,source,headers);});});
+  if(audio!=null && UsbExclusive.enabled(this)){
+   status="正在准备 USB 硬件独占…";update();
+   final boolean hiRes=target instanceof HiResPlayer;
+   resolver.execute(()->{
+    UsbExclusive.SourceSpec spec=cachedOrProbe(source,headers);
+    UsbDacDriver.Session uac=null;UsbExclusive.Target sysTarget=null;String msg="";
+    if(hiRes && UsbDacDriver.isNativeReady()){
+     synchronized(uacLock){
+      if(uacSession!=null && uacSession.matches(spec.sampleRate,spec.bitDepth)){uac=uacSession;msg=uac.summary;}
+      else{
+       if(uacSession!=null){uacSession.close(false);uacSession=null;}
+       String[] outMsg=new String[1];
+       uac=UsbDacDriver.openSession(this,spec.sampleRate,spec.bitDepth,outMsg);
+       uacSession=uac;if(outMsg[0]!=null)msg=outMsg[0];
+      }
+     }
+    }
+    if(uac==null){
+     sysTarget=UsbExclusive.prepareOutput(this,audio,source,headers,true,hiRes);
+     if(msg.isEmpty())msg=sysTarget.status;
+    }
+    final UsbDacDriver.Session chosenUac=uac;final UsbExclusive.Target chosenSys=sysTarget;final String chosenMsg=msg;
+    main.post(()->{
+     if(ticket!=generation || player!=target)return;
+     sourceSpec=spec;usbStatus=chosenMsg;
+     usbBitPerfectActive=(chosenUac!=null && chosenUac.healthy())||(chosenSys!=null && chosenSys.bitPerfect());
+     syncVolumeRouting();
+     if(target instanceof HiResPlayer){
+      HiResPlayer hp=(HiResPlayer)target;
+      hp.setUacGain(UsbExclusive.uacGain(UsbExclusive.uacVolume(this)));
+      hp.setDspConfig(HiFiDsp.load(this));
+      hp.setSleepGain(currentSleepGain);
+      if(chosenUac!=null)hp.setUacSession(chosenUac);else hp.setUsbTarget(chosenSys);
+     }
+     status="正在载入…";openSource(ticket,target,source,headers);
+    });
+   });
    return;
   }
+  usbBitPerfectActive=false;syncVolumeRouting();
   openSource(ticket,target,source,headers);
+  if(audio!=null && !(target instanceof HiResPlayer)){
+   resolver.execute(()->{UsbExclusive.SourceSpec spec=UsbExclusive.probe(this,source,headers);main.post(()->{if(ticket!=generation || player!=target)return;sourceSpec=spec;update();});});
+  }
  }
- private String usbStatus="";
+ private final Object uacLock=new Object();
+ private volatile UsbDacDriver.Session uacSession;
+ private VolumeProvider uacVolumeProvider;
+ private String usbStatus="",engineNote="";
+ private UsbExclusive.SourceSpec sourceSpec=UsbExclusive.SourceSpec.UNKNOWN;
+ private boolean usbBitPerfectActive,hadUsbOutput;
+
+ private void closeUacSession(boolean releaseToAndroid){
+  UsbDacDriver.Session old;
+  synchronized(uacLock){old=uacSession;uacSession=null;}
+  if(old!=null)old.close(releaseToAndroid);
+  usbBitPerfectActive=false;syncVolumeRouting();
+ }
+ private void syncVolumeRouting(){
+  if(session==null)return;
+  UsbDacDriver.Session uac=uacSession;
+  if(uac!=null && uac.healthy()){
+   int step=(UsbExclusive.uacVolume(this)+2)/4;
+   if(uacVolumeProvider==null){
+    uacVolumeProvider=new VolumeProvider(VolumeProvider.VOLUME_CONTROL_ABSOLUTE,25,step){
+     public void onSetVolumeTo(int v){setUacVolume(v*4);}
+     public void onAdjustVolume(int dir){if(dir!=0)setUacVolume(UsbExclusive.uacVolume(PlayerService.this)+(dir>0?4:-4));}
+    };
+   }else uacVolumeProvider.setCurrentVolume(step);
+   session.setPlaybackToRemote(uacVolumeProvider);
+  }else{
+   session.setPlaybackToLocal(UsbExclusive.MEDIA);
+  }
+ }
+ public void setUacVolume(int percent){
+  int clamped=Math.max(0,Math.min(100,percent));
+  UsbExclusive.setUacVolume(this,clamped);
+  if(player instanceof HiResPlayer)((HiResPlayer)player).setUacGain(UsbExclusive.uacGain(clamped));
+  if(uacVolumeProvider!=null)uacVolumeProvider.setCurrentVolume((clamped+2)/4);
+  update();
+ }
+ public UsbDacDriver.Session activeUacSession(){return uacSession;}
+
+ private final BroadcastReceiver usbReceiver=new BroadcastReceiver(){
+  public void onReceive(Context c,Intent i){
+   if(i==null)return;String act=i.getAction();
+   if(UsbDacDriver.ACTION_USB_PERMISSION.equals(act)){
+    if(UsbDacDriver.hasPermission(PlayerService.this)){
+     usbStatus="已获得 USB 硬件独占授权";
+     android.widget.Toast.makeText(PlayerService.this,"USB 硬件独占已授权，正在直连解码器",android.widget.Toast.LENGTH_SHORT).show();
+     if(UsbExclusive.enabled(PlayerService.this))outputModeChanged();else update();
+    }else{
+     usbStatus="未授予 USB 设备权限，暂按系统通道播放";update();
+    }
+   }else if(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(act)){
+    if(UsbExclusive.enabled(PlayerService.this)){
+     if(UsbDacDriver.requestPermission(PlayerService.this) && current()!=null && (ready || loading))outputModeChanged();
+     else update();
+    }else update();
+   }else if(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED.equals(act)){
+    android.hardware.usb.UsbManager um=(android.hardware.usb.UsbManager)getSystemService(USB_SERVICE);
+    if(UsbDacDriver.findDac(um)==null){
+     if(playWhenReady)pause();
+     closeUacSession(false);UsbExclusive.clear(audio);
+     if(UsbExclusive.enabled(PlayerService.this))usbStatus="USB 解码器已拔出，已自动暂停保护";
+     update();
+    }
+   }
+  }
+ };
+ private final AudioDeviceCallback usbDeviceCallback=new AudioDeviceCallback(){
+  public void onAudioDevicesAdded(AudioDeviceInfo[] added){
+   if(audio==null)return;boolean now=UsbExclusive.hasUsbOutput(audio);
+   if(now && !hadUsbOutput){hadUsbOutput=true;if(UsbExclusive.enabled(PlayerService.this)){if(UsbDacDriver.requestPermission(PlayerService.this) && current()!=null && (ready || loading))outputModeChanged();else update();}else update();}
+  }
+  public void onAudioDevicesRemoved(AudioDeviceInfo[] removed){
+   if(audio==null)return;boolean now=UsbExclusive.hasUsbOutput(audio);
+   if(!now && hadUsbOutput && uacSession==null){hadUsbOutput=false;if(playWhenReady)pause();UsbExclusive.clear(audio);usbBitPerfectActive=false;if(UsbExclusive.enabled(PlayerService.this))usbStatus="USB 设备已拔出，已自动暂停保护";update();}
+  }
+ };
+ private volatile String preProbedUrl="";
+ private volatile UsbExclusive.SourceSpec preProbedSpec=UsbExclusive.SourceSpec.UNKNOWN;
+ private long sleepDeadlineElapsed;private boolean stopAfterCurrent;private float currentSleepGain=1f;
+ private final Runnable sleepTick=new Runnable(){
+  public void run(){
+   if(sleepDeadlineElapsed<=0)return;
+   long rem=sleepDeadlineElapsed-SystemClock.elapsedRealtime();
+   if(rem<=0){
+    sleepDeadlineElapsed=0;stopAfterCurrent=false;applySleepGain(1f);
+    pause();closeUacSession(true);status="助眠定时已到，已温柔渐弱暂停";update();
+    return;
+   }
+   if(rem<=30000L){float r=rem/30000f;applySleepGain(Math.max(0.01f,r*r));}
+   else if(currentSleepGain<0.999f)applySleepGain(1f);
+   update();
+   main.postDelayed(this,rem<=35000L?200L:4000L);
+  }
+ };
+ private void applySleepGain(float g){
+  currentSleepGain=g;
+  if(player instanceof HiResPlayer)((HiResPlayer)player).setSleepGain(g);
+  else if(ready && player!=null)player.volume(g);
+ }
+ public void startSleepTimer(int minutes,boolean afterTrack){
+  main.removeCallbacks(sleepTick);applySleepGain(1f);
+  stopAfterCurrent=afterTrack;
+  sleepDeadlineElapsed=minutes>0?SystemClock.elapsedRealtime()+minutes*60000L:0L;
+  if(sleepDeadlineElapsed>0)main.post(sleepTick);
+  update();
+ }
+ public void cancelSleepTimer(){
+  main.removeCallbacks(sleepTick);sleepDeadlineElapsed=0;stopAfterCurrent=false;applySleepGain(1f);update();
+ }
+ public String sleepTimerSummary(){
+  if(stopAfterCurrent)return "播完当前歌曲自动停止";
+  if(sleepDeadlineElapsed<=0)return "";
+  long sec=Math.max(1L,(sleepDeadlineElapsed-SystemClock.elapsedRealtime()+999L)/1000L);
+  return sec<60?("剩余 "+sec+" 秒（正在温柔渐弱）"):("剩余 "+((sec+59)/60)+" 分钟（最后30秒渐弱）");
+ }
+ public void refreshDsp(){
+  HiFiDsp.Config cfg=HiFiDsp.load(this);
+  if(player instanceof HiResPlayer){((HiResPlayer)player).setDspConfig(cfg);update();}
+  else if(!cfg.isBitPerfectBypass() && current()!=null && (ready || loading))outputModeChanged();
+  else update();
+ }
+ private UsbExclusive.SourceSpec cachedOrProbe(String source,Map<String,String> headers){
+  if(source!=null && source.equals(preProbedUrl) && preProbedSpec!=UsbExclusive.SourceSpec.UNKNOWN)return preProbedSpec;
+  UsbExclusive.SourceSpec s=UsbExclusive.probe(this,source,headers);
+  if(source!=null && s!=UsbExclusive.SourceSpec.UNKNOWN){preProbedUrl=source;preProbedSpec=s;}
+  return s;
+ }
+ private void preProbeNext(){
+  if(audio==null || tracks.size()<2 || playbackMode==1)return;
+  int dur=duration(),pos=position();
+  if(dur<=0 || dur-pos>12000)return;
+  int nextIdx=PlaybackOrder.choose(tracks.size(),index,playbackMode,1,true,selectionRandom);
+  if(nextIdx<0 || nextIdx>=tracks.size())return;
+  final String nextUrl=tracks.get(nextIdx).url;
+  if(nextUrl==null || nextUrl.startsWith("bili:") || nextUrl.startsWith("bili-link:") || nextUrl.equals(preProbedUrl))return;
+  resolver.execute(()->{UsbExclusive.SourceSpec s=UsbExclusive.probe(this,nextUrl,Collections.emptyMap());if(s!=UsbExclusive.SourceSpec.UNKNOWN){preProbedUrl=nextUrl;preProbedSpec=s;}});
+ }
+
  public String usbStatus(){return usbStatus;}
- /** Toggling the USB output re-opens the current song at the same position so the new output takes effect. */
+ public String engineNote(){return engineNote;}
+ public UsbExclusive.SourceSpec sourceSpec(){return sourceSpec;}
+ public String displayStatus(){
+  if(!"正在播放".equals(status))return status;
+  String badge=sourceSpec==null?"":sourceSpec.badge();
+  UsbDacDriver.Session uac=uacSession;
+  String mode=(uac!=null && uac.healthy())?("USB 硬件独占 "+UsbExclusive.rateName(uac.sampleRate)+"/"+uac.profile.bitResolution+"bit"):(usbBitPerfectActive?"USB 独占":(player instanceof HiResPlayer?"Hi-Res 浮点":""));
+  String dspTag=HiFiDsp.load(this).shortTag();
+  StringBuilder b=new StringBuilder("正在播放");
+  if(!badge.isEmpty())b.append(" · ").append(badge);
+  if(!mode.isEmpty())b.append(" · ").append(mode);
+  if(!dspTag.isEmpty())b.append(" · ").append(dspTag);
+  if(stopAfterCurrent)b.append(" · 本首后停");
+  else if(sleepDeadlineElapsed>0){long m=Math.max(1L,(sleepDeadlineElapsed-SystemClock.elapsedRealtime()+59999L)/60000L);b.append(" · 助眠").append(m).append("分");}
+  return b.toString();
+ }
+ public void restoreUnityVolume(){if(ready && player!=null)player.volume(1f);}
+ /** Toggling the USB or engine mode re-opens the current song at the same position so the new pipeline takes effect. */
  public void outputModeChanged(){
-  if(!UsbExclusive.enabled(this)){UsbExclusive.clear(audio);usbStatus="";}
-  if(current()==null || (!ready && !loading))return;
+  if(!UsbExclusive.enabled(this)){closeUacSession(true);UsbExclusive.clear(audio);usbStatus="";}
+  if(current()==null || (!ready && !loading)){update();return;}
   boolean continuing=playWhenReady;int at=position(),length=savedDuration;resetPlayer();savedPosition=at;savedDuration=length;
-  if(continuing)load(index,at);else{status="输出已切换，点播放继续";savePlayback();update();}
+  if(continuing)load(index,at);else{status="音频链路已切换，点播放继续";savePlayback();update();}
  }
  private void openSource(int ticket,AudioPlayer target,String source,Map<String,String> headers){
   if(ticket!=generation)return;try{mediaSource=source;mediaHeaders=headers;target.source(this,source,headers);target.prepare();}catch(Exception e){loadError(ticket,"无法打开音频，请重新导入或检查链接");}
@@ -124,7 +338,7 @@ public class PlayerService extends Service {
   status="正在播放";update();
  }
  void audioFocusChanged(int change){
-  if(change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK){if(ready)player.volume(.2f);}
+  if(change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK){if(ready && !UsbExclusive.pureFocus(this))player.volume(.2f);}
   else if(change==AudioManager.AUDIOFOCUS_LOSS || change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT){boolean again=change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT && playWhenReady;pause();resumeFocus=again;}
   else if(change==AudioManager.AUDIOFOCUS_GAIN){if(ready)player.volume(1);if(resumeFocus){resumeFocus=false;resume();}}
  }
@@ -181,7 +395,10 @@ public class PlayerService extends Service {
  public int playbackMode(){return playbackMode;}
  public void cyclePlaybackMode(){playbackMode=PlaybackOrder.nextMode(playbackMode);getSharedPreferences("playback",0).edit().putInt("mode",playbackMode).apply();update();}
  public void playTrack(Track track){if(track==null)return;if(removedFromQueue.remove(track.url))persistRemoved();int exact=tracks.indexOf(track);if(exact>=0){play(exact);return;}for(int i=0;i<tracks.size();i++)if(tracks.get(i).url.equals(track.url)){play(i);return;}tracks.add(track);persistQueue();play(tracks.size()-1);}
- private void autoNext(){if(listening!=null)listening.end(SystemClock.elapsedRealtime(),System.currentTimeMillis());int n=PlaybackOrder.choose(tracks.size(),index,playbackMode,1,true,selectionRandom);if(n==index && ready){seek(0);resume();}else if(n>=0)play(n);
+ private void autoNext(){
+  if(listening!=null)listening.end(SystemClock.elapsedRealtime(),System.currentTimeMillis());
+  if(stopAfterCurrent){stopAfterCurrent=false;applySleepGain(1f);pause();closeUacSession(true);status="助眠定时：播完本首已自动停止";update();return;}
+  int n=PlaybackOrder.choose(tracks.size(),index,playbackMode,1,true,selectionRandom);if(n==index && ready){seek(0);resume();}else if(n>=0)play(n);
  }
  public void toggle(){if(playWhenReady)pause();else resume();}
  public void resume(){
@@ -199,7 +416,7 @@ public class PlayerService extends Service {
  private PendingIntent favoriteAction(){Track track=current();String source=track==null?"":track.url;Intent intent=new Intent(this,PlayerService.class).setAction("favorite").setData(Uri.parse("gmusic://favorite/"+Uri.encode(source))).putExtra("source",source);return PendingIntent.getService(this,4,intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);}
  private PendingIntent action(String a,int code){return PendingIntent.getService(this,code,new Intent(this,PlayerService.class).setAction(a),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);}
  private Notification notification(){
-  Track t=current();return new Notification.Builder(this,"music").setSmallIcon(R.drawable.icon).setContentTitle(t==null?"G music":t.title).setContentText(t==null?status:t.artist+" · "+status)
+  Track t=current();String shown=displayStatus();return new Notification.Builder(this,"music").setSmallIcon(R.drawable.icon).setContentTitle(t==null?"G music":t.title).setContentText(t==null?shown:t.artist+" · "+shown)
    .setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE))
    .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous,"上一首",action("prev",1)).build())
    .addAction(new Notification.Action.Builder(playWhenReady?android.R.drawable.ic_media_pause:android.R.drawable.ic_media_play,playWhenReady?"暂停":"播放",action("toggle",2)).build())
@@ -208,7 +425,18 @@ public class PlayerService extends Service {
    .addAction(new Notification.Action.Builder(PlaybackControls.modeIcon(playbackMode),PlaybackOrder.label(playbackMode),action("playback_mode",5)).build())
    .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0,1,2)).setOngoing(playWhenReady).setVisibility(Notification.VISIBILITY_PUBLIC).build();
  }
+ void syncPowerLocks(){
+  boolean keepCpu=playWhenReady && (loading || ready);
+  Track cur=current();boolean isNet=keepCpu && ((mediaSource!=null && mediaSource.startsWith("https://"))||(cur!=null && (cur.url.startsWith("https://")||cur.url.startsWith("bili:")||cur.url.startsWith("bili-link:"))));
+  try{if(cpuWakeLock!=null){if(keepCpu){if(!cpuWakeLock.isHeld())cpuWakeLock.acquire();}else if(cpuWakeLock.isHeld())cpuWakeLock.release();}}catch(RuntimeException ignored){}
+  try{if(netWifiLock!=null){if(isNet){if(!netWifiLock.isHeld())netWifiLock.acquire();}else if(netWifiLock.isHeld())netWifiLock.release();}}catch(RuntimeException ignored){}
+ }
+ void releasePowerLocks(){
+  try{if(cpuWakeLock!=null && cpuWakeLock.isHeld())cpuWakeLock.release();}catch(RuntimeException ignored){}
+  try{if(netWifiLock!=null && netWifiLock.isHeld())netWifiLock.release();}catch(RuntimeException ignored){}
+ }
  void update(){
+  syncPowerLocks();
   sampleListening();
   main.removeCallbacks(checkpoint);if(playing())main.postDelayed(checkpoint,5000);
   for(Runnable listener:new ArrayList<>(listeners))listener.run();
@@ -219,5 +447,5 @@ public class PlayerService extends Service {
   if(foreground)((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(1,notification());
  }
  public void onTaskRemoved(Intent root){savePlayback();super.onTaskRemoved(root);}
- public void onDestroy(){savePlayback();main.removeCallbacks(checkpoint);listeners.clear();analysisOwners.clear();releaseAnalysis();generation++;resolver.shutdownNow();UsbExclusive.clear(audio);unregisterReceiver(noisy);audio.abandonAudioFocusRequest(focus);if(player!=null)player.release();session.release();super.onDestroy();}
+ public void onDestroy(){savePlayback();main.removeCallbacks(checkpoint);main.removeCallbacks(sleepTick);listeners.clear();analysisOwners.clear();releaseAnalysis();generation++;resolver.shutdownNow();closeUacSession(true);releasePowerLocks();if(audio!=null){audio.unregisterAudioDeviceCallback(usbDeviceCallback);UsbExclusive.clear(audio);audio.abandonAudioFocusRequest(focus);}try{unregisterReceiver(usbReceiver);}catch(Exception ignored){}unregisterReceiver(noisy);if(player!=null)player.release();session.release();super.onDestroy();}
 }

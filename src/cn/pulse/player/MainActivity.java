@@ -67,8 +67,104 @@ public class MainActivity extends Activity {
   if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},11);
  }
  public void onRequestPermissionsResult(int request,String[] p,int[] results){super.onRequestPermissionsResult(request,p,results);if(request==12){PlayerService.Track track=pendingDownload;pendingDownload=null;if(results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED && track!=null)TrackDownloads.start(this,track);else toast("未获得保存权限，下载未开始");}refresh();}
- private void moreMenu(){String[] options={"猜你喜欢","导入本地歌曲","导入播放链接","主题","视觉调节","USB 独占模式","数据备份与恢复","音频分析信息"};Runnable[] actions={()->recommendations(0),this::importSongs,this::linkDialog,this::extensions,this::showVisualSettings,this::usbExclusiveDialog,this::backupMenu,this::analysisInfo};new AlertDialog.Builder(this).setTitle("更多").setItems(options,(d,n)->actions[n].run()).setNegativeButton("关闭",null).show();}
- private void usbExclusiveDialog(){boolean on=UsbExclusive.enabled(this);android.media.AudioManager audio=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);new AlertDialog.Builder(this).setTitle("USB 独占模式").setMessage(UsbExclusive.describe(audio,on,service==null?"":service.usbStatus())).setPositiveButton(on?"关闭独占":"开启独占",(d,w)->{if(!on && !UsbExclusive.platformSupported()){toast("需要 Android 14 及以上才能使用 USB 独占模式");return;}UsbExclusive.setEnabled(this,!on);if(service!=null)service.outputModeChanged();toast(on?"已关闭 USB 独占，恢复系统混音输出":"已开启 USB 独占，下一次载入歌曲时生效；正在播放的歌曲会从当前位置重新载入");}).setNegativeButton("关闭",null).show();}
+ private void moreMenu(){String[] options={"猜你喜欢","导入本地歌曲","导入播放链接","Hi-Fi 独占与音质","定时停止播放","主题","视觉调节","数据备份与恢复","音频分析信息"};Runnable[] actions={()->recommendations(0),this::importSongs,this::linkDialog,this::usbExclusiveDialog,this::sleepTimerDialog,this::extensions,this::showVisualSettings,this::backupMenu,this::analysisInfo};new AlertDialog.Builder(this).setTitle("更多").setItems(options,(d,n)->actions[n].run()).setNegativeButton("关闭",null).show();}
+ private void sleepTimerDialog(){
+  String cur=service==null?"":service.sleepTimerSummary();
+  String[] items={"关闭定时","播完当前这首歌停","15 分钟后停（最后 30 秒渐弱）","30 分钟后停（最后 30 秒渐弱）","45 分钟后停（最后 30 秒渐弱）","60 分钟后停（最后 30 秒渐弱）","90 分钟后停（最后 30 秒渐弱）"};
+  int[] mins={0,0,15,30,45,60,90};
+  new AlertDialog.Builder(this).setTitle("定时停止播放").setMessage(cur.isEmpty()?"到点前 30 秒平滑渐弱至无声后暂停，并自动释放小尾巴供电。":"当前："+cur)
+   .setItems(items,(d,w)->{
+    if(service==null)return;
+    if(w==0){service.cancelSleepTimer();toast("已关闭定时停止");}
+    else if(w==1){service.startSleepTimer(0,true);toast("已开启：播完当前这首歌后停止");}
+    else{service.startSleepTimer(mins[w],false);toast("已设置 "+mins[w]+" 分钟后渐弱停止");}
+    refresh();
+   }).setNegativeButton("关闭",null).show();
+ }
+ private void usbExclusiveDialog(){
+  android.media.AudioManager audio=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
+  ScrollView scroll=new ScrollView(this);LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(16),dp(8),dp(16),dp(8));scroll.addView(box);
+  TextView info=text("",12,0xffcccccc);info.setGravity(Gravity.LEFT);info.setLineSpacing(0,1.2f);info.setPadding(dp(4),dp(2),dp(4),dp(8));box.addView(info);
+
+  final Runnable[] refreshUi=new Runnable[1];
+  Button authBtn=button("弹窗授权并直连 USB 小尾巴",()->{
+   android.hardware.usb.UsbManager um=(android.hardware.usb.UsbManager)getSystemService(USB_SERVICE);
+   if(UsbDacDriver.findDac(um)==null){toast("未检测到 USB 解码器，请检查 OTG 插口");return;}
+   if(!UsbExclusive.enabled(this))UsbExclusive.setEnabled(this,true);
+   if(UsbDacDriver.requestPermission(this)){if(service!=null)service.outputModeChanged();toast("USB 设备已授权，正在启动 UAC 硬件独占");}
+   else toast("请在弹出的系统窗口点击「确定」完成授权");
+  });
+  LinearLayout.LayoutParams fullLp=new LinearLayout.LayoutParams(-1,dp(42));fullLp.setMargins(dp(4),dp(2),dp(4),dp(6));box.addView(authBtn,fullLp);
+
+  TextView volLabel=text("",13,Color.WHITE);volLabel.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);volLabel.setPadding(dp(6),dp(4),dp(6),0);box.addView(volLabel);
+  SeekBar volBar=new SeekBar(this);volBar.setMin(0);volBar.setMax(100);volBar.setProgress(UsbExclusive.uacVolume(this));
+  volBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));volBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+  box.addView(volBar,new LinearLayout.LayoutParams(-1,dp(42)));
+
+  Button eqBtn=button("",()->{
+   HiFiDsp.Config c=HiFiDsp.load(this);
+   new AlertDialog.Builder(this).setTitle("耳机与曲风调音（实时切换）").setSingleChoiceItems(HiFiDsp.EQ_NAMES,c.eqPreset,(d,w)->{
+    HiFiDsp.Config cur=HiFiDsp.load(this);HiFiDsp.save(this,new HiFiDsp.Config(w,cur.stage3d));
+    if(service!=null)service.refreshDsp();d.dismiss();refreshUi[0].run();refresh();
+   }).setNegativeButton("取消",null).show();
+  });
+  LinearLayout.LayoutParams pickLp1=new LinearLayout.LayoutParams(-1,dp(44));pickLp1.setMargins(dp(4),dp(4),dp(4),dp(2));box.addView(eqBtn,pickLp1);
+
+  Button stageBtn=button("",()->{
+   HiFiDsp.Config c=HiFiDsp.load(this);
+   new AlertDialog.Builder(this).setTitle("M/S 空间声场（不糊人声）").setSingleChoiceItems(HiFiDsp.STAGE3D_NAMES,c.stage3d,(d,w)->{
+    HiFiDsp.Config cur=HiFiDsp.load(this);HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,w));
+    if(service!=null)service.refreshDsp();d.dismiss();refreshUi[0].run();refresh();
+   }).setNegativeButton("取消",null).show();
+  });
+  LinearLayout.LayoutParams pickLp2=new LinearLayout.LayoutParams(-1,dp(44));pickLp2.setMargins(dp(4),dp(2),dp(4),dp(6));box.addView(stageBtn,pickLp2);
+
+  String[] titles={
+   "USB 独占模式（UAC 1.0/2.0 硬件直驱）\n绕过安卓混音与 48kHz 重采样，直接锁小尾巴晶振",
+   "纯净音频焦点（拒绝通知压音）\n收到通知时不把音乐压低到 20%，全程保持原始动态"
+  };
+  final CheckedTextView[] rows=new CheckedTextView[titles.length];
+  refreshUi[0]=()->{
+   int v=UsbExclusive.uacVolume(this);HiFiDsp.Config dc=HiFiDsp.load(this);
+   volLabel.setText("USB 独占音量  "+UsbExclusive.uacVolumeLabel(v));
+   if(!volBar.isPressed() && volBar.getProgress()!=v)volBar.setProgress(v);
+   eqBtn.setText("耳机调音："+HiFiDsp.EQ_NAMES[dc.eqPreset]);
+   stageBtn.setText("空间声场："+HiFiDsp.STAGE3D_NAMES[dc.stage3d]);
+   android.hardware.usb.UsbManager um=(android.hardware.usb.UsbManager)getSystemService(USB_SERVICE);
+   android.hardware.usb.UsbDevice dac=UsbDacDriver.findDac(um);
+   authBtn.setVisibility(dac!=null && !um.hasPermission(dac)?View.VISIBLE:View.GONE);
+   if(rows[0]!=null)rows[0].setChecked(UsbExclusive.enabled(this));
+   if(rows[1]!=null)rows[1].setChecked(UsbExclusive.pureFocus(this));
+   info.setText(UsbExclusive.describe(this,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.usbStatus(),service==null?"":service.engineNote(),service==null?"":service.sleepTimerSummary()));
+  };
+  volBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+   public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}
+   public void onProgressChanged(SeekBar s,int p,boolean user){if(!user)return;if(service!=null)service.setUacVolume(p);else UsbExclusive.setUacVolume(MainActivity.this,p);volLabel.setText("USB 独占音量  "+UsbExclusive.uacVolumeLabel(p));}
+  });
+  for(int i=0;i<titles.length;i++){
+   final int idx=i;CheckedTextView row=(CheckedTextView)getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,box,false);
+   row.setText(titles[i]);row.setTextColor(Color.WHITE);row.setTextSize(13);row.setPadding(dp(8),dp(10),dp(8),dp(10));
+   row.setOnClickListener(v->{
+    if(idx==0){
+     boolean next=!UsbExclusive.enabled(this);UsbExclusive.setEnabled(this,next);
+     if(next){
+      boolean granted=UsbDacDriver.requestPermission(this);if(service!=null)service.outputModeChanged();
+      toast(granted?"已开启 UAC 硬件独占，正在直连小尾巴":"请在弹出的系统窗口点击「确定」，授权 G music 直连小尾巴");
+     }else{if(service!=null)service.outputModeChanged();toast("已关闭 USB 独占，已自动归还系统声音通道");}
+    }else{
+     boolean next=!UsbExclusive.pureFocus(this);UsbExclusive.setPureFocus(this,next);if(next && service!=null)service.restoreUnityVolume();
+    }
+    refreshUi[0].run();refresh();
+   });
+   rows[i]=row;box.addView(row);
+  }
+  refreshUi[0].run();
+  Runnable liveSync=refreshUi[0]::run;
+  if(service!=null)service.addListener(liveSync);
+  AlertDialog dlg=new AlertDialog.Builder(this).setTitle("Hi-Fi 独占与音质").setView(scroll).setNeutralButton("恢复无染色直通",(d,w)->{HiFiDsp.resetBitPerfect(this);if(service!=null)service.refreshDsp();refresh();toast("已恢复纯 Bit-Perfect 无染色直通");}).setPositiveButton("完成",null).create();
+  dlg.setOnDismissListener(d->{if(service!=null)service.removeListener(liveSync);});
+  dlg.show();
+ }
  private void analysisInfo(){new AlertDialog.Builder(this).setTitle("音频分析").setMessage("双击特效进入纯特效横屏，再双击或返回退出。系统音量为零仍可显示节奏。\n"+(service==null?"等待播放":service.analysisStatus())).setPositiveButton("重新分析",(a,b)->pulse.retry()).setNegativeButton("关闭",null).show();}
  private void flushVisualSettings(){handler.removeCallbacks(saveVisual);saveVisual.run();}
  private void showVisualSettings(){
@@ -147,7 +243,7 @@ public class MainActivity extends Activity {
  private void refresh(){
   handler.removeCallbacks(tick);if(service==null)return;PlayerService.Track t=service.current();
   setText(title,t==null?"让声音有形":t.title);setText(artist,t==null?"添加你喜欢的音乐":t.artist);
-  setText(state,service.status);String playLabel=service.playRequested()?"暂停":"播放";setText(play,playLabel);if(visualPlay!=null)setText(visualPlay,playLabel);
+  setText(state,service.displayStatus());String playLabel=service.playRequested()?"暂停":"播放";setText(play,playLabel);if(visualPlay!=null)setText(visualPlay,playLabel);
   String mode=PlaybackOrder.label(service.playbackMode());setText(order,mode);order.setContentDescription("播放模式："+mode+"，点击切换");
   boolean favorite=service.isFavorite(t);setText(like,favorite?"♥":"♡");like.setTextColor(favorite?0xffff748f:Color.WHITE);like.setEnabled(t!=null);like.setContentDescription(favorite?"取消喜欢当前歌曲":"喜欢当前歌曲");
   refreshProgress();if(resumed){boolean playing=service.playing();pulse.attach(service,playing);if(playing)handler.postDelayed(tick,250);}
