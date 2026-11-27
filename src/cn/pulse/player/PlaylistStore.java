@@ -11,6 +11,7 @@ public final class PlaylistStore {
  private final Storage storage;private final LinkedHashMap<String,Playlist> lists=new LinkedHashMap<>();
  public PlaylistStore(Storage s){storage=s;try{for(Playlist p:decode(new JSONArray(s.read())))lists.put(p.id,p);}catch(Exception ignored){}}
  public ArrayList<Playlist> list(){ArrayList<Playlist> out=new ArrayList<>();for(Playlist p:lists.values())out.add(new Playlist(p.id,p.name,p.tracks));return out;}
+ public void replaceAll(List<Playlist> items){lists.clear();for(Playlist p:items)if(p!=null && lists.size()<100)lists.put(p.id,new Playlist(p.id,p.name,p.tracks));persist();}
  public Playlist get(String id){Playlist p=lists.get(id);return p==null?null:new Playlist(p.id,p.name,p.tracks);}
  static String name(String value){String n=value==null?"":value.trim();if(n.isEmpty() || n.length()>40)throw new IllegalArgumentException("歌单名称需为 1～40 个字");return n;}
  public String create(String value){if(lists.size()>=100)throw new IllegalArgumentException("最多创建 100 个歌单");String id=UUID.randomUUID().toString();lists.put(id,new Playlist(id,name(value),Collections.emptyList()));persist();return id;}

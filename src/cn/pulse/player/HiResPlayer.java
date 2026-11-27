@@ -20,23 +20,34 @@ final class HiResPlayer implements AudioPlayer {
  private final Handler main=new Handler(Looper.getMainLooper());private final Object lock=new Object();
  private Context sourceContext;private String uri;private Map<String,String> headers=Collections.emptyMap();
  private volatile AudioPlayer fallback;private volatile AudioTrack track;private Thread worker;
- private volatile boolean prepared,released,wantPlay;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100;
- private volatile long writtenFrames,headZero;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f;private volatile boolean usbBitPerfect;
+ private volatile boolean prepared,released,wantPlay,fadingPause;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0;
+ private volatile long writtenFrames,headZero;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f;private volatile boolean usbBitPerfect,btOutputActive;
  private int ditherState=0x6d2b79f5;
+ private final Runnable fadeStep=new Runnable(){
+  public void run(){
+   if(released || !wantPlay){resumeFade=1f;return;}
+   float next=Math.min(1f,resumeFade+0.17f);resumeFade=next;
+   AudioTrack t=track;if(t!=null && !usbBitPerfect)try{t.setVolume(focusGain*sleepGain*next);}catch(Exception ignored){}
+   if(next<0.999f)main.postDelayed(this,20L);
+  }
+ };
 
  HiResPlayer(Context context,Listener listener,SpecCallback specCallback){
   this.app=context.getApplicationContext();this.listener=listener;this.specCallback=specCallback;
   this.uacGain=UsbExclusive.uacGain(UsbExclusive.uacVolume(this.app));
   this.dspConfig=HiFiDsp.load(this.app);
+  AudioManager am=(AudioManager)this.app.getSystemService(Context.AUDIO_SERVICE);
+  this.btOutputActive=UsbExclusive.hasBluetoothOutput(am) && UsbExclusive.btEnhance(this.app);
  }
  void setUsbTarget(UsbExclusive.Target target){this.usbTarget=target;}
  void setUacSession(UsbDacDriver.Session session){this.uacSession=session;}
  void setUacGain(float g){this.uacGain=Math.max(0f,Math.min(1f,g));}
  void setDspConfig(HiFiDsp.Config cfg){this.dspConfig=cfg;}
+ void setBluetoothActive(boolean on){this.btOutputActive=on;}
  void setSleepGain(float g){
   float v=Math.max(0f,Math.min(1f,g));this.sleepGain=v;
   AudioPlayer fb=fallback;if(fb!=null){fb.volume(focusGain*v);return;}
-  AudioTrack t=track;if(t!=null && !usbBitPerfect)try{t.setVolume(focusGain*v);}catch(Exception ignored){}
+  AudioTrack t=track;if(t!=null && !usbBitPerfect)try{t.setVolume(focusGain*v*resumeFade);}catch(Exception ignored){}
  }
 
  public void source(Context context,String uri,Map<String,String> headers){
@@ -48,8 +59,16 @@ final class HiResPlayer implements AudioPlayer {
  public void start(){
   AudioPlayer fb=fallback;if(fb!=null){fb.start();return;}
   synchronized(lock){
-   if(released || !prepared)return;wantPlay=true;
+   if(released || !prepared)return;
+   pauseEpoch++;fadingPause=false;
+   boolean resuming=!wantPlay && writtenFrames>0 && pendingSeek<0;
+   wantPlay=true;
    UsbDacDriver.Session uac=uacSession;
+   if(resuming){
+    main.removeCallbacks(fadeStep);resumeFade=0.15f;
+    if(track!=null && !usbBitPerfect)try{track.setVolume(focusGain*sleepGain*0.15f);}catch(Exception ignored){}
+    main.postDelayed(fadeStep,20L);
+   }else resumeFade=1f;
    if(uac!=null)uac.setPlaying(true);
    else if(track!=null)try{track.play();}catch(IllegalStateException ignored){}
    lock.notifyAll();
@@ -57,12 +76,39 @@ final class HiResPlayer implements AudioPlayer {
  }
  public void pause(){
   AudioPlayer fb=fallback;if(fb!=null){fb.pause();return;}
+  final AudioTrack toFade;final float startVol;final int epoch;
   synchronized(lock){
-   wantPlay=false;
+   wantPlay=false;epoch=++pauseEpoch;main.removeCallbacks(fadeStep);resumeFade=1f;
    UsbDacDriver.Session uac=uacSession;
-   if(uac!=null)uac.setPlaying(false);
-   else if(track!=null)try{if(track.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)track.pause();}catch(IllegalStateException ignored){}
+   if(uac!=null){uac.setPlaying(false);toFade=null;startVol=0f;}
+   else if(track!=null && track.getPlayState()==AudioTrack.PLAYSTATE_PLAYING){
+    if(!usbBitPerfect){toFade=track;startVol=focusGain*sleepGain;fadingPause=true;}
+    else{toFade=null;startVol=0f;fadingPause=false;try{track.pause();}catch(IllegalStateException ignored){}}
+   }else{toFade=null;startVol=0f;fadingPause=false;}
    lock.notifyAll();
+  }
+  if(toFade!=null){
+   Thread t=new Thread(()->{
+    try{
+     if(pauseEpoch!=epoch || released)return;
+     toFade.setVolume(startVol*0.55f);Thread.sleep(12);
+     if(pauseEpoch!=epoch || released)return;
+     toFade.setVolume(startVol*0.18f);Thread.sleep(12);
+     if(pauseEpoch!=epoch || released)return;
+     toFade.setVolume(0f);Thread.sleep(10);
+     synchronized(lock){
+      if(pauseEpoch==epoch && !wantPlay && !released){
+       try{toFade.pause();}catch(Exception ignored){}
+       try{toFade.setVolume(focusGain*sleepGain);}catch(Exception ignored){}
+      }
+     }
+    }catch(Exception ignored){
+     synchronized(lock){if(pauseEpoch==epoch && !wantPlay && !released)try{toFade.pause();}catch(Exception ig2){}}
+    }finally{
+     if(pauseEpoch==epoch)fadingPause=false;
+    }
+   },"pulse-fade-pause");
+   t.setDaemon(true);t.start();
   }
  }
  public void seek(int position){
@@ -73,9 +119,10 @@ final class HiResPlayer implements AudioPlayer {
  public void volume(float value){
   float v=Math.max(0f,Math.min(1f,value));focusGain=v;
   AudioPlayer fb=fallback;if(fb!=null){fb.volume(v*sleepGain);return;}
-  AudioTrack t=track;if(t!=null && !usbBitPerfect)try{t.setVolume(v*sleepGain);}catch(Exception ignored){}
+  AudioTrack t=track;if(t!=null && !usbBitPerfect)try{t.setVolume(v*sleepGain*resumeFade);}catch(Exception ignored){}
  }
  public void release(){
+  main.removeCallbacks(fadeStep);
   synchronized(lock){if(released)return;released=true;wantPlay=false;UsbDacDriver.Session uac=uacSession;if(uac!=null)uac.setPlaying(false);lock.notifyAll();}
   if(worker!=null)worker.interrupt();
   AudioPlayer fb=fallback;if(fb!=null)fb.release();
@@ -117,14 +164,27 @@ final class HiResPlayer implements AudioPlayer {
   return packPcmScaled(src,offset,count,encoding,1f,dither,rngHolder,dst);
  }
 
- /** Packs normalized [-1, 1] floats into target PCM bytes (16bit, 24bit packed, 32bit, or float LE) with optional TPDF dither. */
  static int packPcmScaled(float[] src,int offset,int count,int encoding,float scale,boolean dither,int[] rngHolder,byte[] dst){
-  int rng=rngHolder[0],o=0;boolean unity=scale>=0.99999f;
+  return packPcmShaped(src,offset,count,2,encoding,scale,dither,rngHolder,null,dst);
+ }
+
+ /**
+  * Packs normalized [-1, 1] floats into target PCM bytes (16bit, 24bit packed, 32bit, or float LE)
+  * with optional 2nd-order psychoacoustic noise-shaped TPDF dither (pushes quantization noise above 16kHz).
+  */
+ static int packPcmShaped(float[] src,int offset,int count,int channels,int encoding,float scale,boolean dither,int[] rngHolder,float[] nsState,byte[] dst){
+  int rng=rngHolder[0],o=0,ch=Math.max(1,channels);boolean unity=scale>=0.99999f;
+  boolean shape=dither && nsState!=null && nsState.length>=ch*2;
   if(encoding==AudioFormat.ENCODING_PCM_24BIT_PACKED){
    for(int i=0;i<count;i++){
-    float v=(unity?src[offset+i]:src[offset+i]*scale)*8388608f;
-    if(dither){rng=xorshift(rng);float u1=((rng&0xffff)/65536f)-0.5f;rng=xorshift(rng);float u2=((rng&0xffff)/65536f)-0.5f;v+=u1+u2;}
-    int q=Math.round(v);if(q>8388607)q=8388607;else if(q<-8388608)q=-8388608;
+    int c=i%ch,si=c*2;
+    float base=(unity?src[offset+i]:src[offset+i]*scale)*8388608f;
+    float v=base;
+    if(shape)v+=1.5f*nsState[si]-0.5f*nsState[si+1];
+    float d=0f;
+    if(dither){rng=xorshift(rng);float u1=((rng&0xffff)/65536f)-0.5f;rng=xorshift(rng);float u2=((rng&0xffff)/65536f)-0.5f;d=u1+u2;}
+    int q=Math.round(v+d);if(q>8388607)q=8388607;else if(q<-8388608)q=-8388608;
+    if(shape){nsState[si+1]=nsState[si];nsState[si]=clampErr(v-q);}
     dst[o++]=(byte)q;dst[o++]=(byte)(q>>>8);dst[o++]=(byte)(q>>>16);
    }
   }else if(encoding==AudioFormat.ENCODING_PCM_32BIT){
@@ -142,35 +202,72 @@ final class HiResPlayer implements AudioPlayer {
    }
   }else{
    for(int i=0;i<count;i++){
-    float scaled=(unity?src[offset+i]:src[offset+i]*scale)*32768f;
+    int c=i%ch,si=c*2;
+    float base=(unity?src[offset+i]:src[offset+i]*scale)*32768f;
+    float v=base;
+    if(shape)v+=1.5f*nsState[si]-0.5f*nsState[si+1];
+    float d=0f;
     if(dither){
      rng=xorshift(rng);float u1=((rng&0xffff)/65536f)-0.5f;
      rng=xorshift(rng);float u2=((rng&0xffff)/65536f)-0.5f;
-     scaled+=u1+u2;
+     d=u1+u2;
     }
-    int q=Math.round(scaled);if(q>32767)q=32767;else if(q<-32768)q=-32768;
+    int q=Math.round(v+d);if(q>32767)q=32767;else if(q<-32768)q=-32768;
+    if(shape){nsState[si+1]=nsState[si];nsState[si]=clampErr(v-q);}
     dst[o++]=(byte)q;dst[o++]=(byte)(q>>>8);
    }
   }
   rngHolder[0]=rng;return o;
  }
+ private static float clampErr(float e){return e>2.5f?2.5f:e<-2.5f?-2.5f:e;}
  private static int xorshift(int x){x^=x<<13;x^=x>>>17;x^=x<<5;return x;}
 
- /** Linear/Hermite stereo resampler used ONLY when a clip's rate differs from UAC hardware rate; bypassed when equal. */
- private static int resampleIfNeeded(float[] in,int inSamples,int ch,int inRate,int outRate,double[] phaseHolder,float[] prevFrame,float[] out){
+ /**
+  * 8-tap Blackman-windowed Sinc mastering resampler used ONLY when a clip's rate differs from UAC hardware rate;
+  * 100% bypassed when inRate == outRate.
+  */
+ static int resampleIfNeeded(float[] in,int inSamples,int ch,int inRate,int outRate,double[] phaseHolder,float[] history,float[] out){
   if(inRate==outRate || inRate<=0 || outRate<=0 || inSamples<=0)return inSamples;
-  int inFrames=inSamples/ch,outIdx=0;double step=(double)inRate/outRate,pos=phaseHolder[0];
+  final int half=4,inFrames=inSamples/ch;
+  int outIdx=0;double step=(double)inRate/outRate,pos=phaseHolder[0];
+  double cutoff=inRate>outRate?((double)outRate/inRate)*0.94:0.98;
   while(pos<inFrames && outIdx+ch<=out.length){
-   int i0=(int)pos;float frac=(float)(pos-i0);
+   int center=(int)Math.floor(pos);double frac=pos-center;
+   double[] w=new double[half*2];double wSum=0.0;
+   for(int k=-half+1;k<=half;k++){
+    double x=k-frac;
+    double sinc=Math.abs(x)<1e-7?1.0:Math.sin(Math.PI*cutoff*x)/(Math.PI*cutoff*x);
+    double u=(x+half)/(2.0*half);
+    double win=(u<=0.0 || u>=1.0)?0.0:(0.42-0.5*Math.cos(2.0*Math.PI*u)+0.08*Math.cos(4.0*Math.PI*u));
+    double coeff=sinc*win;
+    w[k+half-1]=coeff;wSum+=coeff;
+   }
+   double inv=wSum>1e-9?1.0/wSum:1.0;
    for(int c=0;c<ch;c++){
-    float s0=i0==0?prevFrame[c]:in[(i0-1)*ch+c];
-    float s1=in[i0*ch+c];
-    float s2=i0+1<inFrames?in[(i0+1)*ch+c]:s1;
-    out[outIdx++]=s1+(s2-s1)*frac+0.12f*frac*(1f-frac)*(s2-2f*s1+s0);
+    double acc=0.0;
+    for(int k=-half+1;k<=half;k++){
+     int idx=center+k;
+     float sample;
+     if(idx<0){
+      int hIdx=half+idx;
+      sample=(hIdx>=0 && hIdx<half && history!=null && history.length>=half*ch)?history[hIdx*ch+c]:in[c];
+     }else if(idx>=inFrames){
+      sample=in[(inFrames-1)*ch+c];
+     }else{
+      sample=in[idx*ch+c];
+     }
+     acc+=sample*w[k+half-1];
+    }
+    out[outIdx++]=clampUnit((float)(acc*inv));
    }
    pos+=step;
   }
-  if(inFrames>0){for(int c=0;c<ch;c++)prevFrame[c]=in[(inFrames-1)*ch+c];}
+  if(history!=null && history.length>=half*ch && inFrames>0){
+   for(int h=0;h<half;h++){
+    int srcF=inFrames-half+h;
+    for(int c=0;c<ch;c++)history[h*ch+c]=srcF>=0?in[srcF*ch+c]:0f;
+   }
+  }
   phaseHolder[0]=Math.max(0.0,pos-inFrames);
   return outIdx;
  }
@@ -225,10 +322,10 @@ final class HiResPlayer implements AudioPlayer {
    }
 
    boolean lossless16=spec.lossless && spec.bitDepth==16;
-   String note=useUac?(uac.profile.bitResolution+"bit 原生 USB 直驱"+(inRate==outSampleRate?" · 零重采样":" · 重采样适配")):UsbExclusive.encodingName(outEnc)+(outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16?" · TPDF抖动":"");
+   String note=useUac?(uac.profile.bitResolution+"bit 原生 USB 直驱"+(inRate==outSampleRate?" · 零重采样":" · 8-Tap Sinc 重采样")):UsbExclusive.encodingName(outEnc)+(outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16?" · 二阶噪形抖动":"");
    if(specCallback!=null){final UsbExclusive.SourceSpec s=spec;final String n=note;main.post(()->{if(!released)specCallback.onSpec(s,n);});}
 
-   double[] rsPhase={0.0};float[] rsPrev=new float[Math.max(2,outCh)];
+   double[] rsPhase={0.0};float[] rsPrev=new float[Math.max(2,outCh)*4];float[] nsState=new float[Math.max(2,outCh)*2];
    float[] pending;int floatOff=0,floatLim;
    if(useUac && inRate!=outSampleRate && decLim>0){
     int est=(int)((long)decLim*outSampleRate/inRate)+outCh*16;
@@ -240,7 +337,7 @@ final class HiResPlayer implements AudioPlayer {
    int rampTotal=Math.max(1,outSampleRate*6/1000),rampPos=0;
    if(floatLim>0)rampPos=applyRamp(pending,floatLim/outCh,outCh,0,rampTotal);
 
-   float[] scaleScratch=new float[outCh*1024];
+   float[] scaleScratch=new float[outCh*2048];
    int dspDone=0;
    byte[] byteBuf=(!useUac && outEnc==AudioFormat.ENCODING_PCM_FLOAT)?null:new byte[Math.max(16384,pending.length*4)];
    int[] rngHolder={ditherState};long skipUntilUs=0L,drainDeadline=0L;
@@ -255,8 +352,9 @@ final class HiResPlayer implements AudioPlayer {
     if(seekTarget>=0){
      if(useUac){uac.setPlaying(false);uac.flush();}
      else{if(builtTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)builtTrack.pause();builtTrack.flush();headZero=builtTrack.getPlaybackHeadPosition()&0xffffffffL;}
-     writtenFrames=0;anchorMs=seekTarget;rsPhase[0]=0.0;Arrays.fill(rsPrev,0f);dsp.reset();
-     floatOff=0;floatLim=0;dspDone=0;inputEnd=false;outputEnd=false;completionSent=false;rampPos=0;
+     writtenFrames=0;anchorMs=seekTarget;rsPhase[0]=0.0;Arrays.fill(rsPrev,0f);Arrays.fill(nsState,0f);dsp.reset();
+     floatOff=0;floatLim=0;dspDone=0;inputEnd=false;outputEnd=false;completionSent=false;
+     rampTotal=Math.max(1,outSampleRate*(seekTarget>0?18:6)/1000);rampPos=0;
      extractor.seekTo(seekTarget*1000L,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);codec.flush();
      skipUntilUs=seekTarget*1000L;
      if(wantPlay){if(useUac)uac.setPlaying(true);else builtTrack.play();}
@@ -265,7 +363,7 @@ final class HiResPlayer implements AudioPlayer {
     }
     if(!wantPlay){
      if(useUac)uac.setPlaying(false);
-     else if(builtTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)builtTrack.pause();
+     else if(!fadingPause && builtTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)builtTrack.pause();
      synchronized(lock){if(!released && !wantPlay && pendingSeek<0)try{lock.wait(50);}catch(InterruptedException ignored){}}
      continue;
     }
@@ -275,18 +373,19 @@ final class HiResPlayer implements AudioPlayer {
     }
 
     if(floatOff<floatLim){
-     int avail=floatLim-floatOff,chunkFrames=Math.min(avail/outCh,1024),chunk=chunkFrames*outCh;
-     HiFiDsp.Config cfg=dspConfig;boolean runDsp=cfg!=null && !cfg.isBitPerfectBypass();
+     int avail=floatLim-floatOff,chunkFrames=Math.min(avail/outCh,2048),chunk=chunkFrames*outCh;
+     HiFiDsp.Config cfg=dspConfig;boolean btAuto=!useUac && btOutputActive;
+     boolean runDsp=(cfg!=null && !cfg.isBitPerfectBypass()) || btAuto;
      int wantDspEnd=floatOff+chunk;
      if(dspDone<wantDspEnd){
-      if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg);
+      if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto);
       dspDone=wantDspEnd;
      }
      if(useUac){
       float scale=uacGain*focusGain*sleepGain;
       boolean needDither=runDsp || scale<0.9999f || rampPos<rampTotal || (outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16);
       if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
-      packPcmScaled(pending,floatOff,chunk,outEnc,scale,needDither,rngHolder,byteBuf);
+      packPcmShaped(pending,floatOff,chunk,outCh,outEnc,scale,needDither,rngHolder,nsState,byteBuf);
       int wf=uac.writeFrames(byteBuf,0,chunkFrames);
       if(wf<0)throw new IllegalStateException("USB write error");
       if(wf>0){floatOff+=wf*outCh;writtenFrames+=wf;}
@@ -305,7 +404,7 @@ final class HiResPlayer implements AudioPlayer {
       }else{
        boolean needDither=runDsp || swScale<0.9999f || (outEnc==AudioFormat.ENCODING_PCM_16BIT && (!lossless16 || (!usbBitPerfect && focusGain<0.9999f) || rampPos<rampTotal));
        if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
-       int bytes=packPcmScaled(pending,floatOff,chunk,outEnc,swScale,needDither,rngHolder,byteBuf);
+       int bytes=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,swScale,needDither,rngHolder,nsState,byteBuf);
        int bPerSample=bytes/chunk;
        int wb=builtTrack.write(byteBuf,0,bytes,AudioTrack.WRITE_NON_BLOCKING);
        writtenSamples=wb>0?wb/bPerSample:wb;
@@ -330,9 +429,9 @@ final class HiResPlayer implements AudioPlayer {
      continue;
     }
 
-    // Batch-decode up to ~180ms per cycle so CPU wakes less often and hardware/USB buffers stay full.
+    // Batch-decode up to ~350ms per cycle so background CPU wakes less often and hardware/USB buffers stay full.
     int batchSamples=0;
-    for(int cycle=0;cycle<8 && !released && !outputEnd && batchSamples<outCh*8192 && pendingSeek<0;cycle++){
+    for(int cycle=0;cycle<12 && !released && !outputEnd && batchSamples<outCh*16384 && pendingSeek<0;cycle++){
      for(int k=0;k<3 && !inputEnd;k++){
       int in=codec.dequeueInputBuffer(0);if(in<0)break;
       ByteBuffer ib=codec.getInputBuffer(in);ib.clear();int sz=extractor.readSampleData(ib,0);
@@ -426,9 +525,12 @@ final class HiResPlayer implements AudioPlayer {
     int bps=enc==AudioFormat.ENCODING_PCM_24BIT_PACKED?3:(enc==AudioFormat.ENCODING_PCM_FLOAT||enc==AudioFormat.ENCODING_PCM_32BIT)?4:2;
     int frameBytes=bps*outCh;
     int min=AudioTrack.getMinBufferSize(rate,mask,enc);if(min<=0)min=rate*frameBytes/10;
-    int buf=Math.max(min*6,(rate/2)*frameBytes);buf=((buf+frameBytes-1)/frameBytes)*frameBytes;
+    int targetFrames=btOutputActive?(rate*3/4):(rate/2);
+    int buf=Math.max(min*6,targetFrames*frameBytes);buf=((buf+frameBytes-1)/frameBytes)*frameBytes;
     AudioFormat fmt=new AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask).setEncoding(enc).build();
-    AudioTrack t=new AudioTrack.Builder().setAudioAttributes(UsbExclusive.MEDIA).setAudioFormat(fmt).setBufferSizeInBytes(buf).setTransferMode(AudioTrack.MODE_STREAM).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE).build();
+    AudioTrack.Builder tb=new AudioTrack.Builder().setAudioAttributes(UsbExclusive.MEDIA).setAudioFormat(fmt).setBufferSizeInBytes(buf).setTransferMode(AudioTrack.MODE_STREAM).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE);
+    if(Build.VERSION.SDK_INT>=31 && app!=null)tb.setContext(app);
+    AudioTrack t=tb.build();
     if(usbTarget!=null && usbTarget.device!=null)t.setPreferredDevice(usbTarget.device);
     usbBitPerfect=usbTarget!=null && usbTarget.bitPerfect() && enc==usbTarget.format.getEncoding();
     if(!usbBitPerfect && focusGain<0.9999f)t.setVolume(focusGain);

@@ -20,6 +20,11 @@ public final class UsbExclusive {
  public static void setHiResEngine(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("hiResEngine",on).apply();}
  public static boolean pureFocus(Context c){return c.getSharedPreferences("playback",0).getBoolean("pureFocus",true);}
  public static void setPureFocus(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("pureFocus",on).apply();}
+ /** 后台防抢焦点：切到微信/浏览器/其他应用时不自动暂停音乐，仅来电或语音通话时暂停（默认开启）。 */
+ public static boolean ignoreFocusLoss(Context c){return c.getSharedPreferences("playback",0).getBoolean("ignoreFocusLoss",true);}
+ public static void setIgnoreFocusLoss(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("ignoreFocusLoss",on).apply();}
+ public static boolean btEnhance(Context c){return c.getSharedPreferences("playback",0).getBoolean("btEnhance",true);}
+ public static void setBtEnhance(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("btEnhance",on).apply();}
  /** UAC 硬件独占音量：0..100，首次默认 45（约 -27.5 dB，保护高敏入耳耳塞）；100 为 0.0 dB 满幅源码直通。 */
  public static int uacVolume(Context c){int v=c.getSharedPreferences("playback",0).getInt("uacVolume",45);return Math.max(0,Math.min(100,v));}
  public static void setUacVolume(Context c,int v){c.getSharedPreferences("playback",0).edit().putInt("uacVolume",Math.max(0,Math.min(100,v))).apply();}
@@ -28,8 +33,21 @@ public final class UsbExclusive {
  public static boolean platformSupported(){return true;}
  public static boolean systemMixerSupported(){return Build.VERSION.SDK_INT>=34;}
  static boolean isUsb(int type){return type==AudioDeviceInfo.TYPE_USB_HEADSET || type==AudioDeviceInfo.TYPE_USB_DEVICE;}
+ static boolean isBluetooth(int type){return type==AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || type==26 || type==27 || type==30;}
  static AudioDeviceInfo usbOutput(AudioManager audio){if(audio==null)return null;for(AudioDeviceInfo d:audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS))if(isUsb(d.getType()))return d;return null;}
  static boolean hasUsbOutput(AudioManager audio){return usbOutput(audio)!=null;}
+ static AudioDeviceInfo bluetoothOutput(AudioManager audio){
+  if(audio==null)return null;AudioDeviceInfo fb=null;
+  for(AudioDeviceInfo d:audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)){
+   if(isBluetooth(d.getType())){if(d.getType()==AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || d.getType()==26)return d;fb=d;}
+  }
+  return fb;
+ }
+ static boolean hasBluetoothOutput(AudioManager audio){return !hasUsbOutput(audio) && bluetoothOutput(audio)!=null;}
+ static String bluetoothName(AudioManager audio){
+  AudioDeviceInfo d=bluetoothOutput(audio);if(d==null)return "";
+  CharSequence p=d.getProductName();return p!=null && p.length()>0?p.toString().trim():"蓝牙音频设备";
+ }
 
  public static final class SourceSpec {
   public static final SourceSpec UNKNOWN=new SourceSpec("",0,0,0,0,false);
@@ -213,19 +231,31 @@ public final class UsbExclusive {
  static void clear(AudioManager audio){if(audio!=null && systemMixerSupported())try{Api34.clear(audio);}catch(RuntimeException ignored){}}
 
  public static String describe(Context context,AudioManager audio,UsbDacDriver.Session uacSession,SourceSpec currentSpec,String lastUsb,String engineDetail,String sleepDesc){
-  boolean usb=enabled(context),hires=hiResEngine(context),pure=pureFocus(context);int vol=uacVolume(context);
+  return describe(context,audio,uacSession,currentSpec,lastUsb,engineDetail,sleepDesc,"","");
+ }
+ public static String describe(Context context,AudioManager audio,UsbDacDriver.Session uacSession,SourceSpec currentSpec,String lastUsb,String engineDetail,String sleepDesc,String keepAliveNote,String lastPauseReason){
+  boolean usb=enabled(context),hires=hiResEngine(context),keepFocus=ignoreFocusLoss(context);int vol=uacVolume(context);
   HiFiDsp.Config dsp=HiFiDsp.load(context);
   StringBuilder b=new StringBuilder();
+  boolean bgOk=true;
+  try{android.os.PowerManager pm=(android.os.PowerManager)context.getSystemService(Context.POWER_SERVICE);if(pm!=null)bgOk=pm.isIgnoringBatteryOptimizations(context.getPackageName());}catch(RuntimeException ignored){}
+  boolean btNow=(uacSession==null || !uacSession.healthy()) && hasBluetoothOutput(audio);
+  String btLabel=btNow?bluetoothName(audio):"";
   b.append("【当前音源】").append(currentSpec==null?SourceSpec.UNKNOWN.detail():currentSpec.detail()).append("\n");
   b.append("【解码引擎】").append(uacSession!=null && uacSession.healthy()?"UAC 原生硬件等时直驱 + 64bit 双精度管线":(hires?"Hi-Res 32bit 浮点直出 + 64bit 管线":"系统 MediaPlayer 兼容引擎"));
   if(engineDetail!=null && !engineDetail.isEmpty())b.append("（").append(engineDetail).append("）");
   b.append("\n");
-  b.append("【母带调音】").append(dsp.isBitPerfectBypass()?"全部关闭 · 100% 纯 Bit-Perfect 源码直通":dsp.shortTag()).append("\n");
+  b.append("【母带调音】").append(btNow && btEnhance(context) && dsp.eqPreset==0?("蓝牙智能增强已激活（"+btLabel+"）"+(dsp.shortTag().isEmpty()?"":" + "+dsp.shortTag())):(dsp.isBitPerfectBypass()?"全部关闭 · 100% 纯 Bit-Perfect 源码直通":dsp.shortTag())).append("\n");
+  if(btNow)b.append("【蓝牙链路】已连接 ").append(btLabel).append(" · 750ms 抗抖动浮点缓冲 + 防编码破音保护\n");
+  b.append("【后台保活】").append(bgOk?"电池无限制已放行":"受系统省电限制（请点上方按钮放行）").append(" · ").append(keepFocus?"防抢焦点已开启":"跟随系统焦点");
+  if(keepAliveNote!=null && !keepAliveNote.isEmpty())b.append(" · ").append(keepAliveNote);
+  b.append("\n");
+  if(lastPauseReason!=null && !lastPauseReason.isEmpty())b.append("【最近暂停】").append(lastPauseReason).append("\n");
   if(sleepDesc!=null && !sleepDesc.isEmpty())b.append("【助眠定时】").append(sleepDesc).append("\n");
   b.append("【USB 独占】").append(usb?"已开启（UAC 1.0/2.0 硬件直驱）":"未开启").append(" · 音量 ").append(uacVolumeLabel(vol)).append("\n");
   try{b.append(UsbDacDriver.inspectDevice(context,uacSession));}catch(RuntimeException ignored){}
   if(lastUsb!=null && !lastUsb.isEmpty())b.append("最近握手：").append(lastUsb).append("\n");
-  b.append("提示：调音台所有开关均在播放中实时无感切换，无需重开歌曲；当调音项全部关闭且独占音量设为 100% 时，即为零算术干预的纯源码直通。");
+  b.append("提示：调音台所有开关均在播放中实时无感切换；如在 Vivo/OriginOS 上切后台仍会断音，请点上方「系统应用耗电设置」确认开启「允许后台高耗电」。");
   return b.toString();
  }
 

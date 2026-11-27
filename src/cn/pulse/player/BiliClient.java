@@ -4,16 +4,118 @@ import java.net.*;
 import java.util.*;
 import org.json.*;
 public final class BiliClient {
- public static final class Result {public final ArrayList<PlayerService.Track> parts=new ArrayList<>();public int selected;public String media,mime="video/mp4";public int expectedMs;}
- private static JSONObject request(String address)throws Exception{
-  HttpURLConnection c=(HttpURLConnection)new URL(address).openConnection();c.setConnectTimeout(12000);c.setReadTimeout(12000);c.setRequestProperty("User-Agent","Mozilla/5.0");c.setRequestProperty("Referer","https://www.bilibili.com/");
-  try{if(c.getResponseCode()!=200)throw new IOException("B站暂时限制请求，请稍后重试");StringBuilder text=new StringBuilder();try(BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),"UTF-8"))){String line;while((line=r.readLine())!=null){text.append(line);if(text.length()>3000000)throw new IOException("B站响应过大");}}JSONObject result=new JSONObject(text.toString());if(result.optInt("code",-1)!=0)throw new IOException("视频当前无法公开播放，请换一个结果");return result.getJSONObject("data");}finally{c.disconnect();}
+ public static final String CHROME_UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+ private static volatile String cachedCookie="";
+ private static volatile long cookieTimestamp=0L;
+
+ public static final class Result {public final ArrayList<PlayerService.Track> parts=new ArrayList<>();public int selected;public String media,mime="video/mp4",pic="";public int expectedMs;}
+
+ public static Map<String,String> headers(){
+  Map<String,String> h=new HashMap<>();
+  h.put("Referer","https://www.bilibili.com/");
+  h.put("User-Agent",CHROME_UA);
+  String ck=cachedCookie;
+  if(!ck.isEmpty())h.put("Cookie",ck);
+  return h;
  }
+
+ private static synchronized String ensureCookie(boolean forceRefresh){
+  long now=System.currentTimeMillis();
+  if(!forceRefresh && !cachedCookie.isEmpty() && now-cookieTimestamp<1800000L)return cachedCookie;
+  HttpURLConnection c=null;
+  try{
+   c=(HttpURLConnection)new URL("https://api.bilibili.com/x/frontend/finger/spi").openConnection();
+   c.setConnectTimeout(5000);c.setReadTimeout(5000);
+   c.setRequestProperty("User-Agent",CHROME_UA);
+   c.setRequestProperty("Referer","https://www.bilibili.com/");
+   if(c.getResponseCode()==200){
+    StringBuilder sb=new StringBuilder();
+    try(BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),"UTF-8"))){String l;while((l=r.readLine())!=null)sb.append(l);}
+    JSONObject d=new JSONObject(sb.toString()).optJSONObject("data");
+    if(d!=null){
+     String b3=d.optString("b_3",""),b4=d.optString("b_4","");
+     if(!b3.isEmpty()){cachedCookie="buvid3="+b3+(b4.isEmpty()?"":"; buvid4="+b4);cookieTimestamp=now;}
+    }
+   }
+  }catch(Exception ignored){}finally{if(c!=null)c.disconnect();}
+  return cachedCookie;
+ }
+
+ private static JSONObject request(String address)throws Exception{return request(address,9000);}
+ private static JSONObject request(String address,int timeoutMs)throws Exception{
+  Exception last=null;
+  for(int attempt=0;attempt<2;attempt++){
+   String cookie=ensureCookie(attempt>0);
+   HttpURLConnection c=(HttpURLConnection)new URL(address).openConnection();
+   c.setConnectTimeout(timeoutMs);c.setReadTimeout(timeoutMs);
+   c.setRequestProperty("User-Agent",CHROME_UA);
+   c.setRequestProperty("Referer","https://www.bilibili.com/");
+   c.setRequestProperty("Accept","application/json, text/plain, */*");
+   if(!cookie.isEmpty())c.setRequestProperty("Cookie",cookie);
+   try{
+    int code=c.getResponseCode();
+    if(code==412 && attempt==0){last=new IOException("B站暂时限制请求，请稍后重试");continue;}
+    if(code!=200)throw new IOException("B站暂时限制请求（HTTP "+code+"）");
+    StringBuilder text=new StringBuilder();
+    try(BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),"UTF-8"))){
+     String line;while((line=r.readLine())!=null){text.append(line);if(text.length()>3000000)throw new IOException("B站响应过大");}
+    }
+    JSONObject result=new JSONObject(text.toString());
+    if(result.optInt("code",-1)!=0)throw new IOException("视频当前无法公开播放，请换一个结果");
+    return result.getJSONObject("data");
+   }catch(IOException e){last=e;if(attempt==1)throw e;}
+   finally{c.disconnect();}
+  }
+  throw last!=null?last:new IOException("B站请求失败");
+ }
+
+ public static ArrayList<PlayerService.Track> search(String query,int page,int limit,int timeoutMs)throws Exception{
+  String encoded=URLEncoder.encode(query==null?"":query.trim(),"UTF-8");
+  int pageSize=Math.max(20,Math.min(30,limit));
+  JSONObject data=request("https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword="+encoded+"&page="+Math.max(1,page)+"&page_size="+pageSize,timeoutMs);
+  JSONArray list=data.optJSONArray("result");
+  ArrayList<PlayerService.Track> out=new ArrayList<>();
+  if(list!=null){
+   for(int i=0;i<list.length() && out.size()<limit;i++){
+    JSONObject t=list.optJSONObject(i);if(t==null)continue;
+    String bv=t.optString("bvid","");
+    if(!bv.matches("BV[0-9A-Za-z]{10}"))continue;
+    String name=android.text.Html.fromHtml(t.optString("title",""),android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim();
+    String author=t.optString("author","B站").trim();
+    int durMs=MusicRecommendations.duration(t.optString("duration",""));
+    out.add(new PlayerService.Track(name,"B站 · "+author,"bili:"+bv,durMs));
+   }
+  }
+  return out;
+ }
+
+ /** Fetches multiple consecutive Bilibili search pages and deduplicates by BV ID so users get 40-60+ results per load. */
+ public static ArrayList<PlayerService.Track> searchPages(String query,int startPage,int pages,int maxResults,int timeoutMs)throws Exception{
+  ArrayList<PlayerService.Track> out=new ArrayList<>();
+  Set<String> seen=new HashSet<>();
+  Exception firstErr=null;
+  int pCount=Math.max(1,Math.min(3,pages));
+  for(int i=0;i<pCount && out.size()<maxResults;i++){
+   try{
+    ArrayList<PlayerService.Track> batch=search(query,startPage+i,Math.min(30,maxResults-out.size()+6),timeoutMs);
+    if(batch.isEmpty())break;
+    for(PlayerService.Track t:batch){
+     if(seen.add(t.url)){out.add(t);if(out.size()>=maxResults)break;}
+    }
+   }catch(Exception e){
+    if(firstErr==null)firstErr=e;
+    if(!out.isEmpty())break;
+   }
+  }
+  if(out.isEmpty() && firstErr!=null)throw firstErr;
+  return out;
+ }
+
  public static String shortLink(String link)throws Exception{
   String location=link;
   for(int redirects=0;redirects<5;redirects++){URL url=new URL(location);String host=url.getHost();if(!"https".equals(url.getProtocol()) || !("b23.tv".equalsIgnoreCase(host)||"bilibili.com".equalsIgnoreCase(host)||host.toLowerCase(Locale.ROOT).endsWith(".bilibili.com")))throw new IOException("无效的 B站分享链接");
    if(!"b23.tv".equalsIgnoreCase(host)){java.util.regex.Matcher bv=java.util.regex.Pattern.compile("BV[0-9A-Za-z]{10}").matcher(url.getPath());if(bv.find()){String page=android.net.Uri.parse(location).getQueryParameter("p");return bv.group()+(page==null?"":"?p="+page);}}
-   HttpURLConnection c=(HttpURLConnection)url.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(12000);c.setRequestProperty("User-Agent","Mozilla/5.0");try{int code=c.getResponseCode();if(code>=300 && code<400){String next=c.getHeaderField("Location");if(next==null)break;location=new URL(url,next).toString();}else break;}finally{c.disconnect();}
+   HttpURLConnection c=(HttpURLConnection)url.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(9000);c.setReadTimeout(9000);c.setRequestProperty("User-Agent",CHROME_UA);try{int code=c.getResponseCode();if(code>=300 && code<400){String next=c.getHeaderField("Location");if(next==null)break;location=new URL(url,next).toString();}else break;}finally{c.disconnect();}
   }throw new IOException("无法解析分享链接，请粘贴完整 BV视频地址");
  }
  public static Result open(String id)throws Exception{
@@ -21,7 +123,7 @@ public final class BiliClient {
   android.net.Uri input=android.net.Uri.parse("https://www.bilibili.com/video/"+id);String wantedCid=input.getQueryParameter("cid"),wantedPage=input.getQueryParameter("p");
   JSONObject info=request("https://api.bilibili.com/x/web-interface/view?bvid="+bv);JSONArray pages=info.optJSONArray("pages");
   if(pages==null || pages.length()==0){pages=new JSONArray().put(new JSONObject().put("cid",info.getLong("cid")).put("part",info.optString("title")).put("duration",info.optInt("duration")));}
-  Result result=new Result();String author=info.optJSONObject("owner")==null?"B站":info.getJSONObject("owner").optString("name","B站");boolean found=wantedCid==null;
+  Result result=new Result();result.pic=CoverArt.normalizeImageUrl(info.optString("pic",""));String author=info.optJSONObject("owner")==null?"B站":info.optJSONObject("owner").optString("name","B站");boolean found=wantedCid==null;
   int page=0;if(wantedPage!=null)try{page=Integer.parseInt(wantedPage)-1;}catch(Exception ignored){}if(page<0 || page>=pages.length())throw new IOException("视频分集不存在");
   for(int i=0;i<pages.length();i++){JSONObject part=pages.getJSONObject(i);long cid=part.getLong("cid");if(wantedCid!=null && !wantedCid.equals(Long.toString(cid)))continue;found=true;
    String title=pages.length()>1?part.optString("part",info.optString("title")):info.optString("title","B站视频");
@@ -29,11 +131,15 @@ public final class BiliClient {
   }
   if(!found)throw new IOException("视频分集已失效");result.selected=wantedCid==null?page:0;
   PlayerService.Track selected=result.parts.get(result.selected);String cid=selected.url.substring(selected.url.indexOf("?cid=")+5);result.expectedMs=selected.expectedMs;
-  JSONObject media=request("https://api.bilibili.com/x/player/playurl?bvid="+bv+"&cid="+cid+"&qn=16&fnval=16&fourk=0");
+  JSONObject media=request("https://api.bilibili.com/x/player/playurl?bvid="+bv+"&cid="+cid+"&qn=80&fnval=4048&fourk=0");
   if(media.optInt("is_preview",0)!=0)throw new IOException("该视频仅提供试看，请选择公开视频");
   if(result.expectedMs>0 && media.optLong("timelength")>0 && media.optLong("timelength")+5000<result.expectedMs)throw new IOException("音源时长与分集不符，已停止加载，请换一个结果");
-  JSONObject dash=media.optJSONObject("dash");JSONArray audio=dash==null?null:dash.optJSONArray("audio");
-  if(audio!=null && audio.length()>0){JSONObject best=audio.getJSONObject(0);for(int i=1;i<audio.length();i++){JSONObject item=audio.getJSONObject(i);if(item.optInt("bandwidth")>best.optInt("bandwidth"))best=item;}String u=best.optString("baseUrl",best.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=best.optString("mimeType",best.optString("mime_type","audio/mp4"));}}
+  JSONObject dash=media.optJSONObject("dash");
+  JSONObject flacObj=dash==null?null:dash.optJSONObject("flac");
+  JSONObject flacAud=flacObj==null?null:flacObj.optJSONObject("audio");
+  if(flacAud!=null){String u=flacAud.optString("baseUrl",flacAud.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=flacAud.optString("mimeType",flacAud.optString("mime_type","audio/flac"));}}
+  JSONArray audio=dash==null?null:dash.optJSONArray("audio");
+  if(result.media==null && audio!=null && audio.length()>0){JSONObject best=audio.getJSONObject(0);for(int i=1;i<audio.length();i++){JSONObject item=audio.getJSONObject(i);if(item.optInt("bandwidth")>best.optInt("bandwidth"))best=item;}String u=best.optString("baseUrl",best.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=best.optString("mimeType",best.optString("mime_type","audio/mp4"));}}
   JSONArray direct=media.optJSONArray("durl");if(result.media==null && direct!=null && direct.length()==1){String u=direct.getJSONObject(0).optString("url");if(u.startsWith("https://"))result.media=u;}
   if(result.media==null)throw new IOException("该视频没有可播放的公开音频，请换一个结果");return result;
  }

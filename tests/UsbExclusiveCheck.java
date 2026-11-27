@@ -197,9 +197,240 @@ public final class UsbExclusiveCheck {
 
   // Soft-knee ceiling prevents clipping > 1.0
   float[] hot=new float[2000];Arrays.fill(hot,1.3f);
-  proc.reset();proc.process(hot,0,hot.length,2,48000,new HiFiDsp.Config(3,2));
+  proc.reset();proc.process(hot,0,hot.length,2,48000,new HiFiDsp.Config(3,2,4,4));
   for(float sample:hot)expect(Math.abs(sample)<=1.0f && !Float.isNaN(sample),"soft ceiling prevents clipping");
 
-  System.out.println("PASS: 64-bit HiFiDsp (IE 200 & TRN Mermaid PEQ, M/S stage, Ceiling), UAC 1.0/2.0 anti-stall JNI, and 96kHz/24-bit device decode");
+  // IE 200 Vocal Special preset (preset 5) elevates 1.55kHz vocals while taming 7.6kHz sibilance
+  float[] v1k5=new float[len],v7k6=new float[len];
+  for(int i=0;i<4410;i++){
+   float a=(float)(0.45*Math.sin(2.0*Math.PI*1550.0*i/44100.0)),b=(float)(0.45*Math.sin(2.0*Math.PI*7600.0*i/44100.0));
+   v1k5[i*2]=v1k5[i*2+1]=a;v7k6[i*2]=v7k6[i*2+1]=b;
+  }
+  proc.reset();proc.process(v1k5,0,len,2,44100,new HiFiDsp.Config(5,0));
+  proc.reset();proc.process(v7k6,0,len,2,44100,new HiFiDsp.Config(5,0));
+  double ev1=0,ev7=0;for(int i=2000;i<len;i++){ev1+=v1k5[i]*v1k5[i];ev7+=v7k6[i]*v7k6[i];}
+  expect(ev7<ev1*0.45,"IE 200 Vocal Special boosts 1.55kHz vocals and cuts 7.6kHz sibilance");
+
+  // Bass (62Hz) & Vocal (1.45kHz) fine-tune sliders + exact 4-arg 0 bypass
+  expect(new HiFiDsp.Config(0,0,0,0).isBitPerfectBypass() && !new HiFiDsp.Config(0,0,2,0).isBitPerfectBypass() && !new HiFiDsp.Config(0,0,0,-2).isBitPerfectBypass(),"fine-tune bypass check");
+  float[] b55=new float[len],b1k=new float[len];
+  for(int i=0;i<4410;i++){
+   float lo=(float)(0.4*Math.sin(2.0*Math.PI*50.0*i/44100.0)),mid=(float)(0.4*Math.sin(2.0*Math.PI*1000.0*i/44100.0));
+   b55[i*2]=b55[i*2+1]=lo;b1k[i*2]=b1k[i*2+1]=mid;
+  }
+  proc.reset();proc.process(b55,0,len,2,44100,new HiFiDsp.Config(0,0,5,0));
+  proc.reset();proc.process(b1k,0,len,2,44100,new HiFiDsp.Config(0,0,5,0));
+  double ebLo=0,ebMid=0;for(int i=2000;i<len;i++){ebLo+=b55[i]*b55[i];ebMid+=b1k[i]*b1k[i];}
+  expect(ebLo>ebMid*1.8,"+5dB 62Hz bass shelf boosts sub-bass relative to 1kHz");
+
+  // LrcLyrics parser (multi-timestamp chorus, offset, bilingual merge, binary search) & FLAC VORBIS_COMMENT embedded extraction
+  LrcLyrics parsed=LrcLyrics.parse("[offset:100]\n[00:10.50][01:20.00]怀念那年素颜\n[00:10.50]Missing those unadorned years\n[00:25.25]不画扮熟的眼线\n");
+  expect(parsed.synced && parsed.lines.size()==3,"multi-stamp + bilingual merge yields 3 timed lines");
+  expect(parsed.lines.get(0).timeMs==10400 && parsed.lines.get(0).text.contains("怀念那年素颜\nMissing"),"offset + bilingual merge");
+  expect(parsed.lines.get(1).timeMs==25150 && parsed.lines.get(2).timeMs==79900,"chorus second timestamp sorted");
+  expect(parsed.activeIndex(5000)==-1 && parsed.activeIndex(10400)==0 && parsed.lineAt(26000).equals("不画扮熟的眼线") && parsed.activeIndex(80000)==2,"LRC binary search activeIndex");
+
+  byte[] vendor="gmusic".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+  byte[] cmt="LYRICS=[00:05.00]内嵌无损歌词测试".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+  ByteBuffer vc=ByteBuffer.allocate(4+vendor.length+4+4+cmt.length).order(ByteOrder.LITTLE_ENDIAN);
+  vc.putInt(vendor.length).put(vendor).putInt(1).putInt(cmt.length).put(cmt);
+  byte[] vcArr=vc.array();
+  expect("[00:05.00]内嵌无损歌词测试".equals(LrcLyrics.parseVorbisComments(vcArr)),"FLAC VORBIS_COMMENT LYRICS parse");
+  File flacLrcFile=new File(dir,"lyric_test.flac");
+  try(FileOutputStream fos=new FileOutputStream(flacLrcFile)){
+   fos.write(new byte[]{'f','L','a','C',0x00,0,0,34});fos.write(new byte[34]);
+   fos.write(new byte[]{(byte)0x84,(byte)((vcArr.length>>>16)&255),(byte)((vcArr.length>>>8)&255),(byte)(vcArr.length&255)});
+   fos.write(vcArr);
+  }
+  try{
+   LrcLyrics fromFlac=LrcLyrics.load(null,flacLrcFile.getAbsolutePath());
+   expect(fromFlac.synced && fromFlac.lines.size()==1 && "内嵌无损歌词测试".equals(fromFlac.lineAt(5200)),"extract embedded lyrics from FLAC file");
+  }finally{flacLrcFile.delete();}
+
+  // Bluetooth output type detection & Bluetooth automatic acoustic enhancement (195Hz de-mud + 11.2kHz air boost, wired bypass intact)
+  expect(UsbExclusive.isBluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) && UsbExclusive.isBluetooth(26) && !UsbExclusive.isBluetooth(AudioDeviceInfo.TYPE_USB_HEADSET),"bluetooth device types");
+  float[] wiredCheck=orig.clone();
+  proc.process(wiredCheck,0,wiredCheck.length,2,44100,new HiFiDsp.Config(0,0,0,0),false);
+  for(int i=0;i<orig.length;i++)expect(Float.floatToRawIntBits(wiredCheck[i])==Float.floatToRawIntBits(orig[i]),"wired btAuto=false remains 100% bit-identical");
+  float[] bt195=new float[len],bt11k=new float[len];
+  for(int i=0;i<4410;i++){
+   float lo=(float)(0.4*Math.sin(2.0*Math.PI*195.0*i/44100.0)),hi=(float)(0.4*Math.sin(2.0*Math.PI*11200.0*i/44100.0));
+   bt195[i*2]=bt195[i*2+1]=lo;bt11k[i*2]=bt11k[i*2+1]=hi;
+  }
+  proc.reset();proc.process(bt195,0,len,2,44100,new HiFiDsp.Config(0,0,0,0),true);
+  proc.reset();proc.process(bt11k,0,len,2,44100,new HiFiDsp.Config(0,0,0,0),true);
+  double eBtLo=0,eBtHi=0;for(int i=2000;i<len;i++){eBtLo+=bt195[i]*bt195[i];eBtHi+=bt11k[i]*bt11k[i];}
+  expect(eBtHi>eBtLo*1.6,"Bluetooth auto enhancement cuts 195Hz muddiness and restores 11.2kHz treble air");
+
+  // CloudAccount E2E AES-256-GCM + GZIP roundtrip, wrong-password rejection, and LWW-CRDT Phone <-> Tablet two-way sync
+  javax.crypto.SecretKey k1=CloudAccount.deriveAesKey("henanshuaibi","pass1234");
+  javax.crypto.SecretKey kWrong=CloudAccount.deriveAesKey("henanshuaibi","wrong9999");
+  expect(CloudAccount.deriveSlotKey("HenanShuaiBi","pass1234").equals(CloudAccount.deriveSlotKey("henanshuaibi","pass1234")),"case-insensitive account slot derivation");
+  String encBlob=CloudAccount.encryptPayload("{\"hello\":\"洛天依\"}",k1);
+  expect("{\"hello\":\"洛天依\"}".equals(CloudAccount.decryptPayload(encBlob,k1)),"AES-256-GCM + GZIP roundtrip");
+  boolean rejectedWrong=false;
+  try{CloudAccount.decryptPayload(encBlob,kWrong);}catch(IOException expected){rejectedWrong=true;}
+  expect(rejectedWrong,"AES-GCM rejects wrong password");
+
+  PlayerService.Track tA=new PlayerService.Track("素颜","许嵩","bili:BV1xx411c7mD?cid=1",240000);
+  PlayerService.Track tB=new PlayerService.Track("普通disco","洛天依","bili:BV1xx411c7mD?cid=2",210000);
+  PlayerService.Track tC=new PlayerService.Track("晴天","周杰伦","bili:BV1xx411c7mD?cid=3",269000);
+  Map<String,Long> phoneOps=new HashMap<>();phoneOps.put(tA.url,100L);phoneOps.put(tB.url,200L);
+  PlaylistStore.Playlist plKeep=new PlaylistStore.Playlist("pl_1","给女朋友的好歌",Arrays.asList(tB));
+  PlaylistStore.Playlist plDead=new PlaylistStore.Playlist("pl_dead","旧歌单",Arrays.asList(tA));
+  CloudAccount.Snapshot phoneSnap=new CloudAccount.Snapshot(Arrays.asList(tA,tB),phoneOps,Arrays.asList(plKeep,plDead),new HashMap<>(),0,VisualSettings.DEFAULT);
+  org.json.JSONObject cloudFromPhone=new org.json.JSONObject(CloudAccount.encodeSnapshotJson(phoneSnap));
+
+  // Tablet unliked tA at t=300, liked tC at t=350, deleted pl_dead at t=400
+  Map<String,Long> tabletOps=new HashMap<>();tabletOps.put(tA.url,-300L);tabletOps.put(tB.url,200L);tabletOps.put(tC.url,350L);
+  Map<String,Long> tabletPlDel=new HashMap<>();tabletPlDel.put("pl_dead",400L);
+  CloudAccount.Snapshot tabletSnap=new CloudAccount.Snapshot(Arrays.asList(tB,tC),tabletOps,Arrays.asList(plKeep),tabletPlDel,0,VisualSettings.DEFAULT);
+  CloudAccount.Snapshot synced=CloudAccount.mergeSnapshots(phoneSnap,new org.json.JSONObject(CloudAccount.encodeSnapshotJson(tabletSnap)));
+  expect(synced.favoritesOldestFirst.size()==2 && synced.favoritesOldestFirst.get(0).url.equals(tB.url) && synced.favoritesOldestFirst.get(1).url.equals(tC.url),"CRDT sync keeps B+C and honors tablet unlike of A");
+  expect(synced.playlists.size()==1 && "pl_1".equals(synced.playlists.get(0).id),"CRDT sync honors playlist deletion tombstone");
+  CloudAccount.Snapshot resyncedPhone=CloudAccount.mergeSnapshots(phoneSnap,cloudFromPhone);
+  expect(resyncedPhone.favoritesOldestFirst.size()==2,"idempotent self-merge");
+
+  // ListenTogether E2E room state encode/encrypt/decrypt, buffering latency wall-clock compensation, and partner online presence
+  ListenTogether.Session ltA=new ListenTogether.Session("5201314","dev_boy","阿帅");
+  ListenTogether.Session ltB=new ListenTogether.Session("5201314","dev_girl","宝宝");
+  expect(ltA.slotKey.equals(ltB.slotKey),"same room code derives identical encrypted room slot");
+  Map<String,ListenTogether.Peer> ltPeers=new HashMap<>();
+  ltPeers.put("dev_boy",new ListenTogether.Peer("dev_boy","阿帅",100000L));
+  ltPeers.put("dev_girl",new ListenTogether.Peer("dev_girl","宝宝",102000L));
+  ltPeers.put("dev_old",new ListenTogether.Peer("dev_old","过期",10000L));
+  ListenTogether.RoomState rsOrig=new ListenTogether.RoomState(99L,"dev_boy","阿帅",tA,true,15200,100000L,ltPeers,88L,"dev_girl","宝宝","❤️ 好喜欢这首歌！");
+  String ltCipher=CloudAccount.encryptPayload(ListenTogether.encodeState(rsOrig),ltA.aesKey);
+  ListenTogether.RoomState rsDec=ListenTogether.decodeState(CloudAccount.decryptPayload(ltCipher,ltB.aesKey));
+  expect(rsDec!=null && rsDec.seq==99L && "阿帅".equals(rsDec.actorNick) && rsDec.playing && rsDec.track!=null && tA.url.equals(rsDec.track.url),"ListenTogether E2E room state roundtrip");
+  expect(rsDec.expectedPosition(102400L,240000)==17600,"ListenTogether extrapolates +2400ms buffering/network elapsed time while playing");
+  ListenTogether.RoomState rsPaused=new ListenTogether.RoomState(100L,"dev_girl","宝宝",tA,false,30000,100000L,ltPeers,0L,"","","");
+  expect(rsPaused.expectedPosition(109000L,240000)==30000,"ListenTogether paused state holds exact paused timestamp");
+  List<String> partnersForBoy=rsDec.onlinePartnerNames("dev_boy",110000L);
+  expect(partnersForBoy.size()==1 && "宝宝".equals(partnersForBoy.get(0)),"ListenTogether partner presence filters self and stale peers");
+
+  // YtClient URL extraction, search/player JSON parsing, audio stream selection, LibraryBackup yt: validation & cross-source fallback ranking
+  expect("tQ0yjYUFKAE".equals(YtClient.extractVideoId("https://www.youtube.com/watch?v=tQ0yjYUFKAE&list=RD")),"YT watch URL extract");
+  expect("tQ0yjYUFKAE".equals(YtClient.extractVideoId("https://youtu.be/tQ0yjYUFKAE?si=abc")),"YT short URL extract");
+  expect("tQ0yjYUFKAE".equals(YtClient.extractVideoId("https://music.youtube.com/watch?v=tQ0yjYUFKAE")),"YT Music URL extract");
+  expect("tQ0yjYUFKAE".equals(YtClient.extractVideoId("yt:tQ0yjYUFKAE")),"yt: prefix extract");
+  expect(YtClient.extractVideoId("https://example.com/nope")==null,"reject non-YT URL");
+  expect(LibraryBackup.validSource("yt:tQ0yjYUFKAE") && !LibraryBackup.validSource("yt:short"),"LibraryBackup validates yt:11-char IDs");
+
+  String mockYtSearch="{\"contents\":[{\"videoRenderer\":{\"videoId\":\"tQ0yjYUFKAE\",\"title\":{\"runs\":[{\"text\":\"Justin Bieber - Peaches (Official Video)\"}]},\"ownerText\":{\"runs\":[{\"text\":\"JustinBieberVEVO\"}]},\"lengthText\":{\"simpleText\":\"3:18\"}}},{\"continuationCommand\":{\"token\":\"NEXT_PAGE_TOK_123\"}}]}";
+  YtClient.SearchPage ytPage=YtClient.parseSearchPageJson(mockYtSearch,5);
+  expect(ytPage.tracks.size()==1 && "yt:tQ0yjYUFKAE".equals(ytPage.tracks.get(0).url) && ytPage.tracks.get(0).expectedMs==198000 && "NEXT_PAGE_TOK_123".equals(ytPage.continuationToken),"YT search JSON parse + continuation token");
+
+  // MusicRecommendations expandedSeeds (similar-vibe artist expansion + starter seeds) & music-first search ranking
+  ArrayList<MusicRecommendations.Seed> expSeeds=MusicRecommendations.expandedSeeds(Collections.emptyList(),Arrays.asList(new PlayerService.Track("Peaches","Justin Bieber","yt:tQ0yjYUFKAE",198000)),Collections.emptyList(),Collections.emptyList());
+  boolean hasSimilar=false;for(MusicRecommendations.Seed sd:expSeeds)if(sd.query.contains("Weeknd") || sd.query.contains("Charlie Puth"))hasSimilar=true;
+  expect(expSeeds.size()>=4 && hasSimilar,"expandedSeeds discovers similar-vibe artists for Justin Bieber");
+  expect(!MusicRecommendations.expandedSeeds(Collections.emptyList(),Collections.emptyList(),Collections.emptyList(),Collections.emptyList()).isEmpty(),"expandedSeeds provides starter seeds on fresh install");
+  ArrayList<PlayerService.Track> ranked=MusicRecommendations.rankSearchTracks(Arrays.asList(
+   new PlayerService.Track("素颜 化妆教程 10分钟搞定","B站 · 美妆","bili:BVaaaaaaaaaa",600000),
+   new PlayerService.Track("素颜 - 许嵩 何曼婷 原唱无损","B站 · 音乐","bili:BVbbbbbbbbbb",238000)
+  ),"素颜");
+  expect("bili:BVbbbbbbbbbb".equals(ranked.get(0).url),"rankSearchTracks surfaces real song above makeup tutorial");
+
+  String mockYtPlayer="{\"playabilityStatus\":{\"status\":\"OK\"},\"videoDetails\":{\"title\":\"Justin Bieber - Peaches\",\"author\":\"JustinBieberVEVO\",\"lengthSeconds\":\"198\"},\"streamingData\":{\"adaptiveFormats\":[{\"mimeType\":\"audio/webm; codecs=\\\"opus\\\"\",\"bitrate\":150000,\"url\":\"https://rr1.googlevideo.com/opus\"},{\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\",\"bitrate\":130000,\"url\":\"https://rr1.googlevideo.com/m4a\"}]}}";
+  YtClient.Result ytRes=YtClient.parsePlayerJson("tQ0yjYUFKAE",mockYtPlayer);
+  expect("audio/webm".equals(ytRes.mime) && ytRes.media.endsWith("/opus") && ytRes.expectedMs==198000,"YT player prefers >=135k full-bandwidth Opus for Hi-Fi air");
+
+  // 2nd-order psychoacoustic noise-shaped dither, 8-tap Blackman-Sinc resampler, 11.5kHz air shelf, slow loudness normalizer, and LRCLIB parser
+  float[] ns=new float[4];byte[] shapedOut=new byte[N*2];
+  HiResPlayer.packPcmShaped(sub,0,N,2,P16,1f,true,rng,ns,shapedOut);
+  ByteBuffer bns=ByteBuffer.wrap(shapedOut).order(ByteOrder.LITTLE_ENDIAN);
+  long nsSum=0;for(int i=0;i<N;i++)nsSum+=bns.getShort();
+  double nsMean=(double)nsSum/N;expect(nsMean>0.20 && nsMean<0.30,"2nd-order noise-shaped TPDF preserves 0.25 LSB DC mean: "+nsMean);
+
+  float[] sine44=new float[2048*2],rsHist=new float[8],rsOut=new float[3000*2];double[] rsPh={0.0};
+  for(int i=0;i<2048;i++){float v=(float)(0.7*Math.sin(2.0*Math.PI*1000.0*i/44100.0));sine44[i*2]=sine44[i*2+1]=v;}
+  int rsLen=HiResPlayer.resampleIfNeeded(sine44,sine44.length,2,44100,48000,rsPh,rsHist,rsOut);
+  expect(rsLen>2100*2 && rsLen<2300*2,"8-tap Blackman-Sinc resamples 44.1k -> 48k frame count cleanly: "+rsLen);
+  double rsPeak=0;for(int i=200;i<rsLen-200;i++)rsPeak=Math.max(rsPeak,Math.abs(rsOut[i]));
+  expect(rsPeak>0.66 && rsPeak<0.74,"8-tap Blackman-Sinc preserves 1kHz amplitude accurately: "+rsPeak);
+
+  float[] airLo=new float[len],airHi=new float[len];
+  for(int i=0;i<4410;i++){airLo[i*2]=airLo[i*2+1]=(float)(0.35*Math.sin(2.0*Math.PI*1000.0*i/44100.0));airHi[i*2]=airHi[i*2+1]=(float)(0.35*Math.sin(2.0*Math.PI*13000.0*i/44100.0));}
+  proc.reset();proc.process(airLo,0,len,2,44100,new HiFiDsp.Config(0,0,0,0,5,false));
+  proc.reset();proc.process(airHi,0,len,2,44100,new HiFiDsp.Config(0,0,0,0,5,false));
+  double eAirLo=0,eAirHi=0;for(int i=2000;i<len;i++){eAirLo+=airLo[i]*airLo[i];eAirHi+=airHi[i]*airHi[i];}
+  expect(eAirHi>eAirLo*1.8,"+5dB 11.5kHz air shelf boosts 13kHz upper air relative to 1kHz");
+
+  float[] quiet=new float[44100*2];for(int i=0;i<44100;i++){float v=(float)(0.05*Math.sin(2.0*Math.PI*440.0*i/44100.0));quiet[i*2]=quiet[i*2+1]=v;}
+  proc.reset();proc.process(quiet,0,quiet.length,2,44100,new HiFiDsp.Config(0,0,0,0,0,true));
+  double qTail=0;for(int i=40000*2;i<44100*2;i++)qTail+=quiet[i]*quiet[i];
+  expect(Math.sqrt(qTail/(4100*2))>0.06,"slow loudness normalizer gently lifts quiet tracks toward target");
+
+  String mockLrclib="[{\"duration\":290.0,\"syncedLyrics\":\"[00:10.00]Wrong version\"},{\"duration\":198.0,\"syncedLyrics\":\"[00:09.56]Peaches line 1\\n[00:12.67]Peaches line 2\"}]";
+  String chosenLrc=LrcLyrics.parseLrclibJson(mockLrclib,198000);
+  LrcLyrics parsedOnline=LrcLyrics.parse(chosenLrc);
+  expect(parsedOnline.synced && "Peaches line 1".equals(parsedOnline.lineAt(10000)) && "Peaches line 2".equals(parsedOnline.nextLineAt(10000)),"LRCLIB picks closest duration & nextLineAt works");
+
+  // 0.40 Dual-Source Lyrics: messy Bilibili/YouTube title cleaning, NetEase search + bilingual tlyric merge, candidate scoring, and real 48kHz AudioTrack keep-alive
+  PlayerService.Track biliMessy=new PlayerService.Track("【Hi-Res无损】许嵩《素颜》4K 60FPS 动态歌词版","B站 · 高品质音乐馆","bili:BV1aa411c7mD?cid=1",238000);
+  expect("素颜 许嵩".equals(LrcLyrics.cleanSearchQuery(biliMessy)),"cleanSearchQuery extracts 《title》 + singer and drops Bili uploader: "+LrcLyrics.cleanSearchQuery(biliMessy));
+  PlayerService.Track ytMessy=new PlayerService.Track("Justin Bieber - Peaches (Official Video) ft. Daniel Caesar","YouTube · JustinBieberVEVO","yt:tQ0yjYUFKAE",198000);
+  expect("Peaches Justin Bieber".equals(LrcLyrics.cleanSearchQuery(ytMessy)),"cleanSearchQuery cleans YT feat/MV tags: "+LrcLyrics.cleanSearchQuery(ytMessy));
+
+  String mockNeSearch="{\"result\":{\"songs\":[{\"id\":111,\"name\":\"云华歌行\",\"duration\":223000,\"artists\":[{\"name\":\"洛天依\"}]},{\"id\":222,\"name\":\"普通DISCO\",\"duration\":210000,\"artists\":[{\"name\":\"洛天依\"},{\"name\":\"言和\"}]}]}}";
+  List<LrcLyrics.Candidate> neCands=LrcLyrics.parseNeteaseSearchJson(mockNeSearch);
+  expect(neCands.size()==2 && neCands.get(1).neteaseId==222L && "普通DISCO".equals(neCands.get(1).title),"NetEase search JSON parse");
+  int scWrong=LrcLyrics.scoreCandidate(neCands.get(0),SongIdentity.normalized("普通DISCO"),SongIdentity.normalized("洛天依"),210000,false);
+  int scRight=LrcLyrics.scoreCandidate(neCands.get(1),SongIdentity.normalized("普通DISCO"),SongIdentity.normalized("洛天依"),210000,false);
+  expect(scRight>scWrong+800,"candidate scorer ranks exact title 普通DISCO far above wrong song 云华歌行");
+
+  String mockNeLrc="{\"lrc\":{\"lyric\":\"[00:09.56]I got my peaches out in Georgia\\n[00:12.67]I get my weed from California\"},\"tlyric\":{\"lyric\":\"[00:09.56]我从佐治亚州买了桃子\\n[00:12.67]我从加利福尼亚买了草\"}}";
+  String neMergedRaw=LrcLyrics.parseNeteaseLyricJson(mockNeLrc);
+  LrcLyrics neBilingual=LrcLyrics.parse(neMergedRaw);
+  expect(neBilingual.synced && neBilingual.lines.size()==2 && neBilingual.lineAt(10000).contains("I got my peaches") && neBilingual.lineAt(10000).contains("佐治亚州"),"NetEase bilingual lrc + tlyric merges on same timestamp");
+
+  int kaMin=AudioTrack.getMinBufferSize(48000,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_16BIT);
+  int kaFrames=PlayerService.keepAliveFrames(kaMin);
+  short[] kaPcm=PlayerService.buildKeepAlivePcm(kaFrames);
+  int kaPeak=0;for(short s:kaPcm)kaPeak=Math.max(kaPeak,Math.abs((int)s));
+  expect(kaFrames>=9600 && kaFrames%2400==0 && kaPcm.length==kaFrames*2 && kaPeak==240 && kaPcm[0]==0,"48kHz stereo 20Hz infrasonic keep-alive PCM is exact cycle-aligned and non-zero");
+
+  // 0.41 FloatingLyrics config & CoverArt settings, URL parsing, YouTube letterbox crop, blur backdrop, and accent color extraction
+  FloatingLyrics.Config flCfg=new FloatingLyrics.Config(true,true,true,30,99,4,5000,-10);
+  expect(flCfg.fontSp==24 && flCfg.bgAlpha==85 && flCfg.posX==1200 && flCfg.posY==-1,"FloatingLyrics config clamps out-of-range inputs");
+  expect(flCfg.resolveColor(0x00ff88cc)==0xffff88cc,"FloatingLyrics follow-theme color resolves opaque accent");
+  expect(flCfg.withLocked(false).locked==false && flCfg.withEnabled(false).enabled==false,"FloatingLyrics config immutable toggles");
+
+  CoverArt.Settings csDef=CoverArt.Settings.DEFAULT;
+  expect(csDef.showsBackdrop() && !csDef.showsDisc() && csDef.notificationArt && !csDef.dynamicColor,"CoverArt default settings preserve theme accent & show backdrop");
+  CoverArt.Settings csOff=new CoverArt.Settings(CoverArt.MODE_OFF,120,-5,40,false,true);
+  expect(!csOff.showsBackdrop() && !csOff.showsDisc() && csOff.opacity==90 && csOff.blur==0 && csOff.discSize==55,"CoverArt settings clamp and honor MODE_OFF");
+  CoverArt.Settings csDisc=new CoverArt.Settings(CoverArt.MODE_DISC_AND_BACKDROP,40,70,80,true,true);
+  expect(csDisc.showsBackdrop() && csDisc.showsDisc(),"CoverArt MODE_DISC_AND_BACKDROP enables both disc and backdrop");
+  expect("https://i0.hdslb.com/a.jpg".equals(CoverArt.normalizeImageUrl("//i0.hdslb.com/a.jpg")),"CoverArt normalizes protocol-relative URL");
+  expect("https://i0.hdslb.com/a.jpg".equals(CoverArt.normalizeImageUrl("http://i0.hdslb.com/a.jpg")),"CoverArt upgrades http cover URL to https");
+  String mockNeCov="{\"result\":{\"songs\":[{\"album\":{\"picUrl\":\"http://p1.music.126.net/abc.jpg\"}}]}}";
+  expect("https://p1.music.126.net/abc.jpg?param=400y400".equals(CoverArt.parseNeteaseCoverUrl(mockNeCov)),"CoverArt parses NetEase album picUrl");
+
+  android.graphics.Bitmap ytRaw=android.graphics.Bitmap.createBitmap(480,360,android.graphics.Bitmap.Config.ARGB_8888);
+  ytRaw.eraseColor(0xff000000);
+  android.graphics.Canvas yc=new android.graphics.Canvas(ytRaw);
+  android.graphics.Paint yp=new android.graphics.Paint();yp.setColor(0xff20b0ff);
+  yc.drawRect(0,45,480,315,yp);
+  android.graphics.Bitmap cropped=CoverArt.centerSquareCrop(ytRaw,400,true);
+  expect(cropped.getWidth()==270 && cropped.getHeight()==270 && cropped.getPixel(135,10)==0xff20b0ff,"CoverArt trims YouTube 480x360 letterbox bars cleanly");
+  android.graphics.Bitmap blurred=CoverArt.makeAmbientBackdrop(cropped,75);
+  expect(blurred!=null && blurred.getWidth()>0 && blurred.getHeight()>0,"CoverArt pure-Java ambient blur produces valid bitmap");
+  int extracted=CoverArt.extractAccentColor(cropped);
+  expect((extracted&0xff000000)==0xff000000 && android.graphics.Color.blue(extracted)>android.graphics.Color.red(extracted),"CoverArt extracts dominant blue-cyan accent from cover");
+  ytRaw.recycle();cropped.recycle();if(blurred!=cropped)blurred.recycle();
+
+  PlayerService.Track origYt=new PlayerService.Track("Justin Bieber - Peaches (Official Music Video)","YouTube · JustinBieberVEVO","yt:tQ0yjYUFKAE",198000);
+  expect("Justin Bieber - Peaches".equals(YtClient.crossSourceQuery(origYt)),"cross-source query cleans MV decorations");
+  List<PlayerService.Track> fbPool=Arrays.asList(
+   new PlayerService.Track("Justin Bieber 精选一小时合集","B站 · 音乐馆","bili:BV1111111111",3600000),
+   new PlayerService.Track("Justin Bieber - Peaches (Live 现场)","B站 · 现场","bili:BV2222222222",200000),
+   new PlayerService.Track("Justin Bieber - Peaches 原版无损","B站 · 欧美乐库","bili:BV3333333333",197000)
+  );
+  PlayerService.Track pickedFb=YtClient.pickBestFallback(fbPool,origYt);
+  expect(pickedFb!=null && "bili:BV3333333333".equals(pickedFb.url),"cross-source fallback picks matching studio duration over compilation/live");
+
+  System.out.println("PASS: Dual-Source YtClient/BiliClient fallback, ListenTogether E2E, CloudAccount CRDT, Bluetooth Auto-DSP, IE 200 PEQ, LRC Lyrics, UAC JNI, 96k/24b");
  }
 }

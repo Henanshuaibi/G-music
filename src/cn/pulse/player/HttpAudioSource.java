@@ -27,7 +27,7 @@ public final class HttpAudioSource extends MediaDataSource {
   try{return task.get();}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("audio read interrupted",e);}catch(ExecutionException e){Throwable cause=e.getCause();if(cause instanceof IOException)throw (IOException)cause;throw new IOException("audio read failed",cause);}catch(CancellationException e){throw new IOException("source closed",e);}
  }
  private byte[] fetchAndCache(long start)throws IOException{
-  try{byte[] data=null;for(int attempt=0;attempt<2;attempt++){try{data=fetch(start);break;}catch(IOException e){if(closed || attempt==1)throw e;}}
+  try{byte[] data=null;for(int attempt=0;attempt<3;attempt++){try{data=fetch(start);break;}catch(IOException e){if(closed || attempt==2)throw e;try{Thread.sleep(attempt==0?250L:600L);}catch(InterruptedException ie){Thread.currentThread().interrupt();throw e;}}}
    synchronized(lock){if(closed)throw new IOException("source closed");cache.put(start,data);}return data;
   }finally{synchronized(lock){pending.remove(start);}}
  }
@@ -39,7 +39,7 @@ public final class HttpAudioSource extends MediaDataSource {
  private byte[] fetch(long start)throws IOException{
   HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
   synchronized(lock){if(closed)throw new IOException("source closed");connections.add(c);}
-  c.setConnectTimeout(4000);c.setReadTimeout(4000);for(Map.Entry<String,String> h:headers.entrySet())c.setRequestProperty(h.getKey(),h.getValue());c.setRequestProperty("Range","bytes="+start+"-"+(start+BLOCK-1));c.setRequestProperty("Accept-Encoding","identity");
+  c.setConnectTimeout(8000);c.setReadTimeout(10000);for(Map.Entry<String,String> h:headers.entrySet())c.setRequestProperty(h.getKey(),h.getValue());c.setRequestProperty("Range","bytes="+start+"-"+(start+BLOCK-1));c.setRequestProperty("Accept-Encoding","identity");
   try{int code=c.getResponseCode();String range=c.getHeaderField("Content-Range");
    if(range!=null){int slash=range.lastIndexOf('/');if(slash>=0)try{length=Long.parseLong(range.substring(slash+1));}catch(NumberFormatException ignored){}}
    else if(code==200)length=c.getContentLengthLong();

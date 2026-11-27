@@ -46,7 +46,7 @@ public final class SongIdentity {
   return result;
  }
  static String version(String text){String s=canonical(text).toLowerCase(Locale.ROOT);StringBuilder v=new StringBuilder();String[][] kinds={{"live","live|现场|演唱会"},{"cover","cover|翻唱"},{"remix","remix|混音"},{"dj","\\bdj\\b"},{"instrumental","instrumental|伴奏|纯音乐"},{"acoustic","acoustic|不插电"},{"speed","sped|加速|变速"},{"slow","slowed|慢速|降速"}};for(String[] kind:kinds)if(Pattern.compile(kind[1]).matcher(s).find())v.append(kind[0]).append('/');return v.toString();}
- private static boolean genericArtist(String artist){return artist.isEmpty() || artist.startsWith("B站") || artist.equals("本地音乐") || artist.equals("网络直链");}
+ private static boolean genericArtist(String artist){return artist.isEmpty() || artist.startsWith("B站") || artist.startsWith("YouTube") || artist.equals("本地音乐") || artist.equals("网络直链");}
  private static boolean plausibleArtist(String artist){return !normalized(artist).isEmpty() && artist.length()<=40 && !artist.matches("[0-9\\p{P}\\s]+") && version(artist).isEmpty();}
  private static Description describe(PlayerService.Track track){
   Description cached=cache.get(track);if(cached!=null)return cached;
