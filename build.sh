@@ -46,5 +46,5 @@ cp build/resources.apk build/unsigned.apk
 jar uf build/unsigned.apk -C build/dex classes.dex
 jar uf0 build/unsigned.apk -C build/native lib
 zipalign -f -p 4 build/unsigned.apk build/aligned.apk
-apksigner sign --ks "$gmusic_keystore" --ks-pass "file:$gmusic_password_file" --out build/G-music-0.41.apk build/aligned.apk
-apksigner verify --verbose build/G-music-0.41.apk
+apksigner sign --ks "$gmusic_keystore" --ks-pass "file:$gmusic_password_file" --out build/G-music-0.42.apk build/aligned.apk
+apksigner verify --verbose build/G-music-0.42.apk

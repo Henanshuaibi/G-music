@@ -419,6 +419,22 @@ public final class UsbExclusiveCheck {
   expect(blurred!=null && blurred.getWidth()>0 && blurred.getHeight()>0,"CoverArt pure-Java ambient blur produces valid bitmap");
   int extracted=CoverArt.extractAccentColor(cropped);
   expect((extracted&0xff000000)==0xff000000 && android.graphics.Color.blue(extracted)>android.graphics.Color.red(extracted),"CoverArt extracts dominant blue-cyan accent from cover");
+
+  // 0.42 Landscape studio CD + radial dotted halo + symmetric wing equalizers, plus portrait CD halo rendering check
+  ReactionArt studioArt=new ReactionArt();
+  AudioReaction.Frame liveFrame=new AudioReaction.Frame();
+  liveFrame.signal=true;liveFrame.bass=0.72f;liveFrame.energy=0.65f;
+  for(int i=0;i<liveFrame.bands.length;i++)liveFrame.bands[i]=0.25f+0.65f*(float)Math.abs(Math.sin(i*0.35));
+  for(int i=0;i<liveFrame.wave.length;i++)liveFrame.wave[i]=(float)Math.sin(i*0.25);
+  android.graphics.Bitmap landBmp=android.graphics.Bitmap.createBitmap(1280,640,android.graphics.Bitmap.Config.ARGB_8888);
+  android.graphics.Canvas landCanvas=new android.graphics.Canvas(landBmp);
+  studioArt.drawLandscapeStudio(landCanvas,1280,640,2.5f,liveFrame,true,0xffffffff,VisualSettings.DEFAULT,cropped,42f);
+  studioArt.drawLandscapeStudio(landCanvas,1280,640,2.5f,liveFrame,false,0xffffffff,VisualSettings.DEFAULT,null,0f);
+  android.graphics.Bitmap portBmp=android.graphics.Bitmap.createBitmap(540,700,android.graphics.Bitmap.Config.ARGB_8888);
+  android.graphics.Canvas portCanvas=new android.graphics.Canvas(portBmp);
+  studioArt.draw(portCanvas,540,700,2.5f,2.5f,liveFrame,true,0xffffffff,"",VisualSettings.DEFAULT,cropped,0.78f,18f);
+  expect(landBmp.getPixel(640,285)!=0 && portBmp.getPixel(270,336)!=0,"landscape studio CD & portrait CD halo render live pixels cleanly");
+  landBmp.recycle();portBmp.recycle();
   ytRaw.recycle();cropped.recycle();if(blurred!=cropped)blurred.recycle();
 
   PlayerService.Track origYt=new PlayerService.Track("Justin Bieber - Peaches (Official Music Video)","YouTube · JustinBieberVEVO","yt:tQ0yjYUFKAE",198000);
