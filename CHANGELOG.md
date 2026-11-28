@@ -1,5 +1,12 @@
 # G music 更新日志
 
+## 0.44（修复定时停止播放）
+
+- **彻底修复「定时停止播放」弹窗无法选择与渐弱收尾爆音**（[MainActivity.java](src/cn/pulse/player/MainActivity.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)）：
+  1. 修复原生 `AlertDialog.Builder` 同时调用 `setMessage()` 与 `setItems()` 导致全部定时选项被系统隐藏的问题，重构为带实时倒计时、8 档常用快捷定时（含播完本首 / 5–90 分钟）与 `1–480` 分钟自定义输入的独立弹窗；
+  2. 主界面新增可点击的实时倒计时胶囊条，随时一目了然查看剩余时间、修改或取消；
+  3. 修复定时到期前把 `sleepGain` 提前恢复为 `1.0` 导致停播瞬间音量猛抬一下的缺陷（先静音暂停再复位增益），并减少最后 30 秒内冗余通知栏刷新频率。
+
 ## 0.43（界面精修、性能优化与安全加固）
 
 - **竖屏主界面全面对齐横屏影院质感**（[MainActivity.java](src/cn/pulse/player/MainActivity.java)、[SlimProgressBar.java](src/cn/pulse/player/SlimProgressBar.java)、[MoreMenuSheet.java](src/cn/pulse/player/MoreMenuSheet.java)）：

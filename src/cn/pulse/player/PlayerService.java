@@ -433,42 +433,58 @@ public class PlayerService extends Service {
  };
  private volatile String preProbedUrl="";
  private volatile UsbExclusive.SourceSpec preProbedSpec=UsbExclusive.SourceSpec.UNKNOWN;
- private long sleepDeadlineElapsed;private boolean stopAfterCurrent;private float currentSleepGain=1f;
+ private long sleepDeadlineElapsed;private boolean stopAfterCurrent;private float currentSleepGain=1f;private String lastSleepSummary="";
  private final Runnable sleepTick=new Runnable(){
   public void run(){
    if(sleepDeadlineElapsed<=0)return;
    long rem=sleepDeadlineElapsed-SystemClock.elapsedRealtime();
    if(rem<=0){
-    sleepDeadlineElapsed=0;stopAfterCurrent=false;applySleepGain(1f);
-    pauseWithReason("助眠定时结束");closeUacSession(true);status="助眠定时已到，已温柔渐弱暂停";update();
+    sleepDeadlineElapsed=0;stopAfterCurrent=false;lastSleepSummary="";
+    applySleepGain(0f);
+    pauseWithReason("助眠定时结束");
+    closeUacSession(true);
+    applySleepGain(1f);
+    status="助眠定时已到，已温柔渐弱暂停";update();
     return;
    }
-   if(rem<=30000L){float r=rem/30000f;applySleepGain(Math.max(0.01f,r*r));}
+   if(rem<=30000L){float r=rem/30000f;applySleepGain(Math.max(0f,r*r));}
    else if(currentSleepGain<0.999f)applySleepGain(1f);
-   update();
-   main.postDelayed(this,rem<=35000L?200L:4000L);
+   String curSum=sleepTimerSummary();
+   if(!curSum.equals(lastSleepSummary)){lastSleepSummary=curSum;update();}
+   main.postDelayed(this,rem<=35000L?200L:1000L);
   }
  };
  private void applySleepGain(float g){
-  currentSleepGain=g;
-  if(player instanceof HiResPlayer)((HiResPlayer)player).setSleepGain(g);
-  else if(ready && player!=null)player.volume(g);
+  currentSleepGain=Math.max(0f,Math.min(1f,g));
+  if(player instanceof HiResPlayer)((HiResPlayer)player).setSleepGain(currentSleepGain);
+  else if(ready && player!=null)player.volume(currentSleepGain);
  }
  public void startSleepTimer(int minutes,boolean afterTrack){
   main.removeCallbacks(sleepTick);applySleepGain(1f);
   stopAfterCurrent=afterTrack;
-  sleepDeadlineElapsed=minutes>0?SystemClock.elapsedRealtime()+minutes*60000L:0L;
-  if(sleepDeadlineElapsed>0)main.post(sleepTick);
+  sleepDeadlineElapsed=(!afterTrack && minutes>0)?SystemClock.elapsedRealtime()+minutes*60000L:0L;
+  lastSleepSummary=sleepTimerSummary();
+  if(sleepDeadlineElapsed>0)main.postDelayed(sleepTick,200L);
   update();
  }
  public void cancelSleepTimer(){
-  main.removeCallbacks(sleepTick);sleepDeadlineElapsed=0;stopAfterCurrent=false;applySleepGain(1f);update();
+  main.removeCallbacks(sleepTick);sleepDeadlineElapsed=0;stopAfterCurrent=false;lastSleepSummary="";applySleepGain(1f);update();
  }
+ public boolean sleepTimerActive(){return stopAfterCurrent || sleepDeadlineElapsed>0;}
  public String sleepTimerSummary(){
   if(stopAfterCurrent)return "播完当前歌曲自动停止";
   if(sleepDeadlineElapsed<=0)return "";
   long sec=Math.max(1L,(sleepDeadlineElapsed-SystemClock.elapsedRealtime()+999L)/1000L);
-  return sec<60?("剩余 "+sec+" 秒（正在温柔渐弱）"):("剩余 "+((sec+59)/60)+" 分钟（最后30秒渐弱）");
+  if(sec<60L)return "剩余 "+sec+" 秒（正在温柔渐弱）";
+  long min=sec/60L,remSec=sec%60L;
+  return String.format(Locale.ROOT,"剩余 %d:%02d（最后 30 秒渐弱）",min,remSec);
+ }
+ public String sleepBannerText(){
+  if(stopAfterCurrent)return "⏱ 定时停止 · 播完当前歌曲自动停（点此修改/关闭）";
+  if(sleepDeadlineElapsed<=0)return "";
+  long sec=Math.max(1L,(sleepDeadlineElapsed-SystemClock.elapsedRealtime()+999L)/1000L);
+  if(sec<60L)return "⏱ 定时停止 · 剩余 "+sec+" 秒（正在渐弱，点此修改/关闭）";
+  return String.format(Locale.ROOT,"⏱ 定时停止 · 剩余 %d:%02d（点此修改/关闭）",sec/60L,sec%60L);
  }
  public void refreshDsp(){
   HiFiDsp.Config cfg=HiFiDsp.load(this);
@@ -945,6 +961,7 @@ public class PlayerService extends Service {
  public void toggle(){if(playWhenReady)pause();else resume();}
  public void resume(){
   resumeFocus=false;
+  if(sleepDeadlineElapsed<=0 && currentSleepGain<0.999f)applySleepGain(1f);
   if(current()==null){if(!tracks.isEmpty())play(0);return;}
   if(!ready && !loading){load(index,savedPosition);return;}
   playWhenReady=true;if(loading || seeking){status="正在载入…";ensureForeground();update();}else startWhenReady();

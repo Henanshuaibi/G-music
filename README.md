@@ -2,7 +2,7 @@
 
 极简、零第三方依赖的 Android 音乐播放器（Java 8 + 原生 C/JNI），主打 **母带级 64-bit 音频管线、自研 UAC 1.0/2.0 硬件独占直驱、影院级横屏 CD 声波可视化、桌面悬浮歌词、免 VPN 双源歌词与油管/B站无感双源听歌**。
 
-- **包名**：`cn.pulse.player`（当前版本 `0.43` / `versionCode 43`）
+- **包名**：`cn.pulse.player`（当前版本 `0.44` / `versionCode 44`）
 - **系统支持**：Android 8.0 – Android 15（`minSdk 26` / `targetSdk 35`，含 16KB 页对齐原生库）
 - **依赖体积**：0 第三方运行时库，纯 Android Framework + 自研 `libgmusic_uac.so`
 
@@ -27,7 +27,11 @@
 | **歌词与后台保活** | 网易云公开词库（免 VPN 双语）+ LRCLIB 并行竞速，支持手动搜词换词、每曲 ±0.5s 微调与可锁定触摸穿透的桌面悬浮歌词；内置五重切后台保活机制与暂停原因诊断。 |
 | **多端同步与双人一起听** | 端到端 AES-256-GCM 加密的 LWW-CRDT 双向同步（支持 WebDAV）与 10 位高熵随机传歌/房间暗号，支持异地跨网秒级同频与心跳互动气泡。 |
 
-## 0.43 最新优化
+## 0.44 最新修复
+
+- **修复定时停止播放弹窗与渐弱引擎**：解决原 `AlertDialog` 同时使用 `setMessage + setItems` 导致选项完全不显示的问题，重构为支持 8 档快捷定时（播完本首 / 5–90 分钟）+ `1–480` 分钟自定义输入 + 主界面实时倒计时胶囊条的新面板；同时修复到期瞬间增益提前复位引起的音量回弹与最后 30 秒高频刷新通知栏问题。
+
+## 0.43 优化回顾
 
 - **主界面视觉升级**：引入统一矢量图标集、通透暗黑毛玻璃胶囊按钮、居中强调圆形播放键、与横屏一致的超细可拖动 `SlimProgressBar`（联动封面动态取色），修复歌名视觉左偏，并将 14 项「更多」平铺菜单重构为 4 分组双列底部面板（[`MoreMenuSheet.java`](src/cn/pulse/player/MoreMenuSheet.java)）。
 - **三项性能优化**：`HiResPlayer` 8-Tap Sinc 重采样升级为 512 相位预计算 LUT（实时音频线程零堆分配/零三角函数计算）；封面氛围模糊移出 UI 主线程并加入滑块防抖；`SwipeTrackRow` 与选歌列表全面启用 `ListView` 视图复用。
@@ -43,10 +47,10 @@
 sh build.sh
 ```
 
-构建产物位于 `build/G-music-0.43.apk`（版本号自动读取自 `AndroidManifest.xml`）。在 Termux 中可直接复制到下载目录覆盖安装：
+构建产物位于 `build/G-music-0.44.apk`（版本号自动读取自 `AndroidManifest.xml`）。在 Termux 中可直接复制到下载目录覆盖安装：
 
 ```sh
-cp build/G-music-0.43.apk ~/storage/downloads/
+cp build/G-music-0.44.apk ~/storage/downloads/
 ```
 
 > 签名私钥与密码绝不提交到仓库。脚本会校验 `signing-certificate.sha256`，优先读取本机 `tools/pulse.keystore` 或 `$HOME/.local/share/gmusic-signing/pulse.keystore`，防止误用新密钥导致无法覆盖更新。
@@ -54,7 +58,7 @@ cp build/G-music-0.43.apk ~/storage/downloads/
 ## 回归验证
 
 ```sh
-sh tests/check-043.sh
+sh tests/check-044.sh
 ```
 
 自动化脚本覆盖完整编译、DEX 打包、静态包合规检查（`tests/static-package-check.py`）以及 `DeviceSongIdentityCheck`、`DeviceLibraryCheck`、`DevicePlaybackRecoveryCheck`、`DeviceDataCheck`、`DeviceFavoritesCheck`、`DeviceQueueReorderCheck`、`DeviceVisualSettingsCheck`、`UsbExclusiveCheck` 等设备端单元测试。真机触屏手感、通知栏交互与外接 USB 解码器仍需安装 APK 后实测确认。

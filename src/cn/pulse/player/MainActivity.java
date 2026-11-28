@@ -29,7 +29,7 @@ public class MainActivity extends Activity {
  private AlertDialog themeInputDialog,importDialog;private ProgressDialog recommendationProgress;private java.util.concurrent.atomic.AtomicBoolean recommendationCanceled;
  private SongImportTask songImport;private ArrayList<String> pendingImport;
  private final ExecutorService imports=Executors.newSingleThreadExecutor();
- private PulseView pulse;private TextView title,artist,state,time,lyricView,nextLyricView,batteryBanner,togetherBanner;private Button order,toneBtn;private ImageButton play,like;private SlimProgressBar seek;private int lastUiAccent=0;
+ private PulseView pulse;private TextView title,artist,state,time,lyricView,nextLyricView,batteryBanner,togetherBanner,sleepBanner;private Button order,toneBtn;private ImageButton play,like;private SlimProgressBar seek;private int lastUiAccent=0;
  private final Handler handler=new Handler(Looper.getMainLooper());
  private final ExecutorService network=Executors.newSingleThreadExecutor();
  private final ExecutorService themes=Executors.newSingleThreadExecutor();
@@ -100,6 +100,11 @@ public class MainActivity extends Activity {
   togetherBanner.setBackground(tgBg);togetherBanner.setPadding(dp(10),dp(5),dp(10),dp(5));togetherBanner.setVisibility(View.GONE);
   togetherBanner.setOnClickListener(v->listenTogetherDialog());
   LinearLayout.LayoutParams tgLp=new LinearLayout.LayoutParams(-1,-2);tgLp.topMargin=dp(5);root.addView(togetherBanner,tgLp);
+  sleepBanner=text("",11,0xffb7e3ff);
+  GradientDrawable slBg=new GradientDrawable();slBg.setColor(0xff101821);slBg.setCornerRadius(dp(12));slBg.setStroke(dp(1),0xff2d4e6b);
+  sleepBanner.setBackground(slBg);sleepBanner.setPadding(dp(10),dp(5),dp(10),dp(5));sleepBanner.setVisibility(View.GONE);
+  sleepBanner.setOnClickListener(v->sleepTimerDialog());
+  LinearLayout.LayoutParams slLp=new LinearLayout.LayoutParams(-1,-2);slLp.topMargin=dp(5);root.addView(sleepBanner,slLp);
   pulse=new PulseView(this);root.addView(pulse,new LinearLayout.LayoutParams(-1,0,1));
   playbackPanel=new LinearLayout(this);playbackPanel.setOrientation(LinearLayout.VERTICAL);root.addView(playbackPanel,new LinearLayout.LayoutParams(-1,-2));
   LinearLayout titleRow=new LinearLayout(this);titleRow.setGravity(Gravity.CENTER_VERTICAL);playbackPanel.addView(titleRow);
@@ -628,17 +633,89 @@ public class MainActivity extends Activity {
   new AlertDialog.Builder(this).setTitle("桌面悬浮歌词").setView(scroll).setPositiveButton("完成",null).show();
  }
  private void sleepTimerDialog(){
-  String cur=service==null?"":service.sleepTimerSummary();
-  String[] items={"关闭定时","播完当前这首歌停","15 分钟后停（最后 30 秒渐弱）","30 分钟后停（最后 30 秒渐弱）","45 分钟后停（最后 30 秒渐弱）","60 分钟后停（最后 30 秒渐弱）","90 分钟后停（最后 30 秒渐弱）"};
-  int[] mins={0,0,15,30,45,60,90};
-  new AlertDialog.Builder(this).setTitle("定时停止播放").setMessage(cur.isEmpty()?"到点前 30 秒平滑渐弱至无声后暂停，并自动释放小尾巴供电。":"当前："+cur)
-   .setItems(items,(d,w)->{
-    if(service==null)return;
-    if(w==0){service.cancelSleepTimer();toast("已关闭定时停止");}
-    else if(w==1){service.startSleepTimer(0,true);toast("已开启：播完当前这首歌后停止");}
-    else{service.startSleepTimer(mins[w],false);toast("已设置 "+mins[w]+" 分钟后渐弱停止");}
-    refresh();
-   }).setNegativeButton("关闭",null).show();
+  if(service==null){toast("播放器正在连接");return;}
+  ScrollView scroll=new ScrollView(this);
+  LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(16),dp(8),dp(16),dp(10));
+  scroll.addView(box);
+
+  TextView statusTv=text("",12,0xffcfe9ff);statusTv.setGravity(Gravity.LEFT);statusTv.setLineSpacing(0,1.25f);
+  GradientDrawable stBg=new GradientDrawable();stBg.setColor(0xff141c24);stBg.setCornerRadius(dp(12));stBg.setStroke(dp(1),0x3366b8ff);
+  statusTv.setBackground(stBg);statusTv.setPadding(dp(12),dp(9),dp(12),dp(9));
+  LinearLayout.LayoutParams stLp=new LinearLayout.LayoutParams(-1,-2);stLp.bottomMargin=dp(10);
+  box.addView(statusTv,stLp);
+
+  final AlertDialog[] holder=new AlertDialog[1];
+  Runnable syncStatus=()->{
+   String s=service==null?"":service.sleepTimerSummary();
+   statusTv.setText(s.isEmpty()?"当前未开启定时\n到点前 30 秒平滑渐弱至无声后暂停，并自动释放小尾巴供电。":"当前生效："+s+"\n到点自动渐弱停播并释放 USB 小尾巴供电。");
+  };
+  syncStatus.run();
+
+  String[] labels={"播完本首停","5 分钟","10 分钟","15 分钟","30 分钟","45 分钟","60 分钟","90 分钟"};
+  int[] mins={0,5,10,15,30,45,60,90};
+  for(int i=0;i<labels.length;i+=2){
+   LinearLayout row=new LinearLayout(this);box.addView(row);
+   for(int j=0;j<2 && i+j<labels.length;j++){
+    final int idx=i+j;
+    addButton(row,button(labels[idx],()->{
+     if(service==null)return;
+     if(idx==0){
+      service.startSleepTimer(0,true);
+      toast("已开启：播完当前这首歌后自动停止");
+     }else{
+      service.startSleepTimer(mins[idx],false);
+      toast("已设置 "+mins[idx]+" 分钟后渐弱停止");
+     }
+     if(holder[0]!=null)holder[0].dismiss();
+     refresh();
+    }));
+   }
+  }
+
+  TextView customHint=text("自定义定时（1～480 分钟）",11,0xffaaaaaa);customHint.setGravity(Gravity.LEFT);
+  customHint.setPadding(dp(4),dp(10),dp(4),dp(4));box.addView(customHint);
+  LinearLayout customRow=new LinearLayout(this);customRow.setGravity(Gravity.CENTER_VERTICAL);box.addView(customRow);
+  EditText minInput=new EditText(this);minInput.setSingleLine(true);minInput.setTextColor(Color.WHITE);
+  minInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+  minInput.setHint("输入分钟数（如 1 / 20 / 120）");
+  customRow.addView(minInput,new LinearLayout.LayoutParams(0,dp(44),1));
+  Button customStart=button("开始定时",()->{
+   if(service==null)return;
+   String raw=minInput.getText().toString().trim();
+   int m;
+   try{m=Integer.parseInt(raw);}catch(Exception e){minInput.setError("请输入 1～480 的整数分钟");return;}
+   if(m<1 || m>480){minInput.setError("范围 1～480 分钟");return;}
+   service.startSleepTimer(m,false);
+   toast("已设置 "+m+" 分钟后渐弱停止");
+   if(holder[0]!=null)holder[0].dismiss();
+   refresh();
+  });
+  LinearLayout.LayoutParams csLp=new LinearLayout.LayoutParams(dp(92),dp(42));csLp.leftMargin=dp(6);
+  customRow.addView(customStart,csLp);
+
+  Button cancelBtn=button("关闭当前定时",()->{
+   if(service==null)return;
+   service.cancelSleepTimer();
+   toast("已关闭定时停止");
+   if(holder[0]!=null)holder[0].dismiss();
+   refresh();
+  });
+  LinearLayout.LayoutParams cbLp=new LinearLayout.LayoutParams(-1,dp(42));cbLp.topMargin=dp(10);
+  cancelBtn.setVisibility(service.sleepTimerActive()?View.VISIBLE:View.GONE);
+  box.addView(cancelBtn,cbLp);
+
+  final Runnable[] liveTick=new Runnable[1];
+  liveTick[0]=()->{
+   if(isFinishing() || isDestroyed() || holder[0]==null || !holder[0].isShowing())return;
+   syncStatus.run();
+   cancelBtn.setVisibility(service!=null && service.sleepTimerActive()?View.VISIBLE:View.GONE);
+   handler.postDelayed(liveTick[0],1000L);
+  };
+  AlertDialog dlg=new AlertDialog.Builder(this).setTitle("定时停止播放").setView(scroll).setNegativeButton("关闭",null).create();
+  holder[0]=dlg;
+  dlg.setOnDismissListener(d->handler.removeCallbacks(liveTick[0]));
+  dlg.show();
+  handler.postDelayed(liveTick[0],1000L);
  }
  private void usbExclusiveDialog(){
   android.media.AudioManager audio=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
@@ -980,6 +1057,10 @@ public class MainActivity extends Activity {
    if(service!=null && service.togetherActive()){togetherBanner.setVisibility(View.VISIBLE);setText(togetherBanner,service.togetherBannerText());}
    else togetherBanner.setVisibility(View.GONE);
   }
+  if(sleepBanner!=null){
+   if(service!=null && service.sleepTimerActive()){sleepBanner.setVisibility(View.VISIBLE);setText(sleepBanner,service.sleepBannerText());}
+   else sleepBanner.setVisibility(View.GONE);
+  }
   if(service==null)return;PlayerService.Track t=service.current();
   setText(title,t==null?"让声音有形":t.title);setText(artist,t==null?"添加你喜欢的音乐":t.artist);
   setText(state,service.displayStatus());
@@ -1006,6 +1087,7 @@ public class MainActivity extends Activity {
   if(service==null || dragging || (seek!=null && seek.isDragging()))return;
   int duration=service.duration(),position=service.position();
   seek.setProgress(position,duration);setText(time,clock(position)+"  /  "+clock(duration));
+  if(sleepBanner!=null && service.sleepTimerActive())setText(sleepBanner,service.sleepBannerText());
   LrcLyrics lrc=service.lyrics();
   if(lrc==null || lrc.isEmpty()){
    if(service.current()==null){

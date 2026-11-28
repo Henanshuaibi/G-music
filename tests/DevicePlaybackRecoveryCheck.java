@@ -60,5 +60,13 @@ public final class DevicePlaybackRecoveryCheck {
   afterKill.seek(88888);Player pendingSeek=new Player(checkpointStore);pendingSeek.restoreQueue();check(pendingSeek.position()==88888 && pendingSeek.creations==0,"paused seek persists immediately even before preparing an engine");pendingSeek.resume();pendingSeek.pause();pendingSeek.engine.prepared();check(pendingSeek.engine.starts==0 && pendingSeek.engine.target==88888,"pause during restore preparation still permits silent positioning");pendingSeek.engine.seekDone();check(!pendingSeek.playRequested() && pendingSeek.engine.starts==0,"silent restore seek cannot undo pause");
   Store failedStore=new Store();Player failed=player(failedStore);failed.play(0);Engine failedEngine=failed.engine;failedEngine.listener.failed();failedEngine.prepared();check(!failed.playRequested() && failedEngine.starts==0 && failedEngine.released,"error invalidates later prepare callback");failed.resume();failed.engine.prepared();check(failed.engine.starts==1 && failed.creations==2,"retry replaces failed engine");
   failed.play(0);Engine cleared=failed.engine;failed.clear();cleared.prepared();cleared.listener.seekCompleted();cleared.listener.completed();check(failed.current()==null && !failed.playing() && !failed.playRequested(),"clear invalidates every pending callback");
+  // Sleep timer: countdown state, cancel, and stopAfterCurrent pauses cleanly on track completion without advancing
+  Store sleepStore=new Store();Player sleeper=player(sleepStore);
+  sleeper.startSleepTimer(15,false);check(sleeper.sleepTimerActive() && sleeper.sleepTimerSummary().contains("剩余") && sleeper.sleepBannerText().contains("定时停止"),"minute sleep timer activates summary and banner");
+  sleeper.cancelSleepTimer();check(!sleeper.sleepTimerActive() && sleeper.sleepTimerSummary().isEmpty(),"cancelSleepTimer clears active timer");
+  sleeper.play(0);sleeper.engine.prepared();sleeper.startSleepTimer(0,true);
+  check(sleeper.sleepTimerActive() && sleeper.sleepTimerSummary().contains("播完当前"),"stopAfterCurrent timer active");
+  sleeper.engine.listener.completed();
+  check(!sleeper.sleepTimerActive() && !sleeper.playRequested() && sleeper.index==0,"stopAfterCurrent stops on completion without advancing to next song");
  }
 }

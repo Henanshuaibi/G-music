@@ -82,7 +82,7 @@ final class HiResPlayer implements AudioPlayer {
    UsbDacDriver.Session uac=uacSession;
    if(uac!=null){uac.setPlaying(false);toFade=null;startVol=0f;}
    else if(track!=null && track.getPlayState()==AudioTrack.PLAYSTATE_PLAYING){
-    if(!usbBitPerfect){toFade=track;startVol=focusGain*sleepGain;fadingPause=true;}
+    if(!usbBitPerfect && sleepGain>0.015f){toFade=track;startVol=focusGain*sleepGain;fadingPause=true;}
     else{toFade=null;startVol=0f;fadingPause=false;try{track.pause();}catch(IllegalStateException ignored){}}
    }else{toFade=null;startVol=0f;fadingPause=false;}
    lock.notifyAll();
