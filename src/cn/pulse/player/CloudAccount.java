@@ -108,6 +108,18 @@ public final class CloudAccount {
   p.edit().putString("favOps",writeLongMap(ops).toString()).apply();
  }
 
+ public static void recordFavoriteOpsBatch(Context c,List<PlayerService.Track> tracks,long nowMs){
+  if(c==null || tracks==null || tracks.isEmpty())return;
+  long stamp=Math.max(2L,nowMs);
+  SharedPreferences p=c.getSharedPreferences(PREFS,0);
+  Map<String,Long> ops=readLongMap(p.getString("favOps","{}"));
+  for(PlayerService.Track t:tracks){
+   if(t!=null && t.url!=null && !t.url.isEmpty())ops.put(t.url,stamp);
+  }
+  pruneTombstones(ops,2500);
+  p.edit().putString("favOps",writeLongMap(ops).toString()).apply();
+ }
+
  public static void recordPlaylistDeleted(Context c,String id,long nowMs){
   if(c==null || id==null || id.isEmpty())return;
   SharedPreferences p=c.getSharedPreferences(PREFS,0);

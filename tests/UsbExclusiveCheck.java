@@ -458,6 +458,24 @@ public final class UsbExclusiveCheck {
   PlayerService.Track pickedFb=YtClient.pickBestFallback(fbPool,origYt);
   expect(pickedFb!=null && "bili:BV3333333333".equals(pickedFb.url),"cross-source fallback picks matching studio duration over compilation/live");
 
-  System.out.println("PASS: Dual-Source YtClient/BiliClient fallback, ListenTogether E2E, CloudAccount CRDT, Bluetooth Auto-DSP, IE 200 PEQ, LRC Lyrics, UAC JNI, 96k/24b");
+  // 0.45 External Playlist Importer: auto: URI validation, NetEase/QQ JSON parsers, text/OCR parser, and studio match ranking
+  expect(LibraryBackup.validSource("auto:ne:186016") && LibraryBackup.validSource("auto:qq:0039MnYb0qxYhV") && LibraryBackup.validSource("auto:txt:0123456789abcdef") && !LibraryBackup.validSource("auto:bad:a b"),"LibraryBackup validates auto: sources");
+  String mockNeProfile="{\"playlist\":[{\"id\":24381616,\"name\":\"TA喜欢的音乐\",\"trackCount\":320},{\"id\":999,\"name\":\"空歌单\",\"trackCount\":0}]}";
+  ArrayList<PlaylistImporter.NeteaseProfilePlaylist> nePls=PlaylistImporter.parseNeteaseUserPlaylistsJson(mockNeProfile);
+  expect(nePls.size()==1 && nePls.get(0).id==24381616L && nePls.get(0).trackCount==320,"NetEase profile playlists parser skips empty playlists");
+  Map<Long,PlayerService.Track> neMap=new HashMap<>();Map<String,String> neCov=new HashMap<>();
+  PlaylistImporter.collectNeteaseSongs(new org.json.JSONArray("[{\"id\":186016,\"name\":\"晴天\",\"dt\":269000,\"ar\":[{\"name\":\"周杰伦\"}],\"al\":{\"picUrl\":\"http://p1.music.126.net/qt.jpg\"}}]"),neMap,neCov);
+  expect(neMap.size()==1 && "auto:ne:186016".equals(neMap.get(186016L).url) && neCov.get("auto:ne:186016").startsWith("https://"),"NetEase song metadata + https cover extraction");
+  ArrayList<PlayerService.Track> qqOut=new ArrayList<>();Map<String,String> qqCov=new HashMap<>();
+  PlaylistImporter.parseQqSongList(new org.json.JSONArray("[{\"songname\":\"稻香\",\"songmid\":\"003aAYrm3GE0Ac\",\"interval\":223,\"albummid\":\"002Neh8l0uciQZ\",\"singer\":[{\"name\":\"周杰伦\"}]}]"),qqOut,qqCov);
+  expect(qqOut.size()==1 && "auto:qq:003aAYrm3GE0Ac".equals(qqOut.get(0).url) && qqOut.get(0).expectedMs==223000 && qqCov.get("auto:qq:003aAYrm3GE0Ac").contains("002Neh8l0uciQZ"),"QQ songlist metadata + album cover extraction");
+  PlaylistImporter.ImportedPlaylist txtImp=PlaylistImporter.parseTextPlaylist("播放全部\n1. 晴天 - 周杰伦 VIP\n02、素颜 / 许嵩\n03:45\n《普通DISCO》洛天依\nhttps://example.com\n","我的歌单");
+  expect(txtImp.tracks.size()==3 && "晴天".equals(txtImp.tracks.get(0).title) && "周杰伦".equals(txtImp.tracks.get(0).artist) && "普通DISCO".equals(txtImp.tracks.get(2).title) && "洛天依".equals(txtImp.tracks.get(2).artist),"text/OCR playlist parser cleans numbers, noise lines, and badges");
+  PlayerService.Track autoTarget=new PlayerService.Track("晴天","周杰伦","auto:ne:186016",269000);
+  int scStudio=PlaylistImporter.scoreAutoCandidate(new PlayerService.Track("周杰伦 - 晴天 Hi-Res无损原唱","B站 · 音乐","bili:BV1111111111",269000),autoTarget);
+  int scCover=PlaylistImporter.scoreAutoCandidate(new PlayerService.Track("晴天 吉他翻唱 教学","B站 · 吉他","bili:BV2222222222",265000),autoTarget);
+  expect(scStudio>scCover+1500,"auto-source scorer strongly prefers studio original over cover/tutorial");
+
+  System.out.println("PASS: External Playlist Importer, Dual-Source YtClient/BiliClient fallback, ListenTogether E2E, CloudAccount CRDT, Bluetooth Auto-DSP, IE 200 PEQ, LRC Lyrics, UAC JNI, 96k/24b");
  }
 }

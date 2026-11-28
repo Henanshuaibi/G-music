@@ -79,8 +79,20 @@ public final class CoverArt {
   String clean=normalizeImageUrl(picUrl);
   if(clean.isEmpty())return;
   SharedPreferences p=c.getSharedPreferences(URL_PREFS,0);
-  if(p.getAll().size()>300)p.edit().clear().apply();
+  if(p.getAll().size()>2000)p.edit().clear().apply();
   p.edit().putString(trackUrl,clean).apply();
+ }
+
+ public static void rememberCoverUrls(Context c,Map<String,String> urls){
+  if(c==null || urls==null || urls.isEmpty())return;
+  SharedPreferences p=c.getSharedPreferences(URL_PREFS,0);
+  SharedPreferences.Editor ed=p.edit();
+  if(p.getAll().size()+urls.size()>2200)ed.clear();
+  for(Map.Entry<String,String> e:urls.entrySet()){
+   String k=e.getKey(),v=normalizeImageUrl(e.getValue());
+   if(k!=null && !k.isEmpty() && !v.isEmpty())ed.putString(k,v);
+  }
+  ed.apply();
  }
 
  public static String normalizeImageUrl(String raw){
@@ -109,8 +121,16 @@ public final class CoverArt {
 
   Bitmap fetched=null;
   String url=track.url;
-  if(!url.startsWith("https://") && !url.startsWith("http://") && !url.startsWith("bili:") && !url.startsWith("bili-link:") && !url.startsWith("yt:")){
+  if(!url.startsWith("https://") && !url.startsWith("http://") && !url.startsWith("bili:") && !url.startsWith("bili-link:") && !url.startsWith("yt:") && !url.startsWith("auto:")){
    fetched=extractEmbeddedBitmap(context,url);
+  }
+  if(fetched==null && url.startsWith("auto:")){
+   String savedPic=context.getSharedPreferences(URL_PREFS,0).getString(url,"");
+   if(!savedPic.isEmpty()){
+    String ref=savedPic.contains("gtimg.cn")?"https://y.qq.com/":(savedPic.contains("hdslb.com")?"https://www.bilibili.com/":"https://music.163.com/");
+    byte[] bytes=downloadBytes(savedPic,ref,4500);
+    if(bytes!=null)fetched=decodeAndCrop(bytes,false);
+   }
   }
   if(fetched==null && url.startsWith("yt:")){
    String id=YtClient.extractVideoId(url);

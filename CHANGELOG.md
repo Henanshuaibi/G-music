@@ -1,5 +1,15 @@
 # G music 更新日志
 
+## 0.45（外部音乐软件歌单批量导入 + 双源智能按需匹配）
+
+- **一键批量导入外部歌单**（[PlaylistImporter.java](src/cn/pulse/player/PlaylistImporter.java)、[PlaylistImportUi.java](src/cn/pulse/player/PlaylistImportUi.java)）：
+  1. **网易云音乐**：粘贴歌单分享链接（含 `163cn.tv` 短链）即可拉取完整歌单（突破公开接口仅返前几首的限制，自动分批拉取全部 `trackIds` + 精确时长 + 高清专辑封面，超 1000 首自动拆分为多个歌单）；粘贴**网易云个人主页链接**可直接列出并全选批量导入该账号全部公开歌单；
+  2. **QQ 音乐 / 酷我音乐 / B站公开收藏夹**：粘贴分享链接（含短链）即可一键整单导入并同步高清封面；
+  3. **万能文本 / 相册截屏提字批量导入**：适配汽水音乐、酷狗、Apple Music、Spotify 或私密歌单，支持多行 `歌名 - 歌手`、`1. 歌名 - 歌手`、`《歌名》歌手` 等格式，自动清理序号与 VIP/SQ/时长等杂行。
+- **按需双源精准匹配与零限流体验**（[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[CoverArt.java](src/cn/pulse/player/CoverArt.java)、[LibraryBackup.java](src/cn/pulse/player/LibraryBackup.java)、[TrackDownloads.java](src/cn/pulse/player/TrackDownloads.java)）：
+  1. 导入几百首歌仅需 1–2 秒，彻底避免批量搜源触发 B站 412 限流；播放时自动在 YouTube + B站并行按精确时长匹配原版音轨并持久缓存；
+  2. 连播时曲尾提前 12 秒静默预解析下一首，实现整单丝滑连播；支持歌词页内一键「切换音源版本」，并完整兼容我的喜欢、云同步、传歌暗号、双人一起听与单曲下载。
+
 ## 0.44（修复定时停止播放）
 
 - **彻底修复「定时停止播放」弹窗无法选择与渐弱收尾爆音**（[MainActivity.java](src/cn/pulse/player/MainActivity.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)）：

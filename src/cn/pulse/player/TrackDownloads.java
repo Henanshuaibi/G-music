@@ -13,7 +13,7 @@ public final class TrackDownloads {
  private static final Set<String> resolving=Collections.synchronizedSet(new HashSet<>());
  public static void start(Context context,PlayerService.Track track){
   Context app=context.getApplicationContext();
-  if(!track.url.startsWith("https://") && !track.url.startsWith("bili:") && !track.url.startsWith("bili-link:") && !track.url.startsWith("yt:")){say(app,"本地歌曲已可离线播放");return;}
+  if(!track.url.startsWith("https://") && !track.url.startsWith("bili:") && !track.url.startsWith("bili-link:") && !track.url.startsWith("yt:") && !track.url.startsWith("auto:")){say(app,"本地歌曲已可离线播放");return;}
   if(!resolving.add(track.url)){say(app,"正在准备这首歌的下载");return;}say(app,"正在准备下载…");
   worker.execute(()->{try{
    DownloadManager manager=(DownloadManager)app.getSystemService(Context.DOWNLOAD_SERVICE);
@@ -23,7 +23,14 @@ public final class TrackDownloads {
    boolean bili=source.startsWith("bili:") || source.startsWith("bili-link:");
    boolean yt=source.startsWith("yt:");
    String ua=BiliClient.CHROME_UA;
-   if(bili){BiliClient.Result result=BiliClient.open(source.startsWith("bili:")?source.substring(5):BiliClient.shortLink(source.substring(10)));if(result.parts.size()!=1)throw new java.io.IOException("请先播放并展开合集，再下载其中的单曲");source=result.media;name=result.parts.get(result.selected).title;mime=result.mime;if(!mime.startsWith("audio/"))throw new java.io.IOException("此资源未提供独立音轨，请选择其他版本");extension=mime.contains("webm")?"webm":"m4a";}
+   if(source.startsWith("auto:")){
+    PlaylistImporter.ResolvedMedia rm=PlaylistImporter.resolveAutoTrack(app,track,false);
+    source=rm.mediaUrl;mime=rm.mime;bili=rm.resolvedUrl.startsWith("bili:");yt=rm.resolvedUrl.startsWith("yt:");
+    ua=yt?YtClient.IOS_UA:BiliClient.CHROME_UA;
+    if(mime!=null && mime.contains("flac"))extension="flac";
+    else if(mime!=null && mime.contains("webm"))extension="webm";
+    else extension="m4a";
+   }else if(bili){BiliClient.Result result=BiliClient.open(source.startsWith("bili:")?source.substring(5):BiliClient.shortLink(source.substring(10)));if(result.parts.size()!=1)throw new java.io.IOException("请先播放并展开合集，再下载其中的单曲");source=result.media;name=result.parts.get(result.selected).title;mime=result.mime;if(!mime.startsWith("audio/"))throw new java.io.IOException("此资源未提供独立音轨，请选择其他版本");extension=mime.contains("webm")?"webm":"m4a";}
    else if(yt){YtClient.Result result=YtClient.open(source);source=result.media;name=result.title;mime=result.mime;ua=YtClient.IOS_UA;extension=mime.contains("webm")?"webm":"m4a";}
    if(extension==null){String path=Uri.parse(source).getLastPathSegment();java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)\\.(mp3|m4a|aac|flac|ogg|opus|wav|webm|mp4)$").matcher(path==null?"":path);extension=m.find()?m.group(1).toLowerCase(Locale.ROOT):"m4a";}
    String safe=name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_");if(safe.length()>70)safe=safe.substring(0,70);if(safe.isEmpty())safe="歌曲";

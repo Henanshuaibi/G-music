@@ -179,7 +179,27 @@ public class PlayerService extends Service {
      main.post(()->loadError(ticket,biliErr.getMessage()==null?"B站音频暂不可用":biliErr.getMessage()));
     }
    });
+  }else if(source.startsWith("auto:")){
+   status=PlaylistImporter.getCachedSource(this,source).isEmpty()?"正在双源匹配原版音轨…":"正在载入已匹配音源…";update();
+   resolver.execute(()->{
+    try{
+     PlaylistImporter.ResolvedMedia rm=PlaylistImporter.resolveAutoTrack(this,curTrack,false);
+     main.post(()->{
+      if(ticket!=generation || player!=target)return;
+      if(!rm.picUrl.isEmpty())reloadCover();
+      setSource(ticket,target,rm.mediaUrl,rm.headers);
+     });
+    }catch(Exception err){
+     main.post(()->loadError(ticket,err.getMessage()==null?"未能匹配到可播音源，可在歌词页点击「换音源」手动挑选":err.getMessage()));
+    }
+   });
   }else setSource(ticket,target,source,new HashMap<>());
+ }
+ public void bindAutoSource(String autoUrl,String resolvedUrl){
+  if(!PlaylistImporter.isAutoSource(autoUrl) || resolvedUrl==null || resolvedUrl.isEmpty())return;
+  PlaylistImporter.putCachedSource(this,autoUrl,resolvedUrl);
+  Track cur=current();
+  if(cur!=null && autoUrl.equals(cur.url))play(index);
  }
  AudioPlayer createPlayer(AudioPlayer.Listener listener){
   boolean btEnh=audio!=null && UsbExclusive.hasBluetoothOutput(audio) && UsbExclusive.btEnhance(this);
@@ -505,8 +525,15 @@ public class PlayerService extends Service {
   if(dur<=0 || dur-pos>12000)return;
   int nextIdx=PlaybackOrder.choose(tracks.size(),index,playbackMode,1,true,selectionRandom);
   if(nextIdx<0 || nextIdx>=tracks.size())return;
-  final String nextUrl=tracks.get(nextIdx).url;
-  if(nextUrl==null || nextUrl.startsWith("bili:") || nextUrl.startsWith("bili-link:") || nextUrl.equals(preProbedUrl))return;
+  final Track nextTrack=tracks.get(nextIdx);
+  final String nextUrl=nextTrack.url;
+  if(nextUrl==null || nextUrl.equals(preProbedUrl))return;
+  if(nextUrl.startsWith("auto:")){
+   preProbedUrl=nextUrl;
+   resolver.execute(()->PlaylistImporter.preResolveSilent(this,nextTrack));
+   return;
+  }
+  if(nextUrl.startsWith("bili:") || nextUrl.startsWith("bili-link:"))return;
   resolver.execute(()->{UsbExclusive.SourceSpec s=UsbExclusive.probe(this,nextUrl,Collections.emptyMap());if(s!=UsbExclusive.SourceSpec.UNKNOWN){preProbedUrl=nextUrl;preProbedSpec=s;}});
  }
 
@@ -921,6 +948,18 @@ public class PlayerService extends Service {
   boolean added=favorites.toggle(track);
   if(audio!=null){CloudAccount.recordFavoriteOp(this,track.url,added,System.currentTimeMillis());scheduleCloudSync();}
   update();return added;
+ }
+ public int addFavoritesBatch(List<Track> list){
+  if(list==null || list.isEmpty())return 0;
+  ArrayList<Track> eligible=new ArrayList<>();
+  for(Track t:list)if(canFavorite(t) && !isFavorite(t))eligible.add(t);
+  if(eligible.isEmpty())return 0;
+  int added=favorites.merge(eligible);
+  if(added>0){
+   if(audio!=null){CloudAccount.recordFavoriteOpsBatch(this,eligible,System.currentTimeMillis());scheduleCloudSync();}
+   update();
+  }
+  return added;
  }
  private void persistRemoved(){getSharedPreferences("favorites",0).edit().putStringSet("removedFromQueue",new HashSet<>(removedFromQueue)).apply();}
  public boolean removeTrack(Track target){

@@ -198,6 +198,7 @@ public class MainActivity extends Activity {
     new MoreMenuSheet.Item("账号与云同步","手机/平板同步 · 传歌暗号",()->accountDialog(null))
    ),
    new MoreMenuSheet.Section("曲库与数据",
+    new MoreMenuSheet.Item("导入其他软件歌单","网易云 · QQ · B站 · 文本批量",this::externalPlaylistDialog),
     new MoreMenuSheet.Item("猜你喜欢","双源私人电台与歌库重温",()->recommendations(0)),
     new MoreMenuSheet.Item("导入本地歌曲","批量读取本机无损/音频",this::importSongs),
     new MoreMenuSheet.Item("导入播放链接","YouTube / B站 / HTTPS 直链",this::linkDialog),
@@ -378,10 +379,14 @@ public class MainActivity extends Activity {
    String msg=service.lyricsLoading()
     ?"正在并行搜索网易云（免VPN双语）与 LRCLIB 同步歌词，稍等 1～2 秒或直接手动搜索选版本。"
     :"暂未自动匹配到同步歌词（常见于 B站自定义标题）。\n点「在线搜索歌词」可直接改歌名从网易云/LRCLIB 选精准同步版，也可手动粘贴 LRC。";
-   new AlertDialog.Builder(this).setTitle("同步歌词 · "+track.title).setMessage(msg)
+   AlertDialog.Builder lb=new AlertDialog.Builder(this).setTitle("同步歌词 · "+track.title).setMessage(msg)
     .setPositiveButton("在线搜索歌词",(d,w)->searchLyricsDialog(track))
-    .setNeutralButton("粘贴 LRC",(d,w)->editLyricsDialog(track))
-    .setNegativeButton("关闭",null).show();
+    .setNeutralButton(PlaylistImporter.isAutoSource(track.url)?"切换音源版本":"粘贴 LRC",(d,w)->{
+     if(PlaylistImporter.isAutoSource(track.url))PlaylistImportUi.showSwitchSourceDialog(this,service,track,network,handler,this::refresh);
+     else editLyricsDialog(track);
+    })
+    .setNegativeButton("关闭",null);
+   lb.show();
    return;
   }
   final List<LrcLyrics.Line> lines=lrc.lines;final boolean synced=lrc.synced;
@@ -403,9 +408,16 @@ public class MainActivity extends Activity {
    addButton(shiftRow,button("归零",()->{if(service!=null){service.adjustLyricShift(-service.lyricShiftMs());updateShift.run();refreshProgress();}}));
    addButton(shiftRow,button("延后 0.5s",()->{if(service!=null){service.adjustLyricShift(-500);updateShift.run();refreshProgress();}}));
    addButton(shiftRow,button("桌面悬浮",this::floatingLyricsDialog));
+   if(PlaylistImporter.isAutoSource(track.url)){
+    LinearLayout srcRow=new LinearLayout(this);wrap.addView(srcRow);
+    addButton(srcRow,button("切换音源版本（双源重选）",()->PlaylistImportUi.showSwitchSourceDialog(this,service,track,network,handler,this::refresh)));
+   }
   }else{
    LinearLayout flRow=new LinearLayout(this);wrap.addView(flRow);
    addButton(flRow,button("桌面悬浮歌词设置",this::floatingLyricsDialog));
+   if(PlaylistImporter.isAutoSource(track.url)){
+    addButton(flRow,button("切换音源版本",()->PlaylistImportUi.showSwitchSourceDialog(this,service,track,network,handler,this::refresh)));
+   }
   }
   final BaseAdapter adapter=new BaseAdapter(){
    public int getCount(){return lines.size();}public Object getItem(int n){return lines.get(n);}public long getItemId(int n){return n;}
@@ -1143,11 +1155,23 @@ public class MainActivity extends Activity {
  private void backupMenu(){new AlertDialog.Builder(this).setTitle("数据备份与恢复").setItems(new String[]{"导出收藏、歌单与播放记录","从备份合并恢复","覆盖更新说明"},(d,n)->{if(n==0){flushVisualSettings();if(service!=null)save();Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"G-music-backup-"+new java.text.SimpleDateFormat("yyyy-MM-dd-HHmm",Locale.ROOT).format(new Date())+".json");startActivityForResult(intent,4);}else if(n==1)startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),5);else new AlertDialog.Builder(this).setTitle("更新无需卸载").setMessage("后续版本保持同一包名和签名，直接覆盖安装可保留数据。若系统提示冲突，先不要卸载。\n导出的 JSON 保存收藏、歌单、播放记录、播放列表、播放模式和视觉设置，不包含音频及主题文件。请保存到 Download 等公共目录；卸载后可合并恢复，本地歌曲需重新导入授权。").setPositiveButton("知道了",null).show();}).setNegativeButton("关闭",null).show();}
  private void exportBackup(Uri uri){network.execute(()->{try{String snapshot=LibraryBackup.capture(this);try(OutputStream output=getContentResolver().openOutputStream(uri,"wt")){if(output==null)throw new IOException("无法写入文件");output.write(snapshot.getBytes("UTF-8"));output.flush();}handler.post(()->{if(!isFinishing() && !isDestroyed())toast("收藏、歌单、播放记录和设置已备份");});}catch(Exception e){handler.post(()->{if(!isFinishing() && !isDestroyed())toast("备份失败，请重新选择保存位置");});}});}
  private void importBackup(Uri uri){network.execute(()->{try{LibraryBackup.Data backup;try(InputStream input=getContentResolver().openInputStream(uri)){if(input==null)throw new IOException("无法读取文件");backup=LibraryBackup.read(input);}handler.post(()->{if(isFinishing() || isDestroyed())return;new AlertDialog.Builder(this).setTitle("合并恢复备份").setMessage("备份包含 "+backup.favorites.size()+" 条收藏、"+backup.queue.size()+" 首列表歌曲、"+backup.playlists.length()+" 个歌单。相同来源不会重复添加，当前收藏和播放会保留。"+(backup.visuals==null?"\n旧备份没有视觉设置，将保留当前效果。":"\n将恢复圆圈大小 "+backup.visuals.circle+"%、跳动幅度 "+backup.visuals.motion+"%、频谱条高度 "+backup.visuals.bars+"%，替换当前视觉设置。")+"\n卸载前导入的本地歌曲可能需要重新授权。").setPositiveButton("合并恢复",(d,n)->{if(service==null){toast("播放器尚未连接，请稍后重试");return;}flushVisualSettings();int[] count;try{count=service.restoreLibrary(backup);}catch(IllegalArgumentException e){toast(e.getMessage());return;}pulse.reloadVisualSettings();if(visualSettingsOpen()){visualSettings=VisualSettings.load(this);syncVisualSliders();}refresh();toast("新增 "+count[1]+" 条收藏、"+count[0]+" 首列表歌曲"+(backup.visuals==null?"":"，视觉设置已恢复"));}).setNegativeButton("取消",null).show();});}catch(Exception e){handler.post(()->{if(!isFinishing() && !isDestroyed())toast("未恢复："+(e.getMessage()==null?"备份格式不正确":e.getMessage()));});}});}
+ private void externalPlaylistDialog(){
+  PlaylistImportUi.showImportDialog(this,service,network,handler,this::refresh);
+ }
  private void playlistsDialog(){
   if(service==null){toast("播放器正在连接，请稍后重试");return;}
   ArrayList<PlaylistStore.Playlist> lists=service.playlists().list();ArrayList<String> labels=new ArrayList<>();for(PlaylistStore.Playlist p:lists)labels.add(p.name+"  ·  "+p.tracks.size()+" 首");
+  LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(14),dp(6),dp(14),dp(4));
+  final AlertDialog[] dlgHolder=new AlertDialog[1];
+  Button importExtBtn=button("📥 导入网易云 / QQ / 其他软件歌单",()->{if(dlgHolder[0]!=null)dlgHolder[0].dismiss();externalPlaylistDialog();});
+  LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(-1,dp(42));ip.setMargins(dp(2),dp(2),dp(2),dp(6));box.addView(importExtBtn,ip);
+  TextView tip=text(lists.isEmpty()?"还没有歌单：点上方按钮一键导入网易云/QQ歌单，或新建歌单。":"点击打开 · 长按改名或删除歌单",11,0xff999999);
+  tip.setPadding(dp(4),dp(2),dp(4),dp(6));box.addView(tip);
   ListView view=new ListView(this);view.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,labels));
-  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("我的歌单").setMessage(lists.isEmpty()?"把最近想听的歌放进歌单，喜欢可以继续保留。":"点击打开 · 长按改名或删除歌单").setView(view).setPositiveButton("新建歌单",(d,w)->namePlaylist(null)).setNeutralButton("加入当前歌曲",(d,w)->addCurrentToPlaylist()).setNegativeButton("关闭",null).create();
+  int h=Math.max(dp(120),Math.min(dp(380),getResources().getDisplayMetrics().heightPixels/2));
+  box.addView(view,new LinearLayout.LayoutParams(-1,lists.isEmpty()?dp(48):h));
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("我的歌单").setView(box).setPositiveButton("新建歌单",(d,w)->namePlaylist(null)).setNeutralButton("加入当前歌曲",(d,w)->addCurrentToPlaylist()).setNegativeButton("关闭",null).create();
+  dlgHolder[0]=dialog;
   view.setOnItemClickListener((a,v,n,id)->{dialog.dismiss();playlistDialog(lists.get(n).id);});view.setOnItemLongClickListener((a,v,n,id)->{dialog.dismiss();playlistActions(lists.get(n).id);return true;});dialog.show();
  }
  private void namePlaylist(String id){
@@ -1302,9 +1326,13 @@ public class MainActivity extends Activity {
   query.setOnEditorActionListener((v,action,event)->{filter.run();((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(query.getWindowToken(),0);return true;});
   dialog.setOnShowListener(d->{if(!favoritesOnly)list.setDragHost(dialog.getWindow().getDecorView());dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);filter.run();});dialog.show();
  }
- private void linkDialog(){EditText e=new EditText(this);e.setTextColor(Color.WHITE);e.setHint("YouTube / B站链接 / BV号 / HTTPS音频直链");e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-  AlertDialog d=new AlertDialog.Builder(this).setTitle("导入播放链接").setMessage("支持 YouTube / YouTube Music / youtu.be、B站链接、b23.tv 短链、BV号及 HTTPS 音频直链，可直接粘贴分享文字。").setView(e).setPositiveButton("播放",null).setNegativeButton("取消",null).create();
+ private void linkDialog(){EditText e=new EditText(this);e.setTextColor(Color.WHITE);e.setHint("YouTube / B站链接 / BV号 / 网易云或QQ歌单 / HTTPS直链");e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+  AlertDialog d=new AlertDialog.Builder(this).setTitle("导入播放链接").setMessage("支持 YouTube / B站单曲与短链、HTTPS 音频直链；如果粘贴网易云 / QQ 音乐 / 酷我 / B站收藏夹歌单链接，将自动跳转到批量歌单导入。").setView(e).setPositiveButton("播放 / 导入",null).setNegativeButton("取消",null).create();
   d.setOnShowListener(x->d.getButton(-1).setOnClickListener(v->{String raw=e.getText().toString().trim(),source=null,name=null,artist="网络直链";
+   String low=raw.toLowerCase(Locale.ROOT);
+   if(low.contains("music.163.com") || low.contains("163cn.tv") || low.contains("y.qq.com") || low.contains("kuwo.cn/playlist") || low.contains("favlist?fid=") || low.contains("medialist/detail/ml")){
+    d.dismiss();PlaylistImportUi.showImportDialog(this,service,network,handler,this::refresh,raw);return;
+   }
    String ytId=YtClient.extractVideoId(raw);
    java.util.regex.Matcher bv=java.util.regex.Pattern.compile("(?i)\\bBV[0-9a-z]{10}\\b").matcher(raw);
    if(ytId!=null){source="yt:"+ytId;name="YouTube 视频 · "+ytId;artist="YouTube";}
@@ -1321,7 +1349,9 @@ public class MainActivity extends Activity {
   LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(16),0,dp(16),0);
   final AlertDialog[] dlgRef=new AlertDialog[1];
   Button guessBtn=button("✨ 猜你喜欢 · 根据我的口味推荐好歌",()->{if(dlgRef[0]!=null)dlgRef[0].dismiss();recommendations(1);});
-  LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(-1,dp(42));gp.setMargins(dp(4),dp(4),dp(4),dp(6));box.addView(guessBtn,gp);
+  LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(-1,dp(40));gp.setMargins(dp(4),dp(4),dp(4),dp(4));box.addView(guessBtn,gp);
+  Button extBtn=button("📥 批量导入网易云 / QQ / 其他软件歌单",()->{if(dlgRef[0]!=null)dlgRef[0].dismiss();externalPlaylistDialog();});
+  LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(-1,dp(40));ep.setMargins(dp(4),dp(2),dp(4),dp(6));box.addView(extBtn,ep);
   EditText e=new EditText(this);e.setTextColor(Color.WHITE);e.setHint("歌名或歌手（如 Justin Bieber / 素颜）");box.addView(e);
   final int[] mode={0};
   final String[] modeLabels={"音源：智能双源（油管 + B站）","音源：仅 YouTube（油管）","音源：仅 B站"};
