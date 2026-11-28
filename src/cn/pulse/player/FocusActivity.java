@@ -8,6 +8,8 @@ import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 横屏影院专注模式：
@@ -17,8 +19,9 @@ import java.util.Locale;
 public final class FocusActivity extends Activity {
  private PulseView visual;private ImageView backdrop;private TextView topLyric,titleView,timeView;private SlimProgressBar progressBar;
  private PlayerService service;private boolean bound,resumed;
- private Bitmap lastSrc,renderedBg;private int lastBlur=-1;
+ private Bitmap lastSrc,renderedBg;private int lastBlur=-1,backdropGen=0;
  private final Handler handler=new Handler(Looper.getMainLooper());
+ private final ExecutorService blurPool=Executors.newSingleThreadExecutor();
 
  private final Runnable hudTick=new Runnable(){
   public void run(){
@@ -106,12 +109,25 @@ public final class FocusActivity extends Activity {
   progressBar.setAccentColor(accent);
   visual.setCoverArt(cov==null?null:cov.square,true,cs.discSize);
   if(cs.mode!=CoverArt.MODE_OFF && cov!=null && cov.square!=null && !cov.square.isRecycled()){
-   int blur=Math.max(45,cs.blur);
-   if(lastSrc!=cov.square || lastBlur!=blur){lastSrc=cov.square;lastBlur=blur;renderedBg=CoverArt.makeAmbientBackdrop(cov.square,blur);}
-   backdrop.setImageBitmap(renderedBg);
-   backdrop.setAlpha(Math.max(0.28f,cs.opacity/100f));
-   backdrop.setVisibility(View.VISIBLE);
-  }else backdrop.setVisibility(View.GONE);
+   final Bitmap src=cov.square;
+   final int blur=Math.max(45,cs.blur);
+   final float alpha=Math.max(0.28f,cs.opacity/100f);
+   backdrop.setAlpha(alpha);
+   if(lastSrc==src && lastBlur==blur && renderedBg!=null && !renderedBg.isRecycled()){
+    backdrop.setImageBitmap(renderedBg);
+    backdrop.setVisibility(View.VISIBLE);
+   }else{
+    final int gen=++backdropGen;
+    blurPool.execute(()->{
+     final Bitmap out=CoverArt.makeAmbientBackdrop(src,blur);
+     handler.post(()->{
+      if(gen!=backdropGen || isFinishing() || isDestroyed())return;
+      lastSrc=src;lastBlur=blur;renderedBg=out;
+      if(out!=null && !out.isRecycled()){backdrop.setImageBitmap(out);backdrop.setVisibility(View.VISIBLE);}
+     });
+    });
+   }
+  }else{backdropGen++;backdrop.setVisibility(View.GONE);}
  }
 
  private void refreshHud(){
@@ -144,50 +160,5 @@ public final class FocusActivity extends Activity {
  public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)hideBars();}
  protected void onResume(){super.onResume();visual.reloadVisualSettings();resumed=true;hideBars();if(service!=null)service.addListener(playerChanged);playerChanged.run();}
  protected void onPause(){resumed=false;handler.removeCallbacks(hudTick);if(service!=null)service.removeListener(playerChanged);visual.release();super.onPause();}
- protected void onDestroy(){resumed=false;handler.removeCallbacks(hudTick);if(service!=null)service.removeListener(playerChanged);visual.release();if(bound)unbindService(connection);super.onDestroy();}
-
- /** Ultra-thin sleek full-width touch-seekable bar without bulky thumb, matching studio player aesthetic. */
- private static final class SlimProgressBar extends View {
-  interface SeekListener {void onSeek(int ms);}
-  private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-  private int posMs,durMs,accentColor=0xffffffff;
-  private boolean dragging;
-  private SeekListener listener;
-  SlimProgressBar(Context c){super(c);}
-  void setAccentColor(int c){accentColor=0xff000000|(c&0xffffff);invalidate();}
-  void setOnSeekListener(SeekListener l){listener=l;}
-  void setProgress(int pos,int dur){if(dragging)return;if(posMs==pos && durMs==dur)return;posMs=Math.max(0,pos);durMs=Math.max(0,dur);invalidate();}
-  public boolean onTouchEvent(MotionEvent e){
-   if(durMs<=0)return false;
-   int act=e.getActionMasked();
-   if(act==MotionEvent.ACTION_DOWN || act==MotionEvent.ACTION_MOVE){
-    dragging=true;
-    float frac=Math.max(0f,Math.min(1f,e.getX()/Math.max(1f,getWidth())));
-    posMs=Math.round(frac*durMs);invalidate();return true;
-   }else if(act==MotionEvent.ACTION_UP || act==MotionEvent.ACTION_CANCEL){
-    if(dragging){
-     dragging=false;
-     float frac=Math.max(0f,Math.min(1f,e.getX()/Math.max(1f,getWidth())));
-     posMs=Math.round(frac*durMs);invalidate();
-     if(listener!=null)listener.onSeek(posMs);
-    }
-    return true;
-   }
-   return super.onTouchEvent(e);
-  }
-  protected void onDraw(Canvas canvas){
-   float w=getWidth(),h=getHeight();if(w<=0 || h<=0)return;
-   float d=getResources().getDisplayMetrics().density;
-   float barH=Math.max(2f,d*(dragging?3.5f:2.4f));
-   float cy=h*0.5f,r=barH*0.5f;
-   paint.setStyle(Paint.Style.FILL);
-   paint.setColor(0x36ffffff);
-   canvas.drawRoundRect(0,cy-r,w,cy+r,r,r,paint);
-   float frac=durMs>0?Math.max(0f,Math.min(1f,posMs/(float)durMs)):0f;
-   if(frac>0f){
-    paint.setColor(accentColor);
-    canvas.drawRoundRect(0,cy-r,w*frac,cy+r,r,r,paint);
-   }
-  }
- }
+ protected void onDestroy(){resumed=false;backdropGen++;blurPool.shutdownNow();handler.removeCallbacks(hudTick);if(service!=null)service.removeListener(playerChanged);visual.release();if(bound)unbindService(connection);super.onDestroy();}
 }

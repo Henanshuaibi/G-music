@@ -222,47 +222,94 @@ final class HiResPlayer implements AudioPlayer {
  private static float clampErr(float e){return e>2.5f?2.5f:e<-2.5f?-2.5f:e;}
  private static int xorshift(int x){x^=x<<13;x^=x>>>17;x^=x<<5;return x;}
 
+ private static final int RS_HALF=4,RS_TAPS=8,RS_PHASES=512;
+ private static final class SincTable {
+  final double cutoff;
+  final float[] weights;
+  SincTable(double cutoff,float[] weights){this.cutoff=cutoff;this.weights=weights;}
+ }
+ private static volatile SincTable cachedSincTable;
+
+ private static SincTable getSincTable(double cutoff){
+  SincTable cached=cachedSincTable;
+  if(cached!=null && Math.abs(cached.cutoff-cutoff)<1e-6)return cached;
+  float[] tbl=new float[(RS_PHASES+1)*RS_TAPS];
+  double[] w=new double[RS_TAPS];
+  for(int p=0;p<=RS_PHASES;p++){
+   double frac=(double)p/RS_PHASES;
+   double wSum=0.0;
+   for(int k=-RS_HALF+1;k<=RS_HALF;k++){
+    double x=k-frac;
+    double sinc=Math.abs(x)<1e-7?1.0:Math.sin(Math.PI*cutoff*x)/(Math.PI*cutoff*x);
+    double u=(x+RS_HALF)/(2.0*RS_HALF);
+    double win=(u<=0.0 || u>=1.0)?0.0:(0.42-0.5*Math.cos(2.0*Math.PI*u)+0.08*Math.cos(4.0*Math.PI*u));
+    double coeff=sinc*win;
+    w[k+RS_HALF-1]=coeff;wSum+=coeff;
+   }
+   double inv=wSum>1e-9?1.0/wSum:1.0;
+   int base=p*RS_TAPS;
+   for(int t=0;t<RS_TAPS;t++)tbl[base+t]=(float)(w[t]*inv);
+  }
+  SincTable fresh=new SincTable(cutoff,tbl);
+  cachedSincTable=fresh;
+  return fresh;
+ }
+
  /**
-  * 8-tap Blackman-windowed Sinc mastering resampler used ONLY when a clip's rate differs from UAC hardware rate;
+  * 8-tap Blackman-windowed Sinc mastering resampler backed by a 512-phase linear-interpolated LUT
+  * (zero per-sample heap allocation or trig calls on the realtime audio thread);
   * 100% bypassed when inRate == outRate.
   */
  static int resampleIfNeeded(float[] in,int inSamples,int ch,int inRate,int outRate,double[] phaseHolder,float[] history,float[] out){
   if(inRate==outRate || inRate<=0 || outRate<=0 || inSamples<=0)return inSamples;
-  final int half=4,inFrames=inSamples/ch;
+  final int half=RS_HALF,inFrames=inSamples/ch;
   int outIdx=0;double step=(double)inRate/outRate,pos=phaseHolder[0];
   double cutoff=inRate>outRate?((double)outRate/inRate)*0.94:0.98;
+  final float[] lut=getSincTable(cutoff).weights;
+  final boolean hasHist=history!=null && history.length>=half*ch;
   while(pos<inFrames && outIdx+ch<=out.length){
    int center=(int)Math.floor(pos);double frac=pos-center;
-   double[] w=new double[half*2];double wSum=0.0;
-   for(int k=-half+1;k<=half;k++){
-    double x=k-frac;
-    double sinc=Math.abs(x)<1e-7?1.0:Math.sin(Math.PI*cutoff*x)/(Math.PI*cutoff*x);
-    double u=(x+half)/(2.0*half);
-    double win=(u<=0.0 || u>=1.0)?0.0:(0.42-0.5*Math.cos(2.0*Math.PI*u)+0.08*Math.cos(4.0*Math.PI*u));
-    double coeff=sinc*win;
-    w[k+half-1]=coeff;wSum+=coeff;
-   }
-   double inv=wSum>1e-9?1.0/wSum:1.0;
-   for(int c=0;c<ch;c++){
-    double acc=0.0;
-    for(int k=-half+1;k<=half;k++){
-     int idx=center+k;
-     float sample;
-     if(idx<0){
-      int hIdx=half+idx;
-      sample=(hIdx>=0 && hIdx<half && history!=null && history.length>=half*ch)?history[hIdx*ch+c]:in[c];
-     }else if(idx>=inFrames){
-      sample=in[(inFrames-1)*ch+c];
-     }else{
-      sample=in[idx*ch+c];
+   double fIdx=frac*RS_PHASES;
+   int p0=(int)fIdx;
+   if(p0>=RS_PHASES){p0=RS_PHASES-1;fIdx=RS_PHASES;}
+   float alpha=(float)(fIdx-p0);
+   int b0=p0*RS_TAPS,b1=b0+RS_TAPS;
+   if(center>=half-1 && center+half<inFrames){
+    int frameBase=(center-half+1)*ch;
+    for(int c=0;c<ch;c++){
+     float acc=0f;int sIdx=frameBase+c;
+     for(int t=0;t<RS_TAPS;t++){
+      float w0=lut[b0+t];
+      float wt=w0+(lut[b1+t]-w0)*alpha;
+      acc+=in[sIdx]*wt;
+      sIdx+=ch;
      }
-     acc+=sample*w[k+half-1];
+     out[outIdx++]=clampUnit(acc);
     }
-    out[outIdx++]=clampUnit((float)(acc*inv));
+   }else{
+    for(int c=0;c<ch;c++){
+     float acc=0f;
+     for(int t=0;t<RS_TAPS;t++){
+      int idx=center-half+1+t;
+      float sample;
+      if(idx<0){
+       int hIdx=half+idx;
+       sample=(hIdx>=0 && hIdx<half && hasHist)?history[hIdx*ch+c]:in[c];
+      }else if(idx>=inFrames){
+       sample=in[(inFrames-1)*ch+c];
+      }else{
+       sample=in[idx*ch+c];
+      }
+      float w0=lut[b0+t];
+      float wt=w0+(lut[b1+t]-w0)*alpha;
+      acc+=sample*wt;
+     }
+     out[outIdx++]=clampUnit(acc);
+    }
    }
    pos+=step;
   }
-  if(history!=null && history.length>=half*ch && inFrames>0){
+  if(hasHist && inFrames>0){
    for(int h=0;h<half;h++){
     int srcF=inFrames-half+h;
     for(int c=0;c<ch;c++)history[h*ch+c]=srcF>=0?in[srcF*ch+c]:0f;

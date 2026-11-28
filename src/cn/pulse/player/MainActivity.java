@@ -23,15 +23,17 @@ public class MainActivity extends Activity {
  private Button visualPlay,coverPlay,coverModeBtn,coverNotifBtn,coverColorBtn;private VisualSettings visualSettings;private CoverArt.Settings coverSettings;private boolean visualDirty,coverDirty;
  private final Runnable saveVisual=()->{if(visualDirty && visualSettings!=null){visualSettings.save(this);visualDirty=false;}};
  private final Runnable saveCover=()->{if(coverDirty && coverSettings!=null){coverSettings.save(this);coverDirty=false;if(service!=null)service.refreshCoverSettings();}};
- private ImageView coverBackdrop;private View coverScrim;private android.graphics.Bitmap lastBackdropSource,renderedBackdrop;private int lastBackdropBlur=-1;
+ private ImageView coverBackdrop;private View coverScrim;private android.graphics.Bitmap lastBackdropSource,renderedBackdrop;private int lastBackdropBlur=-1,backdropGen=0;
+ private Runnable pendingBlurTask;
  private LinearLayout root;private FrameLayout screen;private PlayerService.Track pendingDownload;
  private AlertDialog themeInputDialog,importDialog;private ProgressDialog recommendationProgress;private java.util.concurrent.atomic.AtomicBoolean recommendationCanceled;
  private SongImportTask songImport;private ArrayList<String> pendingImport;
  private final ExecutorService imports=Executors.newSingleThreadExecutor();
- private PulseView pulse;private TextView title,artist,state,time,lyricView,nextLyricView,batteryBanner,togetherBanner;private Button play,like,order,toneBtn;private SeekBar seek;
+ private PulseView pulse;private TextView title,artist,state,time,lyricView,nextLyricView,batteryBanner,togetherBanner;private Button order,toneBtn;private ImageButton play,like;private SlimProgressBar seek;private int lastUiAccent=0;
  private final Handler handler=new Handler(Looper.getMainLooper());
  private final ExecutorService network=Executors.newSingleThreadExecutor();
  private final ExecutorService themes=Executors.newSingleThreadExecutor();
+ private final ExecutorService blurPool=Executors.newSingleThreadExecutor();
  private final ServiceConnection connection=new ServiceConnection(){
   public void onServiceConnected(ComponentName n,IBinder b){if(service!=null)service.removeListener(playerChanged);service=((PlayerService.LocalBinder)b).get();if(resumed){service.addListener(playerChanged);service.autoSyncCloudIfDue();}refresh();if(pendingImport!=null){ArrayList<String> sources=pendingImport;pendingImport=null;startSongImport(sources);}}
   public void onServiceDisconnected(ComponentName n){if(service!=null)service.removeListener(playerChanged);pulse.release();service=null;handler.removeCallbacks(tick);}
@@ -40,8 +42,37 @@ public class MainActivity extends Activity {
  private final Runnable tick=new Runnable(){public void run(){if(resumed && service!=null && service.playing()){refreshProgress();handler.postDelayed(this,service.lyrics().isEmpty()?250:180);}}};
  private int dp(float x){return (int)(x*getResources().getDisplayMetrics().density+.5f);}
  private TextView text(String s,int size,int color){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setGravity(Gravity.CENTER);return t;}
- private Button button(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setTextColor(Color.WHITE);b.setTextSize(13);b.setAllCaps(false);b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(dp(8),0,dp(8),0);GradientDrawable bg=new GradientDrawable();bg.setColor(0xff111111);bg.setCornerRadius(dp(16));bg.setStroke(dp(1),0xff303030);b.setBackground(bg);b.setOnClickListener(v->r.run());return b;}
- private void addButton(LinearLayout row,Button b){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(4),dp(4),dp(4),dp(4));row.addView(b,p);}
+ private Button button(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setTextColor(Color.WHITE);b.setTextSize(13);b.setAllCaps(false);b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(dp(10),0,dp(10),0);GradientDrawable bg=new GradientDrawable();bg.setColor(0xa615151a);bg.setCornerRadius(dp(18));bg.setStroke(dp(1),0x28ffffff);b.setBackground(bg);b.setOnClickListener(v->r.run());return b;}
+ private void setButtonIcon(Button b,int resId,int sizeDp,int tint){
+  android.graphics.drawable.Drawable d=getDrawable(resId);
+  if(d!=null){d=d.mutate();int sz=dp(sizeDp);d.setBounds(0,0,sz,sz);d.setTint(tint);b.setCompoundDrawables(d,null,null,null);b.setCompoundDrawablePadding(dp(5));}
+ }
+ private Button iconPillButton(String s,int iconRes,int iconDp,int iconTint,Runnable r){
+  Button b=button(s,r);b.setGravity(Gravity.CENTER);b.setPadding(dp(12),0,dp(12),0);setButtonIcon(b,iconRes,iconDp,iconTint);return b;
+ }
+ private ImageButton circleIconButton(int iconRes,int iconDp,int bgColor,int strokeColor,String desc,Runnable r){
+  ImageButton b=new ImageButton(this);b.setImageResource(iconRes);b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+  int pad=dp(Math.max(8,(48-iconDp)/2));b.setPadding(pad,pad,pad,pad);
+  b.setColorFilter(Color.WHITE);b.setContentDescription(desc);
+  GradientDrawable bg=new GradientDrawable();bg.setShape(GradientDrawable.OVAL);bg.setColor(bgColor);if(strokeColor!=0)bg.setStroke(dp(1),strokeColor);
+  b.setBackground(bg);b.setOnClickListener(v->r.run());return b;
+ }
+ private static boolean isLightColor(int c){
+  int r=(c>>16)&255,g=(c>>8)&255,b=c&255;
+  return (r*299+g*587+b*114)/1000>=168;
+ }
+ private void applyAccentUi(int accent){
+  int opaque=0xff000000|(accent&0xffffff);
+  if(lastUiAccent==opaque)return;
+  lastUiAccent=opaque;
+  if(seek!=null)seek.setAccentColor(opaque);
+  if(play!=null){
+   GradientDrawable bg=new GradientDrawable();bg.setShape(GradientDrawable.OVAL);bg.setColor(opaque);
+   play.setBackground(bg);
+   play.setColorFilter(isLightColor(opaque)?0xff0c0c10:Color.WHITE);
+  }
+ }
+ private void addButton(LinearLayout row,Button b){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(46),1);p.setMargins(dp(4),dp(4),dp(4),dp(4));row.addView(b,p);}
  public void onCreate(Bundle saved){
   super.onCreate(saved);getWindow().setStatusBarColor(Color.BLACK);getWindow().setNavigationBarColor(Color.BLACK);
   screen=new FrameLayout(this);screen.setBackgroundColor(0xff080808);
@@ -53,9 +84,11 @@ public class MainActivity extends Activity {
   root.setOnApplyWindowInsetsListener((v,insets)->{if(Build.VERSION.SDK_INT>=30){android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars());v.setPadding(dp(18),bars.top+dp(12),dp(18),bars.bottom+dp(12));}return insets;});
   FrameLayout heading=new FrameLayout(this);root.addView(heading,new LinearLayout.LayoutParams(-1,dp(42)));
   TextView brand=text("G music",17,Color.WHITE);brand.setTypeface(Typeface.create("sans-serif-light",0));brand.setSingleLine(true);brand.setEllipsize(android.text.TextUtils.TruncateAt.END);
-  FrameLayout.LayoutParams brandPosition=new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER);brandPosition.leftMargin=brandPosition.rightMargin=dp(104);heading.addView(brand,brandPosition);
-  heading.addView(button("歌单",this::playlistsDialog),new FrameLayout.LayoutParams(dp(100),dp(38),Gravity.LEFT|Gravity.CENTER_VERTICAL));
-  heading.addView(button("我的喜欢",()->trackListDialog(true)),new FrameLayout.LayoutParams(dp(100),dp(38),Gravity.RIGHT|Gravity.CENTER_VERTICAL));
+  FrameLayout.LayoutParams brandPosition=new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER);brandPosition.leftMargin=brandPosition.rightMargin=dp(106);heading.addView(brand,brandPosition);
+  Button plBtn=iconPillButton("歌单",R.drawable.ic_playlist,15,0xddffffff,this::playlistsDialog);plBtn.setTextSize(12);
+  heading.addView(plBtn,new FrameLayout.LayoutParams(dp(98),dp(36),Gravity.LEFT|Gravity.CENTER_VERTICAL));
+  Button favBtn=iconPillButton("喜欢",R.drawable.heart_filled,14,0xffff748f,()->trackListDialog(true));favBtn.setTextSize(12);
+  heading.addView(favBtn,new FrameLayout.LayoutParams(dp(98),dp(36),Gravity.RIGHT|Gravity.CENTER_VERTICAL));
   state=text("免费 · 无广告 · 声音可视化",11,0xff888888);root.addView(state);
   batteryBanner=text("点此开启「后台不断音保护」，防止切后台/息屏没声音 ›",11,0xffffd27a);
   GradientDrawable bannerBg=new GradientDrawable();bannerBg.setColor(0xff1a150b);bannerBg.setCornerRadius(dp(12));bannerBg.setStroke(dp(1),0xff4a3a18);
@@ -69,8 +102,14 @@ public class MainActivity extends Activity {
   LinearLayout.LayoutParams tgLp=new LinearLayout.LayoutParams(-1,-2);tgLp.topMargin=dp(5);root.addView(togetherBanner,tgLp);
   pulse=new PulseView(this);root.addView(pulse,new LinearLayout.LayoutParams(-1,0,1));
   playbackPanel=new LinearLayout(this);playbackPanel.setOrientation(LinearLayout.VERTICAL);root.addView(playbackPanel,new LinearLayout.LayoutParams(-1,-2));
-  LinearLayout titleRow=new LinearLayout(this);titleRow.setGravity(Gravity.CENTER_VERTICAL);playbackPanel.addView(titleRow);title=text("让声音有形",24,Color.WHITE);title.setMaxLines(2);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setOnClickListener(v->{if(service!=null && service.current()!=null)lyricsDialog();});titleRow.addView(title,new LinearLayout.LayoutParams(0,-2,1));like=button("♡",()->{if(service!=null)toggleLike(service.current());});like.setTextSize(24);like.setContentDescription("喜欢当前歌曲，长按加入歌单");like.setTooltipText("点击喜欢，长按加入歌单");like.setOnLongClickListener(v->{if(service!=null)addCurrentToPlaylist();return true;});titleRow.addView(like,new LinearLayout.LayoutParams(dp(52),dp(44)));
-  artist=text("添加你喜欢的音乐",12,0xff999999);artist.setPadding(0,dp(8),0,dp(8));artist.setOnClickListener(v->{if(service!=null && service.current()!=null)lyricsDialog();});playbackPanel.addView(artist);
+  LinearLayout titleRow=new LinearLayout(this);titleRow.setGravity(Gravity.CENTER_VERTICAL);playbackPanel.addView(titleRow);
+  titleRow.addView(new View(this),new LinearLayout.LayoutParams(dp(48),dp(1)));
+  title=text("让声音有形",23,Color.WHITE);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setOnClickListener(v->{if(service!=null && service.current()!=null)lyricsDialog();});titleRow.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+  like=circleIconButton(R.drawable.heart_outline,22,0x00000000,0,"喜欢当前歌曲，长按加入歌单",()->{if(service!=null)toggleLike(service.current());});
+  like.setPadding(dp(11),dp(11),dp(11),dp(11));like.setTooltipText("点击喜欢，长按加入歌单");
+  like.setOnLongClickListener(v->{if(service!=null)addCurrentToPlaylist();return true;});
+  titleRow.addView(like,new LinearLayout.LayoutParams(dp(48),dp(44)));
+  artist=text("添加你喜欢的音乐",12,0xff999999);artist.setPadding(0,dp(6),0,dp(6));artist.setOnClickListener(v->{if(service!=null && service.current()!=null)lyricsDialog();});playbackPanel.addView(artist);
   lyricView=text("",14,Color.WHITE);lyricView.setMaxLines(1);lyricView.setEllipsize(android.text.TextUtils.TruncateAt.END);
   lyricView.setTypeface(Typeface.create("sans-serif-medium",0));
   lyricView.setPadding(dp(8),0,dp(8),dp(2));lyricView.setVisibility(View.GONE);
@@ -80,14 +119,36 @@ public class MainActivity extends Activity {
   nextLyricView.setPadding(dp(8),0,dp(8),dp(6));nextLyricView.setVisibility(View.GONE);
   nextLyricView.setOnClickListener(v->lyricsDialog());
   playbackPanel.addView(nextLyricView,new LinearLayout.LayoutParams(-1,-2));
-  seek=new SeekBar(this);seek.setProgressTintList(ColorStateList.valueOf(Color.WHITE));seek.setThumbTintList(ColorStateList.valueOf(Color.WHITE));playbackPanel.addView(seek,new LinearLayout.LayoutParams(-1,dp(34)));
-  seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){dragging=true;}public void onStopTrackingTouch(SeekBar s){if(service!=null)service.seek(s.getProgress());dragging=false;refreshProgress();}public void onProgressChanged(SeekBar s,int p,boolean user){if(user && service!=null){time.setText(clock(p)+"  /  "+clock(service.duration()));LrcLyrics lrc=service.lyrics();if(lrc!=null && !lrc.isEmpty()){int adj=Math.max(0,p+service.lyricShiftMs());String ln=lrc.lineAt(adj),nx=lrc.nextLineAt(adj);setText(lyricView,ln.isEmpty()?"♪  ·  ·  ·":ln);setText(nextLyricView,nx);}}}});
-  FrameLayout timeline=new FrameLayout(this);playbackPanel.addView(timeline,new LinearLayout.LayoutParams(-1,dp(34)));
-  toneBtn=button("音质·直通",this::usbExclusiveDialog);toneBtn.setTextSize(11);toneBtn.setContentDescription("音质与调音台，点击快速调节");timeline.addView(toneBtn,new FrameLayout.LayoutParams(dp(94),dp(30),Gravity.LEFT|Gravity.CENTER_VERTICAL));
-  time=text("0:00  /  0:00",11,0xff888888);timeline.addView(time,new FrameLayout.LayoutParams(-2,-1,Gravity.CENTER));
-  order=button("顺序循环",()->{if(service!=null){service.cyclePlaybackMode();refresh();}});order.setTextSize(11);timeline.addView(order,new FrameLayout.LayoutParams(dp(94),dp(30),Gravity.RIGHT|Gravity.CENTER_VERTICAL));
-  LinearLayout controls=new LinearLayout(this);playbackPanel.addView(controls);addButton(controls,button("上一首",()->{if(service!=null)service.next(-1);}));play=button("播放",()->{if(service!=null){if(service.tracks.isEmpty())toast("先导入歌曲或添加音频链接");else service.toggle();}});addButton(controls,play);addButton(controls,button("下一首",()->{if(service!=null)service.next(1);}));
-  LinearLayout library=new LinearLayout(this);playbackPanel.addView(library);addButton(library,button("找歌",this::searchDialog));addButton(library,button("播放列表",this::queueDialog));addButton(library,button("更多",this::moreMenu));
+  seek=new SlimProgressBar(this);seek.setShowKnob(true);playbackPanel.addView(seek,new LinearLayout.LayoutParams(-1,dp(30)));
+  seek.setOnScrubListener((p,active)->{
+   dragging=active;
+   if(service!=null){
+    time.setText(clock(p)+"  /  "+clock(service.duration()));
+    LrcLyrics lrc=service.lyrics();
+    if(lrc!=null && !lrc.isEmpty()){int adj=Math.max(0,p+service.lyricShiftMs());String ln=lrc.lineAt(adj),nx=lrc.nextLineAt(adj);setText(lyricView,ln.isEmpty()?"♪  ·  ·  ·":ln);setText(nextLyricView,nx);}
+   }
+  });
+  seek.setOnSeekListener(ms->{if(service!=null)service.seek(ms);dragging=false;refreshProgress();});
+  FrameLayout timeline=new FrameLayout(this);playbackPanel.addView(timeline,new LinearLayout.LayoutParams(-1,dp(36)));
+  toneBtn=iconPillButton("直通",R.drawable.ic_tune,14,0xddffffff,this::usbExclusiveDialog);toneBtn.setTextSize(11);toneBtn.setPadding(dp(10),0,dp(10),0);toneBtn.setContentDescription("音质与调音台，点击快速调节");timeline.addView(toneBtn,new FrameLayout.LayoutParams(dp(98),dp(30),Gravity.LEFT|Gravity.CENTER_VERTICAL));
+  time=text("0:00  /  0:00",11,0xff999999);timeline.addView(time,new FrameLayout.LayoutParams(-2,-1,Gravity.CENTER));
+  order=iconPillButton("循环",R.drawable.repeat_all,14,0xddffffff,()->{if(service!=null){service.cyclePlaybackMode();refresh();}});order.setTextSize(11);order.setPadding(dp(10),0,dp(10),0);timeline.addView(order,new FrameLayout.LayoutParams(dp(98),dp(30),Gravity.RIGHT|Gravity.CENTER_VERTICAL));
+  LinearLayout controls=new LinearLayout(this);controls.setOrientation(LinearLayout.HORIZONTAL);controls.setGravity(Gravity.CENTER);controls.setPadding(0,dp(8),0,dp(10));playbackPanel.addView(controls);
+  ImageButton prevBtn=circleIconButton(R.drawable.ic_prev,22,0x9916161c,0x28ffffff,"上一首",()->{if(service!=null)service.next(-1);});
+  prevBtn.setPadding(dp(14),dp(14),dp(14),dp(14));
+  controls.addView(prevBtn,new LinearLayout.LayoutParams(dp(52),dp(52)));
+  play=circleIconButton(R.drawable.ic_play,28,0xffeeeeee,0,"播放",()->{if(service!=null){if(service.tracks.isEmpty())toast("先导入歌曲或添加音频链接");else service.toggle();}});
+  play.setPadding(dp(16),dp(16),dp(16),dp(16));
+  LinearLayout.LayoutParams playLp=new LinearLayout.LayoutParams(dp(62),dp(62));playLp.leftMargin=playLp.rightMargin=dp(26);
+  controls.addView(play,playLp);
+  ImageButton nextBtn=circleIconButton(R.drawable.ic_next,22,0x9916161c,0x28ffffff,"下一首",()->{if(service!=null)service.next(1);});
+  nextBtn.setPadding(dp(14),dp(14),dp(14),dp(14));
+  controls.addView(nextBtn,new LinearLayout.LayoutParams(dp(52),dp(52)));
+  LinearLayout library=new LinearLayout(this);playbackPanel.addView(library);
+  Button searchBtn=iconPillButton("找歌",R.drawable.ic_search,16,0xddffffff,this::searchDialog);searchBtn.setTextSize(12.5f);addButton(library,searchBtn);
+  Button queueBtn=iconPillButton("播放列表",R.drawable.ic_queue,16,0xddffffff,this::queueDialog);queueBtn.setTextSize(12.5f);addButton(library,queueBtn);
+  Button moreBtn=iconPillButton("更多",R.drawable.ic_more,16,0xddffffff,this::moreMenu);moreBtn.setTextSize(12.5f);addButton(library,moreBtn);
+  applyAccentUi(pulse.accent);
   pulse.setDoubleTapAction(()->startActivity(new Intent(this,FocusActivity.class)));applyTheme();themes.execute(()->ThemePack.removeLegacyPlugins(this));
   bound=bindService(new Intent(this,PlayerService.class),connection,BIND_AUTO_CREATE);
   if(saved!=null && saved.getBoolean("visualAdjusting"))root.post(this::showVisualSettings);
@@ -113,13 +174,38 @@ public class MainActivity extends Activity {
    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));
   }catch(Exception e){toast("请前往系统设置 → 应用管理 → G music → 耗电管理，开启允许后台高耗电");}
  }
- private void moreMenu(){String[] options={"双人一起听（异地实时同步）","账号与云同步（手机/平板/传歌）","桌面悬浮歌词（切微信同步看词）","同步歌词","Hi-Fi 独占与音质","封面与背景调节（自由调效）","猜你喜欢","导入本地歌曲","导入播放链接","定时停止播放","主题","视觉调节","数据备份与恢复","音频分析信息"};Runnable[] actions={this::listenTogetherDialog,()->accountDialog(null),this::floatingLyricsDialog,this::lyricsDialog,this::usbExclusiveDialog,this::showCoverSettings,()->recommendations(0),this::importSongs,this::linkDialog,this::sleepTimerDialog,this::extensions,this::showVisualSettings,this::backupMenu,this::analysisInfo};new AlertDialog.Builder(this).setTitle("更多").setItems(options,(d,n)->actions[n].run()).setNegativeButton("关闭",null).show();}
+ private void moreMenu(){
+  MoreMenuSheet.show(this,pulse!=null?pulse.accent:0xffeeeeee,
+   new MoreMenuSheet.Section("声音与播放",
+    new MoreMenuSheet.Item("Hi-Fi 独占与音质","UAC 直驱 · 调音台 · 蓝牙增强",this::usbExclusiveDialog),
+    new MoreMenuSheet.Item("定时停止播放","渐弱停播 · 自动断电小尾巴",this::sleepTimerDialog),
+    new MoreMenuSheet.Item("音频分析与诊断","采样状态与暂停原因记录",this::analysisInfo)
+   ),
+   new MoreMenuSheet.Section("视觉与歌词",
+    new MoreMenuSheet.Item("同步歌词","双源搜词 · 点句跳进度",this::lyricsDialog),
+    new MoreMenuSheet.Item("桌面悬浮歌词","切微信同步看词 · 锁定穿透",this::floatingLyricsDialog),
+    new MoreMenuSheet.Item("封面与背景调节","唱片模式 · 模糊与动态取色",this::showCoverSettings),
+    new MoreMenuSheet.Item("视觉调节","圆圈尺寸 · 跳动幅度 · 频谱",this::showVisualSettings),
+    new MoreMenuSheet.Item("静态主题","配色与壁纸代码导入分享",this::extensions)
+   ),
+   new MoreMenuSheet.Section("一起听与云同步",
+    new MoreMenuSheet.Item("双人一起听","异地跨网秒级同频与互动",this::listenTogetherDialog),
+    new MoreMenuSheet.Item("账号与云同步","手机/平板同步 · 传歌暗号",()->accountDialog(null))
+   ),
+   new MoreMenuSheet.Section("曲库与数据",
+    new MoreMenuSheet.Item("猜你喜欢","双源私人电台与歌库重温",()->recommendations(0)),
+    new MoreMenuSheet.Item("导入本地歌曲","批量读取本机无损/音频",this::importSongs),
+    new MoreMenuSheet.Item("导入播放链接","YouTube / B站 / HTTPS 直链",this::linkDialog),
+    new MoreMenuSheet.Item("数据备份与恢复","JSON 导出与合并恢复",this::backupMenu)
+   )
+  );
+ }
  private void listenTogetherDialog(){
   if(service==null){toast("播放器正在连接");return;}
   if(!service.togetherActive()){
    LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(18),dp(8),dp(18),dp(4));
    EditText codeIn=new EditText(this);codeIn.setSingleLine(true);codeIn.setTextColor(Color.WHITE);
-   codeIn.setHint("输入共同房间号（如 5201314，留空自动生成）");
+   codeIn.setHint("留空自动生成 10 位安全暗号（推荐），或填自定义暗号");
    codeIn.setText(getSharedPreferences("cloud_account",0).getString("lastTogetherCode",""));
    box.addView(codeIn);
    EditText nickIn=new EditText(this);nickIn.setSingleLine(true);nickIn.setTextColor(Color.WHITE);
@@ -127,11 +213,15 @@ public class MainActivity extends Activity {
    nickIn.setText(service.savedTogetherNick());
    box.addView(nickIn);
    new AlertDialog.Builder(this).setTitle("双人实时一起听")
-    .setMessage("和女朋友或好友输入同一个房间暗号即可异地实时同频听歌：\n· 任意一方点播 B站/在线歌曲、暂停、拖进度或点歌词跳转，另一台手机自动同步到同一秒；\n· 切到微信边聊边听也会在后台保持实时同步。")
+    .setMessage("和女朋友或好友输入同一个房间暗号即可异地实时同频听歌：\n· 任意一方点播 B站/在线歌曲、暂停、拖进度或点歌词跳转，另一台手机自动同步到同一秒；\n· 留空会自动生成 10 位随机字母数字暗号，防公共中继撞库。")
     .setView(box)
     .setPositiveButton("开启 / 加入房间",(d,w)->{
+     String enteredCode=codeIn.getText().toString().trim();
+     if(!enteredCode.isEmpty() && CloudAccount.isWeakPublicCode(enteredCode)){
+      toast("提示：短纯数字暗号较易被扫描碰撞，留空可自动生成 10 位高强度暗号");
+     }
      ProgressDialog pd=new ProgressDialog(this);pd.setMessage("正在加密连接一起听房间…");pd.setCancelable(false);pd.show();
-     service.joinTogetherRoom(codeIn.getText().toString(),nickIn.getText().toString(),(ok,msg)->{
+     service.joinTogetherRoom(enteredCode,nickIn.getText().toString(),(ok,msg)->{
       if(isFinishing() || isDestroyed())return;pd.dismiss();
       if(ok && service.activeTogetherSession()!=null){
        try{((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("G music 一起听房间号",service.activeTogetherSession().roomCode));}catch(Exception ignored){}
@@ -224,10 +314,13 @@ public class MainActivity extends Activity {
    final String bundleTitle=which==0?"TA 分享的喜欢":pls.get(which-1).name;
    final List<PlayerService.Track> songs=which==0?service.favorites():pls.get(which-1).tracks;
    LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(18),dp(8),dp(18),dp(4));
-   EditText codeIn=new EditText(this);codeIn.setSingleLine(true);codeIn.setTextColor(Color.WHITE);codeIn.setHint("留空自动生成6位数字，也可填专属暗号如 5201314");box.addView(codeIn);
-   new AlertDialog.Builder(this).setTitle("生成传歌暗号 · "+bundleTitle).setMessage("对方在 G music「账号与云同步 → 输入传歌暗号收歌」中填入暗号，即可一键收到全部在线歌曲。")
+   EditText codeIn=new EditText(this);codeIn.setSingleLine(true);codeIn.setTextColor(Color.WHITE);codeIn.setHint("留空自动生成 10 位安全暗号（推荐），也可填专属暗号");box.addView(codeIn);
+   new AlertDialog.Builder(this).setTitle("生成传歌暗号 · "+bundleTitle).setMessage("对方在 G music「账号与云同步 → 输入传歌暗号收歌」中填入暗号，即可一键收到全部在线歌曲。留空自动生成高熵随机暗号更安全。")
     .setView(box).setPositiveButton("生成暗号",(d2,w2)->{
-     final String rawCode=codeIn.getText().toString();
+     final String rawCode=codeIn.getText().toString().trim();
+     if(!rawCode.isEmpty() && CloudAccount.isWeakPublicCode(rawCode)){
+      toast("提示：短纯数字暗号较易被扫描碰撞，留空可自动生成 10 位安全暗号");
+     }
      ProgressDialog pd=new ProgressDialog(this);pd.setMessage("正在加密上传传歌礼包…");pd.setCancelable(false);pd.show();
      network.execute(()->{
       try{
@@ -801,18 +894,39 @@ public class MainActivity extends Activity {
   int baseAccent=pack==null?0xffeeeeee:pack.accent;
   int nextAccent=(cs.dynamicColor && cov!=null)?cov.accentColor:baseAccent;
   if(pulse.accent!=nextAccent){pulse.accent=nextAccent;pulse.invalidate();}
+  applyAccentUi(nextAccent);
   pulse.setCoverArt(cov==null?null:cov.square,cs.showsDisc() && cov!=null,cs.discSize);
   if(coverBackdrop!=null && coverScrim!=null){
    if(cs.showsBackdrop() && cov!=null && cov.square!=null && !cov.square.isRecycled()){
-    if(lastBackdropSource!=cov.square || lastBackdropBlur!=cs.blur){
-     lastBackdropSource=cov.square;lastBackdropBlur=cs.blur;
-     renderedBackdrop=CoverArt.makeAmbientBackdrop(cov.square,cs.blur);
-    }
-    coverBackdrop.setImageBitmap(renderedBackdrop);
+    final android.graphics.Bitmap src=cov.square;
+    final int blur=cs.blur;
     coverBackdrop.setAlpha(cs.opacity/100f);
-    if(coverBackdrop.getVisibility()!=View.VISIBLE)coverBackdrop.setVisibility(View.VISIBLE);
-    if(coverScrim.getVisibility()!=View.VISIBLE)coverScrim.setVisibility(View.VISIBLE);
+    if(lastBackdropSource==src && lastBackdropBlur==blur && renderedBackdrop!=null && !renderedBackdrop.isRecycled()){
+     coverBackdrop.setImageBitmap(renderedBackdrop);
+     if(coverBackdrop.getVisibility()!=View.VISIBLE)coverBackdrop.setVisibility(View.VISIBLE);
+     if(coverScrim.getVisibility()!=View.VISIBLE)coverScrim.setVisibility(View.VISIBLE);
+    }else{
+     final int gen=++backdropGen;
+     if(pendingBlurTask!=null)handler.removeCallbacks(pendingBlurTask);
+     Runnable runBlur=()->blurPool.execute(()->{
+      if(gen!=backdropGen)return;
+      final android.graphics.Bitmap out=CoverArt.makeAmbientBackdrop(src,blur);
+      handler.post(()->{
+       if(gen!=backdropGen || isFinishing() || isDestroyed())return;
+       lastBackdropSource=src;lastBackdropBlur=blur;renderedBackdrop=out;
+       if(out!=null && !out.isRecycled()){
+        coverBackdrop.setImageBitmap(out);
+        if(coverBackdrop.getVisibility()!=View.VISIBLE)coverBackdrop.setVisibility(View.VISIBLE);
+        if(coverScrim.getVisibility()!=View.VISIBLE)coverScrim.setVisibility(View.VISIBLE);
+       }
+      });
+     });
+     pendingBlurTask=runBlur;
+     handler.postDelayed(runBlur,coverSettingsOpen()?35L:0L);
+    }
    }else{
+    backdropGen++;
+    if(pendingBlurTask!=null){handler.removeCallbacks(pendingBlurTask);pendingBlurTask=null;}
     if(coverBackdrop.getVisibility()!=View.GONE)coverBackdrop.setVisibility(View.GONE);
     if(coverScrim.getVisibility()!=View.GONE)coverScrim.setVisibility(View.GONE);
    }
@@ -831,7 +945,9 @@ public class MainActivity extends Activity {
    public View getView(int n,View reused,ViewGroup parent){ThemePack pack=packs.get(n);String current=getSharedPreferences("extensions",0).getString("active","");boolean selected=pack.directory.getName().equals(current);
     Runnable select=()->{ThemePack.select(MainActivity.this,pack);applyTheme();reload.run();};
     Runnable remove=()->{try{if(pack.directory.getName().equals(getSharedPreferences("extensions",0).getString("active",""))){ThemePack.select(MainActivity.this,null);applyTheme();}ThemePack.remove(MainActivity.this,pack);toast("已删除："+pack.name);}catch(Exception e){toast(e.getMessage());}reload.run();};
-    return new SwipeTrackRow(MainActivity.this,(selected?"✓  ":"")+pack.name,"静态主题",false,"删除",select,null,remove,null,row->{if(open[0]!=null && open[0]!=row)open[0].close();open[0]=row;});
+    SwipeTrackRow.RevealListener reveal=row->{if(open[0]!=null && open[0]!=row)open[0].close();open[0]=row;};
+    if(reused instanceof SwipeTrackRow){SwipeTrackRow row=(SwipeTrackRow)reused;row.bind((selected?"✓  ":"")+pack.name,"静态主题",false,"删除",select,null,remove,null,reveal,null);return row;}
+    return new SwipeTrackRow(MainActivity.this,(selected?"✓  ":"")+pack.name,"静态主题",false,"删除",select,null,remove,null,reveal);
    }
   };list.setAdapter(adapter[0]);defaultTheme.setOnClickListener(v->{ThemePack.select(this,null);applyTheme();reload.run();toast("已切换默认主题");});AlertDialog dialog=new AlertDialog.Builder(this).setTitle("管理主题").setView(box).setNegativeButton("关闭",null).create();dialog.setOnDismissListener(d->{if(open[0]!=null)open[0].close();});dialog.show();
  }
@@ -856,7 +972,7 @@ public class MainActivity extends Activity {
 
  protected void onResume(){super.onResume();pulse.reloadVisualSettings();if(visualSettingsOpen()){visualSettings=VisualSettings.load(this);syncVisualSliders();}if(coverSettingsOpen()){coverSettings=CoverArt.Settings.load(this);syncCoverControls();}resumed=true;if(service!=null){service.addListener(playerChanged);service.autoSyncCloudIfDue();service.syncFloatingLyrics();}refresh();}
  protected void onPause(){flushVisualSettings();if(service!=null)save();resumed=false;handler.removeCallbacks(tick);if(service!=null)service.removeListener(playerChanged);pulse.release();super.onPause();}
- protected void onDestroy(){if(recommendationCanceled!=null)recommendationCanceled.set(true);if(recommendationProgress!=null)recommendationProgress.dismiss();flushVisualSettings();resumed=false;handler.removeCallbacks(tick);if(service!=null)service.removeListener(playerChanged);pulse.release();cancelSongImport();imports.shutdownNow();if(themeInputDialog!=null)themeInputDialog.dismiss();if(service!=null)save();if(bound)unbindService(connection);network.shutdownNow();themes.shutdownNow();super.onDestroy();}
+ protected void onDestroy(){backdropGen++;if(pendingBlurTask!=null)handler.removeCallbacks(pendingBlurTask);blurPool.shutdownNow();if(recommendationCanceled!=null)recommendationCanceled.set(true);if(recommendationProgress!=null)recommendationProgress.dismiss();flushVisualSettings();resumed=false;handler.removeCallbacks(tick);if(service!=null)service.removeListener(playerChanged);pulse.release();cancelSongImport();imports.shutdownNow();if(themeInputDialog!=null)themeInputDialog.dismiss();if(service!=null)save();if(bound)unbindService(connection);network.shutdownNow();themes.shutdownNow();super.onDestroy();}
 
  private void refresh(){
   handler.removeCallbacks(tick);if(batteryBanner!=null)batteryBanner.setVisibility(batteryRestricted()?View.VISIBLE:View.GONE);
@@ -866,17 +982,30 @@ public class MainActivity extends Activity {
   }
   if(service==null)return;PlayerService.Track t=service.current();
   setText(title,t==null?"让声音有形":t.title);setText(artist,t==null?"添加你喜欢的音乐":t.artist);
-  setText(state,service.displayStatus());String playLabel=service.playRequested()?"暂停":"播放";setText(play,playLabel);if(visualPlay!=null)setText(visualPlay,playLabel);if(coverPlay!=null)setText(coverPlay,playLabel);
+  setText(state,service.displayStatus());
+  boolean activeReq=service.playRequested();
+  String playLabel=activeReq?"暂停":"播放";
+  if(play!=null){play.setImageResource(activeReq?R.drawable.ic_pause:R.drawable.ic_play);play.setContentDescription(playLabel);}
+  if(visualPlay!=null)setText(visualPlay,playLabel);if(coverPlay!=null)setText(coverPlay,playLabel);
   applyCoverVisuals();
-  if(toneBtn!=null)setText(toneBtn,HiFiDsp.load(this).compactButtonLabel());
-  String mode=PlaybackOrder.label(service.playbackMode());setText(order,mode);order.setContentDescription("播放模式："+mode+"，点击切换");
-  boolean favorite=service.isFavorite(t);setText(like,favorite?"♥":"♡");like.setTextColor(favorite?0xffff748f:Color.WHITE);like.setEnabled(t!=null);like.setContentDescription(favorite?"取消喜欢当前歌曲":"喜欢当前歌曲");
+  if(toneBtn!=null)setText(toneBtn,HiFiDsp.load(this).compactButtonLabel().replace("音质·",""));
+  int pm=service.playbackMode();
+  String mode=PlaybackOrder.label(pm);
+  String shortMode=pm==PlaybackOrder.ONE?"单曲":pm==PlaybackOrder.SHUFFLE?"随机":"循环";
+  int modeIcon=pm==PlaybackOrder.ONE?R.drawable.repeat_one:(pm==PlaybackOrder.SHUFFLE?R.drawable.shuffle:R.drawable.repeat_all);
+  setText(order,shortMode);setButtonIcon(order,modeIcon,14,0xddffffff);order.setContentDescription("播放模式："+mode+"，点击切换");
+  boolean favorite=service.isFavorite(t);
+  like.setImageResource(favorite?R.drawable.heart_filled:R.drawable.heart_outline);
+  like.setColorFilter(favorite?0xffff748f:Color.WHITE);
+  like.setAlpha(t!=null?1f:0.42f);
+  like.setEnabled(t!=null);like.setContentDescription(favorite?"取消喜欢当前歌曲":"喜欢当前歌曲");
   refreshProgress();if(resumed){boolean playing=service.playing();pulse.attach(service,playing);if(playing)handler.postDelayed(tick,service.lyrics().isEmpty()?250:180);}
  }
  private static void setText(TextView view,String value){if(!value.contentEquals(view.getText()))view.setText(value);}
  private void refreshProgress(){
-  if(service==null || dragging)return;int duration=service.duration(),position=service.position(),max=Math.max(1,duration);
-  if(seek.getMax()!=max)seek.setMax(max);if(seek.getProgress()!=position)seek.setProgress(position);setText(time,clock(position)+"  /  "+clock(duration));
+  if(service==null || dragging || (seek!=null && seek.isDragging()))return;
+  int duration=service.duration(),position=service.position();
+  seek.setProgress(position,duration);setText(time,clock(position)+"  /  "+clock(duration));
   LrcLyrics lrc=service.lyrics();
   if(lrc==null || lrc.isEmpty()){
    if(service.current()==null){
@@ -966,7 +1095,7 @@ public class MainActivity extends Activity {
   if(pool.isEmpty()){toast("先导入或播放一些歌曲，再加入歌单");playlistDialog(id);return;}
   LinearLayout box=new LinearLayout(this);box.setOrientation(1);EditText query=new EditText(this);query.setSingleLine(true);query.setTextColor(Color.WHITE);query.setHint("搜索歌名或歌手");box.addView(query);
   ListView list=new ListView(this);box.addView(list,new LinearLayout.LayoutParams(-1,Math.max(dp(160),Math.min(dp(400),getResources().getDisplayMetrics().heightPixels/2))));ArrayList<PlayerService.Track> visible=new ArrayList<>();LinkedHashSet<String> chosen=new LinkedHashSet<>();
-  BaseAdapter adapter=new BaseAdapter(){public int getCount(){return visible.size();}public Object getItem(int n){return visible.get(n);}public long getItemId(int n){return n;}public View getView(int n,View reused,ViewGroup parent){PlayerService.Track t=visible.get(n);CheckedTextView row=(CheckedTextView)getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,parent,false);row.setText(t.title+"\n"+t.artist);row.setTextColor(Color.WHITE);row.setPadding(dp(12),dp(12),dp(12),dp(12));row.setChecked(chosen.contains(t.url));return row;}};list.setAdapter(adapter);list.setOnItemClickListener((a,v,n,k)->{String url=visible.get(n).url;if(!chosen.remove(url))chosen.add(url);adapter.notifyDataSetChanged();});
+  BaseAdapter adapter=new BaseAdapter(){public int getCount(){return visible.size();}public Object getItem(int n){return visible.get(n);}public long getItemId(int n){return n;}public View getView(int n,View reused,ViewGroup parent){PlayerService.Track t=visible.get(n);CheckedTextView row=reused instanceof CheckedTextView?(CheckedTextView)reused:(CheckedTextView)getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,parent,false);row.setText(t.title+"\n"+t.artist);row.setTextColor(Color.WHITE);row.setPadding(dp(12),dp(12),dp(12),dp(12));row.setChecked(chosen.contains(t.url));return row;}};list.setAdapter(adapter);list.setOnItemClickListener((a,v,n,k)->{String url=visible.get(n).url;if(!chosen.remove(url))chosen.add(url);adapter.notifyDataSetChanged();});
   Runnable filter=()->{String q=query.getText().toString().trim().toLowerCase(Locale.ROOT);visible.clear();for(PlayerService.Track t:pool.values())if((t.title+" "+t.artist).toLowerCase(Locale.ROOT).contains(q))visible.add(t);adapter.notifyDataSetChanged();};
   query.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int b,int c){filter.run();}public void afterTextChanged(android.text.Editable e){}});filter.run();
   new AlertDialog.Builder(this).setTitle("从喜欢 / 播放列表添加").setView(box).setPositiveButton("加入歌单",(d,w)->{if(service==null)return;ArrayList<PlayerService.Track> songs=new ArrayList<>();for(String url:chosen)songs.add(pool.get(url));try{int added=service.playlists().add(id,songs);if(added>0)service.notifyPlaylistChanged(null);toast("已添加 "+added+" 首，已有歌曲自动跳过");playlistDialog(id);}catch(IllegalArgumentException e){toast(e.getMessage());}}).setNegativeButton("取消",(d,w)->playlistDialog(id)).show();
@@ -1054,10 +1183,21 @@ public class MainActivity extends Activity {
     Runnable select=()->{if(service==null)return;if(!favoritesOnly){if(!service.tracks.contains(track)){refilter[0].run();toast("列表已更新，请重新选择歌曲");return;}}holder[0].dismiss();service.playTrack(track);};
     Runnable favorite=()->{if(service==null)return;toggleLike(track,refilter[0]);};
     Runnable remove=()->{if(service==null)return;if(favoritesOnly){if(service.isFavorite(track))service.toggleFavorite(track);toast("已取消喜欢");}else{if(!service.removeTrack(track)){toast("列表已更新");}else toast("已移出播放列表");}refilter[0].run();refresh();};
-    return new SwipeTrackRow(MainActivity.this,(current?"▶  ":"")+track.title,track.artist+(track.expectedMs>0?" · "+clock(track.expectedMs):""),service!=null && service.isFavorite(track),favoritesOnly?"取消喜欢":"移出列表",select,favorite,remove,()->download(track),row->{if(openRow[0]!=null && openRow[0]!=row)openRow[0].close();openRow[0]=row;},favoritesOnly?null:new SwipeTrackRow.ReorderActions(){
+    String rowTitle=(current?"▶  ":"")+track.title;
+    String rowSub=track.artist+(track.expectedMs>0?" · "+clock(track.expectedMs):"");
+    boolean liked=service!=null && service.isFavorite(track);
+    String actionLabel=favoritesOnly?"取消喜欢":"移出列表";
+    SwipeTrackRow.RevealListener reveal=row->{if(openRow[0]!=null && openRow[0]!=row)openRow[0].close();openRow[0]=row;};
+    SwipeTrackRow.ReorderActions reorder=favoritesOnly?null:new SwipeTrackRow.ReorderActions(){
      public boolean start(SwipeTrackRow row){if(service==null || !service.tracks.contains(track)){refilter[0].run();return false;}if(openRow[0]!=null){openRow[0].prepareForReorder();openRow[0]=null;}return list.startReorder(row,track);}
      public void step(int direction){int at=matches.indexOf(track),to=at+direction;if(service==null || at<0 || to<0 || to>=matches.size())return;int first=list.getFirstVisiblePosition(),top=list.getChildCount()==0?0:list.getChildAt(0).getTop();if(service.moveTrack(track,matches.get(to),direction>0)){refilter[0].run();list.setSelectionFromTop(first,top);list.announceForAccessibility(direction<0?"已上移一位":"已下移一位");refresh();}}
-    });
+    };
+    if(reused instanceof SwipeTrackRow){
+     SwipeTrackRow row=(SwipeTrackRow)reused;
+     row.bind(rowTitle,rowSub,liked,actionLabel,select,favorite,remove,()->download(track),reveal,reorder);
+     return row;
+    }
+    return new SwipeTrackRow(MainActivity.this,rowTitle,rowSub,liked,actionLabel,select,favorite,remove,()->download(track),reveal,reorder);
    }
   };list.setAdapter(adapter);
   Runnable filter=()->{

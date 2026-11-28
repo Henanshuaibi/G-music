@@ -304,12 +304,32 @@ public final class CloudAccount {
   return new SyncResult(merged,merged.favoritesOldestFirst.size(),merged.playlists.size(),createdNew);
  }
 
- /** Uploads a shareable playlist/favorites bundle under a short code for girlfriend/friends. */
+ private static final String CODE_ALPHABET="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+ /** Generates a high-entropy alphanumeric code (32^10 ≈ 1.1e15 space) resistant to public-relay enumeration. */
+ public static String generateSecureCode(int length){
+  int len=Math.max(8,Math.min(24,length));
+  SecureRandom rnd=new SecureRandom();
+  StringBuilder sb=new StringBuilder(len);
+  for(int i=0;i<len;i++)sb.append(CODE_ALPHABET.charAt(rnd.nextInt(CODE_ALPHABET.length())));
+  return sb.toString();
+ }
+
+ /** Flags short or pure-digit codes that are easy to brute-force on public unauthenticated relays. */
+ public static boolean isWeakPublicCode(String raw){
+  if(raw==null)return true;
+  String s=raw.trim();
+  if(s.length()<8)return true;
+  boolean allDigits=true;
+  for(int i=0;i<s.length();i++){if(!Character.isDigit(s.charAt(i))){allDigits=false;break;}}
+  return allDigits && s.length()<=8;
+ }
+
+ /** Uploads a shareable playlist/favorites bundle under a code for girlfriend/friends. */
  public static String uploadShareBundle(String rawCode,String title,List<PlayerService.Track> songs)throws Exception{
   String code=rawCode==null?"":rawCode.trim();
   if(code.isEmpty()){
-   int num=100000+new SecureRandom().nextInt(900000);
-   code=String.valueOf(num);
+   code=generateSecureCode(10);
   }
   if(code.length()<4 || code.length()>24)throw new IllegalArgumentException("传歌暗号长度需为 4～24 位");
   ArrayList<PlayerService.Track> shareable=new ArrayList<>();

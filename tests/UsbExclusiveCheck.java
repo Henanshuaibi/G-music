@@ -346,9 +346,20 @@ public final class UsbExclusiveCheck {
   float[] sine44=new float[2048*2],rsHist=new float[8],rsOut=new float[3000*2];double[] rsPh={0.0};
   for(int i=0;i<2048;i++){float v=(float)(0.7*Math.sin(2.0*Math.PI*1000.0*i/44100.0));sine44[i*2]=sine44[i*2+1]=v;}
   int rsLen=HiResPlayer.resampleIfNeeded(sine44,sine44.length,2,44100,48000,rsPh,rsHist,rsOut);
-  expect(rsLen>2100*2 && rsLen<2300*2,"8-tap Blackman-Sinc resamples 44.1k -> 48k frame count cleanly: "+rsLen);
+  expect(rsLen>2100*2 && rsLen<2300*2,"8-tap Blackman-Sinc LUT resamples 44.1k -> 48k frame count cleanly: "+rsLen);
   double rsPeak=0;for(int i=200;i<rsLen-200;i++)rsPeak=Math.max(rsPeak,Math.abs(rsOut[i]));
-  expect(rsPeak>0.66 && rsPeak<0.74,"8-tap Blackman-Sinc preserves 1kHz amplitude accurately: "+rsPeak);
+  expect(rsPeak>0.66 && rsPeak<0.74,"8-tap Blackman-Sinc LUT preserves 1kHz amplitude accurately: "+rsPeak);
+  float[] sine96=new float[2048*2],dsHist=new float[8],dsOut=new float[1500*2];double[] dsPh={0.0};
+  for(int i=0;i<2048;i++){float v=(float)(0.6*Math.sin(2.0*Math.PI*1000.0*i/96000.0));sine96[i*2]=sine96[i*2+1]=v;}
+  int dsLen=HiResPlayer.resampleIfNeeded(sine96,sine96.length,2,96000,48000,dsPh,dsHist,dsOut);
+  double dsPeak=0;for(int i=120;i<dsLen-120;i++)dsPeak=Math.max(dsPeak,Math.abs(dsOut[i]));
+  expect(dsLen>=1020*2 && dsLen<=1026*2 && dsPeak>0.56 && dsPeak<0.64,"8-tap Blackman-Sinc LUT downsamples 96k -> 48k accurately: "+dsLen+" peak="+dsPeak);
+
+  // 0.43 High-entropy auto-generated room/share codes and weak public-code detector
+  ListenTogether.Session autoRoom=new ListenTogether.Session("","dev_a","测试");
+  String code1=CloudAccount.generateSecureCode(10),code2=CloudAccount.generateSecureCode(10);
+  expect(autoRoom.roomCode.length()==10 && code1.length()==10 && !code1.equals(code2),"auto-generated room/share codes are 10-char high-entropy alphanumeric");
+  expect(CloudAccount.isWeakPublicCode("5201314") && CloudAccount.isWeakPublicCode("123456") && !CloudAccount.isWeakPublicCode(code1),"weak public-code detector flags short/digit codes and accepts 10-char alphanumeric");
 
   float[] airLo=new float[len],airHi=new float[len];
   for(int i=0;i<4410;i++){airLo[i*2]=airLo[i*2+1]=(float)(0.35*Math.sin(2.0*Math.PI*1000.0*i/44100.0));airHi[i*2]=airHi[i*2+1]=(float)(0.35*Math.sin(2.0*Math.PI*13000.0*i/44100.0));}

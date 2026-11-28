@@ -70,7 +70,7 @@ public final class ListenTogether {
 
   public Session(String roomCode,String deviceId,String nickname)throws Exception{
    String c=roomCode==null?"":roomCode.trim();
-   if(c.isEmpty())c=String.valueOf(100000+new SecureRandom().nextInt(900000));
+   if(c.isEmpty())c=CloudAccount.generateSecureCode(10);
    if(c.length()<4 || c.length()>24)throw new IllegalArgumentException("房间暗号长度需为 4～24 位");
    this.roomCode=c;
    String norm=c.toLowerCase(Locale.ROOT);

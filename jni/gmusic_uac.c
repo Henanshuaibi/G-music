@@ -129,11 +129,11 @@ typedef struct {
 
     struct usbdevfs_urb *out_urbs[NUM_OUT_URBS];
     uint8_t *out_bufs[NUM_OUT_URBS];
-    int out_submitted[NUM_OUT_URBS];
+    atomic_int out_submitted[NUM_OUT_URBS];
 
     struct usbdevfs_urb *fb_urbs[NUM_FB_URBS];
     uint8_t *fb_bufs[NUM_FB_URBS];
-    int fb_submitted[NUM_FB_URBS];
+    atomic_int fb_submitted[NUM_FB_URBS];
 
     pthread_t thread;
     int thread_started;
@@ -212,11 +212,11 @@ static void fill_out_urb(UacStream *s, struct usbdevfs_urb *urb) {
         urb->iso_frame_desc[p].status = 0;
         tot_bytes += pkt_bytes;
     }
-    pthread_mutex_unlock(&s->ring_lock);
-
     if (consumed_total > 0) {
         atomic_fetch_add(&s->played_frames, consumed_total);
     }
+    pthread_mutex_unlock(&s->ring_lock);
+
     urb->buffer_length = tot_bytes;
     urb->actual_length = 0;
     urb->status = 0;
@@ -226,7 +226,7 @@ static void fill_out_urb(UacStream *s, struct usbdevfs_urb *urb) {
 
 static void handle_feedback_urb(UacStream *s, int fb_idx) {
     struct usbdevfs_urb *urb = s->fb_urbs[fb_idx];
-    s->fb_submitted[fb_idx] = 0;
+    atomic_store(&s->fb_submitted[fb_idx], 0);
     if (urb->status == 0 && urb->iso_frame_desc[0].status == 0) {
         unsigned int alen = urb->iso_frame_desc[0].actual_length;
         const uint8_t *b = (const uint8_t *)urb->buffer;
@@ -257,7 +257,7 @@ static void handle_feedback_urb(UacStream *s, int fb_idx) {
         urb->buffer_length = 4;
         urb->flags = USBDEVFS_URB_ISO_ASAP;
         if (ioctl(s->fd, USBDEVFS_SUBMITURB, urb) == 0) {
-            s->fb_submitted[fb_idx] = 1;
+            atomic_store(&s->fb_submitted[fb_idx], 1);
         }
     }
 }
@@ -266,13 +266,13 @@ static void handle_feedback_urb(UacStream *s, int fb_idx) {
 static int submit_pending_out_urbs(UacStream *s) {
     int in_flight = 0;
     for (int i = 0; i < NUM_OUT_URBS; i++) {
-        if (s->out_submitted[i]) {
+        if (atomic_load(&s->out_submitted[i])) {
             in_flight++;
             continue;
         }
         fill_out_urb(s, s->out_urbs[i]);
         if (ioctl(s->fd, USBDEVFS_SUBMITURB, s->out_urbs[i]) == 0) {
-            s->out_submitted[i] = 1;
+            atomic_store(&s->out_submitted[i], 1);
             in_flight++;
         } else {
             int err = GM_ERRNO;
@@ -300,7 +300,7 @@ static void *uac_iso_worker(void *arg) {
             s->fb_urbs[i]->buffer_length = 4;
             s->fb_urbs[i]->flags = USBDEVFS_URB_ISO_ASAP;
             if (ioctl(s->fd, USBDEVFS_SUBMITURB, s->fb_urbs[i]) == 0) {
-                s->fb_submitted[i] = 1;
+                atomic_store(&s->fb_submitted[i], 1);
             }
         }
     }
@@ -344,10 +344,10 @@ static void *uac_iso_worker(void *arg) {
             handle_feedback_urb(s, (int)(tag - FB_TAG_BASE));
         } else if (tag >= 1 && tag <= NUM_OUT_URBS) {
             int idx = (int)(tag - 1);
-            s->out_submitted[idx] = 0;
+            atomic_store(&s->out_submitted[idx], 0);
             fill_out_urb(s, reaped);
             if (ioctl(s->fd, USBDEVFS_SUBMITURB, reaped) == 0) {
-                s->out_submitted[idx] = 1;
+                atomic_store(&s->out_submitted[idx], 1);
             } else {
                 int err = GM_ERRNO;
                 if (err == GM_ENODEV || err == GM_ESHUTDOWN) {
@@ -525,8 +525,8 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeFlush(JNIEnv *env
     s->ring_read = 0;
     s->ring_write = 0;
     s->ring_count = 0;
-    pthread_mutex_unlock(&s->ring_lock);
     atomic_store(&s->played_frames, 0LL);
+    pthread_mutex_unlock(&s->ring_lock);
 }
 
 JNIEXPORT jlong JNICALL Java_cn_pulse_player_UsbDacDriver_nativePlayedFrames(JNIEnv *env, jclass cls, jlong handle) {
@@ -562,10 +562,10 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeClose(JNIEnv *env
     atomic_store(&s->playing, 0);
     atomic_store(&s->stopping, 1);
     for (int i = 0; i < NUM_OUT_URBS; i++) {
-        if (s->out_submitted[i] && s->out_urbs[i]) ioctl(s->fd, USBDEVFS_DISCARDURB, s->out_urbs[i]);
+        if (atomic_load(&s->out_submitted[i]) && s->out_urbs[i]) ioctl(s->fd, USBDEVFS_DISCARDURB, s->out_urbs[i]);
     }
     for (int i = 0; i < NUM_FB_URBS; i++) {
-        if (s->fb_submitted[i] && s->fb_urbs[i]) ioctl(s->fd, USBDEVFS_DISCARDURB, s->fb_urbs[i]);
+        if (atomic_load(&s->fb_submitted[i]) && s->fb_urbs[i]) ioctl(s->fd, USBDEVFS_DISCARDURB, s->fb_urbs[i]);
     }
     if (s->thread_started) {
         pthread_join(s->thread, NULL);
