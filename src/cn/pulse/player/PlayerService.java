@@ -372,7 +372,8 @@ public class PlayerService extends Service {
   if(forceOnline){LrcLyrics.clearCache(this,url);}
   lyricsLoading=true;update();
   lyricsExec.execute(()->{
-   LrcLyrics.Loaded loaded=LrcLyrics.loadWithOnline(this,cur,forceOnline);
+   int effMs=cur.expectedMs>0?cur.expectedMs:savedDuration;
+   LrcLyrics.Loaded loaded=LrcLyrics.loadWithOnline(this,cur,forceOnline,effMs);
    main.post(()->{
     if(ticket==generation && current()!=null && url.equals(current().url)){
      currentLyrics=loaded.lyrics;lyricsTrackUrl=url;lyricsSource=loaded.sourceLabel;lyricsLoading=false;update();
@@ -634,6 +635,7 @@ public class PlayerService extends Service {
  private volatile boolean cloudSyncing;
  private long lastAutoSyncElapsed;
  private final Runnable debouncedCloudSync=()->syncCloudAccount(null);
+ private volatile int togetherJoinGen;
  private volatile ListenTogether.Session togetherSession;
  private boolean applyingTogetherRemote;
  private int remoteSyncedGeneration=-1;
@@ -685,19 +687,31 @@ public class PlayerService extends Service {
  }
  public void joinTogetherRoom(String rawCode,String rawNick,SyncCallback cb){
   if(audio==null){if(cb!=null)cb.done(false,"播放器未就绪");return;}
-  final ListenTogether.Session sessionObj;
-  try{
-   String devId=ensureTogetherDeviceId();
-   sessionObj=new ListenTogether.Session(rawCode,devId,rawNick);
-   getSharedPreferences("cloud_account",0).edit().putString("togetherNick",sessionObj.nickname).putString("lastTogetherCode",sessionObj.roomCode).apply();
-  }catch(Exception e){if(cb!=null)cb.done(false,e.getMessage());return;}
+  final String trimmedCode=rawCode==null?"":rawCode.trim();
+  if(!trimmedCode.isEmpty() && (trimmedCode.length()<4 || trimmedCode.length()>24)){
+   if(cb!=null)cb.done(false,"房间暗号长度需为 4～24 位");
+   return;
+  }
+  final String devId=ensureTogetherDeviceId();
+  final int joinTicket=++togetherJoinGen;
   leaveTogetherRoom(false);
-  togetherSession=sessionObj;
-  ensureForeground();update();
   final Track localCur=current();
   final boolean localPlaying=playWhenReady;
   final int localPos=position();
   cloudExec.execute(()->{
+   final ListenTogether.Session sessionObj;
+   try{
+    sessionObj=new ListenTogether.Session(trimmedCode,devId,rawNick);
+   }catch(Exception e){
+    main.post(()->{if(cb!=null)cb.done(false,e.getMessage());});
+    return;
+   }
+   main.post(()->{
+    if(joinTicket!=togetherJoinGen || audio==null)return;
+    getSharedPreferences("cloud_account",0).edit().putString("togetherNick",sessionObj.nickname).putString("lastTogetherCode",sessionObj.roomCode).apply();
+    togetherSession=sessionObj;
+    ensureForeground();update();
+   });
    try{
     ListenTogether.RoomState existing=ListenTogether.fetchState(sessionObj);
     long now=System.currentTimeMillis();
@@ -708,7 +722,8 @@ public class PlayerService extends Service {
      ListenTogether.pushState(sessionObj,joined);
      sessionObj.latest=joined;sessionObj.lastSeenSeq=joined.seq;sessionObj.lastSeenNoteId=joined.noteId;sessionObj.lastHeartbeatWriteMs=now;
      main.post(()->{
-      if(togetherSession!=sessionObj)return;
+      if(joinTicket!=togetherJoinGen)return;
+      if(togetherSession!=sessionObj){togetherSession=sessionObj;ensureForeground();}
       applyRemoteTogetherState(sessionObj,joined);
       main.removeCallbacks(togetherPollRun);main.postDelayed(togetherPollRun,1800L);
       update();
@@ -722,7 +737,8 @@ public class PlayerService extends Service {
      ListenTogether.pushState(sessionObj,init);
      sessionObj.latest=init;sessionObj.lastSeenSeq=init.seq;sessionObj.lastHeartbeatWriteMs=now;
      main.post(()->{
-      if(togetherSession!=sessionObj)return;
+      if(joinTicket!=togetherJoinGen)return;
+      if(togetherSession!=sessionObj){togetherSession=sessionObj;ensureForeground();}
       main.removeCallbacks(togetherPollRun);main.postDelayed(togetherPollRun,1800L);
       update();
       String warn=(localCur!=null && localCur.url.startsWith("content:"))?"（提示：当前为本机音频文件，播 B站/在线歌可双端直接同步）":"";
@@ -731,11 +747,12 @@ public class PlayerService extends Service {
     }
    }catch(Exception e){
     final String err=e.getMessage()==null?"连接一起听房间失败，请检查网络":e.getMessage();
-    main.post(()->{if(togetherSession==sessionObj){togetherSession=null;update();}if(cb!=null)cb.done(false,err);});
+    main.post(()->{if(joinTicket==togetherJoinGen && togetherSession==sessionObj){togetherSession=null;update();}if(cb!=null)cb.done(false,err);});
    }
   });
  }
  public void leaveTogetherRoom(boolean notifyToast){
+  togetherJoinGen++;
   main.removeCallbacks(togetherPollRun);main.removeCallbacks(togetherPushRun);
   togetherSession=null;remoteSyncedGeneration=-1;lastTogetherNote="";
   update();
@@ -1131,7 +1148,7 @@ public class PlayerService extends Service {
  void syncPowerLocks(){
   boolean inTogether=togetherSession!=null;
   boolean keepCpu=(playWhenReady && (loading || ready)) || inTogether;
-  Track cur=current();boolean isNet=inTogether || (keepCpu && ((mediaSource!=null && mediaSource.startsWith("https://"))||(cur!=null && (cur.url.startsWith("https://")||cur.url.startsWith("bili:")||cur.url.startsWith("bili-link:")||cur.url.startsWith("yt:")))));
+  Track cur=current();boolean isNet=inTogether || (keepCpu && ((mediaSource!=null && mediaSource.startsWith("https://"))||(cur!=null && (cur.url.startsWith("https://")||cur.url.startsWith("bili:")||cur.url.startsWith("bili-link:")||cur.url.startsWith("yt:")||cur.url.startsWith("auto:")))));
   try{if(cpuWakeLock!=null){if(keepCpu){if(!cpuWakeLock.isHeld())cpuWakeLock.acquire();}else if(cpuWakeLock.isHeld())cpuWakeLock.release();}}catch(RuntimeException ignored){}
   try{if(netWifiLock!=null){if(isNet){if(!netWifiLock.isHeld())netWifiLock.acquire();}else if(netWifiLock.isHeld())netWifiLock.release();}}catch(RuntimeException ignored){}
   syncUacKeepAlive();
@@ -1141,6 +1158,7 @@ public class PlayerService extends Service {
   try{if(netWifiLock!=null && netWifiLock.isHeld())netWifiLock.release();}catch(RuntimeException ignored){}
   releaseUacKeepAlive();
  }
+ private String lastMetaKey="";
  void update(){
   syncPowerLocks();
   sampleListening();
@@ -1150,10 +1168,18 @@ public class PlayerService extends Service {
   if(session==null)return;
   Track t=current();
   if(t!=null){
-   MediaMetadata.Builder mb=new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,t.title).putString(MediaMetadata.METADATA_KEY_ARTIST,t.artist).putLong(MediaMetadata.METADATA_KEY_DURATION,duration());
    CoverArt.Result cov=currentCover;
-   if(cov!=null && cov.square!=null && !cov.square.isRecycled() && CoverArt.Settings.load(this).notificationArt)mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,cov.square);
-   session.setMetadata(mb.build());
+   boolean showArt=cov!=null && cov.square!=null && !cov.square.isRecycled() && CoverArt.Settings.load(this).notificationArt;
+   int dur=duration();
+   String metaKey=t.url+"|"+t.title+"|"+t.artist+"|"+dur+"|"+(showArt?System.identityHashCode(cov.square):0);
+   if(!metaKey.equals(lastMetaKey)){
+    lastMetaKey=metaKey;
+    MediaMetadata.Builder mb=new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,t.title).putString(MediaMetadata.METADATA_KEY_ARTIST,t.artist).putLong(MediaMetadata.METADATA_KEY_DURATION,dur);
+    if(showArt)mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,cov.square);
+    session.setMetadata(mb.build());
+   }
+  }else{
+   lastMetaKey="";
   }
   PlaybackState.Builder state=new PlaybackState.Builder().setActions(PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE|PlaybackState.ACTION_SKIP_TO_NEXT|PlaybackState.ACTION_SKIP_TO_PREVIOUS|PlaybackState.ACTION_SEEK_TO).setState(playWhenReady && (loading || seeking)?PlaybackState.STATE_BUFFERING:playing()?PlaybackState.STATE_PLAYING:PlaybackState.STATE_PAUSED,position(),playing()?1:0);
   PlaybackControls.addCustomActions(state,canFavorite(t)?t.url:null,isFavorite(t),playbackMode);session.setPlaybackState(state.build());

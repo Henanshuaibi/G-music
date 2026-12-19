@@ -85,14 +85,16 @@ final class MoreMenuSheet {
   closeTv.setText("关闭");
   closeTv.setTextSize(13);
   closeTv.setTextColor(0xffbbbbbb);
-  closeTv.setPadding(dp(density, 12), dp(density, 6), dp(density, 6), dp(density, 6));
+  closeTv.setPadding(dp(density, 12), dp(density, 6), dp(density, 12), dp(density, 6));
+  UiStyle.applyRipple(activity, closeTv, false);
   closeTv.setOnClickListener(v -> dialog.dismiss());
   headerRow.addView(closeTv, new LinearLayout.LayoutParams(-2, -2));
   LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(-1, -2);
   headerLp.bottomMargin = dp(density, 8);
   sheet.addView(headerRow, headerLp);
 
-  ScrollView scroll = new ScrollView(activity);
+  int maxH = Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.72f);
+  ScrollView scroll = UiStyle.makeMaxHeightScrollView(activity, maxH);
   scroll.setVerticalScrollBarEnabled(false);
   LinearLayout content = new LinearLayout(activity);
   content.setOrientation(LinearLayout.VERTICAL);
@@ -122,8 +124,14 @@ final class MoreMenuSheet {
    }
   }
 
-  int maxH = Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.72f);
-  sheet.addView(scroll, new LinearLayout.LayoutParams(-1, maxH));
+  sheet.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+  if (android.os.Build.VERSION.SDK_INT >= 30) {
+   sheet.setOnApplyWindowInsetsListener((v, insets) -> {
+    android.graphics.Insets bars = insets.getInsets(WindowManager.LayoutParams.TYPE_APPLICATION == 0 ? android.view.WindowInsets.Type.navigationBars() : android.view.WindowInsets.Type.navigationBars());
+    v.setPadding(dp(density, 16), dp(density, 12), dp(density, 16), dp(density, 16) + bars.bottom);
+    return insets;
+   });
+  }
   dialog.setContentView(sheet);
 
   Window w = dialog.getWindow();
@@ -153,6 +161,7 @@ final class MoreMenuSheet {
   bg.setCornerRadius(dp(density, 14));
   bg.setStroke(dp(density, 1), 0x1effffff);
   card.setBackground(bg);
+  UiStyle.applyRipple(activity, card, false);
 
   TextView t = new TextView(activity);
   t.setText(item.title);

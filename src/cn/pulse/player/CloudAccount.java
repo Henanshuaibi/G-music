@@ -104,7 +104,7 @@ public final class CloudAccount {
   SharedPreferences p=c.getSharedPreferences(PREFS,0);
   Map<String,Long> ops=readLongMap(p.getString("favOps","{}"));
   ops.put(url,liked?stamp:-stamp);
-  pruneTombstones(ops,2500);
+  pruneTombstones(ops,2500,true);
   p.edit().putString("favOps",writeLongMap(ops).toString()).apply();
  }
 
@@ -116,7 +116,7 @@ public final class CloudAccount {
   for(PlayerService.Track t:tracks){
    if(t!=null && t.url!=null && !t.url.isEmpty())ops.put(t.url,stamp);
   }
-  pruneTombstones(ops,2500);
+  pruneTombstones(ops,2500,true);
   p.edit().putString("favOps",writeLongMap(ops).toString()).apply();
  }
 
@@ -125,7 +125,7 @@ public final class CloudAccount {
   SharedPreferences p=c.getSharedPreferences(PREFS,0);
   Map<String,Long> del=readLongMap(p.getString("plDel","{}"));
   del.put(id,Math.max(2L,nowMs));
-  pruneTombstones(del,300);
+  pruneTombstones(del,300,false);
   p.edit().putString("plDel",writeLongMap(del).toString()).apply();
  }
 
@@ -245,7 +245,7 @@ public final class CloudAccount {
    long w=ab>aa?b:(aa>ab?a:Math.max(a,b));
    if(w!=0L)winOps.put(u,w);
   }
-  pruneTombstones(winOps,2500);
+  pruneTombstones(winOps,2500,true);
 
   ArrayList<PlayerService.Track> mergedFavs=new ArrayList<>();
   for(Map.Entry<String,PlayerService.Track> e:catalog.entrySet()){
@@ -257,6 +257,7 @@ public final class CloudAccount {
    long prev=plDel.getOrDefault(e.getKey(),0L);
    if(e.getValue()>prev)plDel.put(e.getKey(),e.getValue());
   }
+  pruneTombstones(plDel,300,false);
   for(String deadId:plDel.keySet())mergedPls.remove(deadId);
 
   if(remote.has("playlists")){
@@ -310,7 +311,7 @@ public final class CloudAccount {
   JSONObject remoteObj=createdNew?null:new JSONObject(decryptPayload(remoteBlob,aes));
   Snapshot merged=mergeSnapshots(local,remoteObj);
   String encrypted=encryptPayload(encodeSnapshotJson(merged),aes);
-  if(encrypted.length()>190000)throw new IOException("歌库数据量过大，建议使用自定义 WebDAV 同步");
+  if(!useDav && encrypted.length()>190000)throw new IOException("歌库数据量过大，建议使用自定义 WebDAV 同步");
   if(useDav)webdavPut(davUrl.trim(),davUser,davPass,slot,encrypted);
   else textDbPut(slot,encrypted);
   return new SyncResult(merged,merged.favoritesOldestFirst.size(),merged.playlists.size(),createdNew);
@@ -479,13 +480,13 @@ public final class CloudAccount {
   if(map!=null)for(Map.Entry<String,Long> e:map.entrySet()){try{o.put(e.getKey(),e.getValue());}catch(JSONException ignored){}}
   return o;
  }
- private static void pruneTombstones(Map<String,Long> map,int maxEntries){
+ static void pruneTombstones(Map<String,Long> map,int maxEntries,boolean negativeOnly){
   if(map.size()<=maxEntries)return;
   ArrayList<Map.Entry<String,Long>> entries=new ArrayList<>(map.entrySet());
   Collections.sort(entries,(a,b)->Long.compare(Math.abs(a.getValue()),Math.abs(b.getValue())));
   int removeCount=map.size()-maxEntries;
   for(int i=0;i<entries.size() && removeCount>0;i++){
-   if(entries.get(i).getValue()<0){map.remove(entries.get(i).getKey());removeCount--;}
+   if(!negativeOnly || entries.get(i).getValue()<0){map.remove(entries.get(i).getKey());removeCount--;}
   }
  }
 }

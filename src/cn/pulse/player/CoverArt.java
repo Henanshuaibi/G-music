@@ -212,10 +212,19 @@ public final class CoverArt {
 
  private static String fetchNeteaseCoverUrl(String query){
   try{
-   String url="https://music.163.com/api/search/get/web?s="+URLEncoder.encode(query,"UTF-8")+"&type=1&limit=5";
-   byte[] raw=downloadBytes(url,"https://music.163.com/",3800);
-   if(raw==null)return "";
-   return parseNeteaseCoverUrl(new String(raw,StandardCharsets.UTF_8));
+   String q=URLEncoder.encode(query,"UTF-8");
+   String[] urls={
+    "https://music.163.com/api/cloudsearch/pc?s="+q+"&type=1&limit=5",
+    "https://music.163.com/api/search/get/web?s="+q+"&type=1&limit=5"
+   };
+   for(String url:urls){
+    byte[] raw=downloadBytes(url,"https://music.163.com/",3800);
+    if(raw!=null){
+     String pic=parseNeteaseCoverUrl(new String(raw,StandardCharsets.UTF_8));
+     if(!pic.isEmpty())return pic;
+    }
+   }
+   return "";
   }catch(Exception ignored){return "";}
  }
 

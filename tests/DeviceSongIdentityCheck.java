@@ -62,6 +62,12 @@ public final class DeviceSongIdentityCheck {
   ArrayList<PlayerService.Track[]> pairs=SongIdentity.duplicatePairs(saved);
   check(pairs.size()==2 && pairs.get(1)[0]==c && pairs.get(1)[1]==b,"review checks all earlier rows, not only unmatched representatives");
   check(saved.size()==3 && saved.get(0)==a && saved.get(1)==b && saved.get(2)==c,"review preserves favorite sources and order");
+  match(track("【Hi-Res无损】P01 周杰伦 - 晴天 (官方MV)","B站 · UP主",269000),track("晴天","周杰伦",269000),"bilibili hi-res prefix + P01 + official mv");
+  match(track("【每日推歌】强烈推荐！周杰伦《晴天》4K 60fps 动态歌词版","B站",269000),track("晴天","周杰伦",269000),"bilibili clickbait + book title + 4k lyric suffix");
+  match(track("晴天 - 周杰伦 | 无损音质 | 建议戴耳机","B站 · 音乐",269000),track("周杰伦 - 晴天","B站 · 搬运",270000),"bilibili pipe segments + swapped artist/title");
+  match(track("「夜曲」周杰伦 Hi-Res 无损","B站",226000),track("夜曲","周杰伦",226000),"bilibili corner quotes + trailing artist");
+  match(track("【深夜emo】周杰伦 - 晴天 (feat. 某某) 完整版","B站",269000),track("晴天","周杰伦",269000),"bilibili emo tag + feat tail + full suffix");
+  distinct(track("周杰伦《晴天》(Live 现场)","B站",269000),track("周杰伦《晴天》","B站",269000),"bilibili live stays distinct from studio");
   System.out.println("PASS: "+checks+" duplicate identity checks across multiple songs, sequence formats, numeric titles, artist/title ambiguity, versions, duration, and complete review indexing");
  }
 }

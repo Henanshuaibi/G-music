@@ -11,8 +11,8 @@ import org.json.*;
 /**
  * 同步歌词引擎（本地内嵌 + 国内直连网易云双语 + 海外 LRCLIB 双源并行）：
  * - 支持本地 FLAC (VORBIS_COMMENT LYRICS) / MP3 (ID3v2 USLT) 内嵌歌词提取；
- * - 在线自动匹配：并行查询网易云公开词库（不开 VPN 国内直连，且自动合并中英双语翻译）与 LRCLIB 词库，
- *   智能清理 B站/YouTube 杂乱标题（提取《歌名》、剥离 UP主/MV/4K/Hi-Res 标签）并按歌名+歌手+时长精准打分；
+ * - 在线自动匹配：并行查询网易云公开词库（cloudsearch/pc + suggest 回退，自动合并中英双语翻译）与 LRCLIB 词库，
+ *   深度清理 B站/YouTube 杂乱前缀与修饰词（提取《歌名》、双向兼容 歌手-歌名 / 歌名-歌手）并设定最低匹配门槛；
  * - 支持弹窗内手动关键词搜索候选列表并一键切换绑定，支持每首歌独立的 ±0.5s 时间轴微调。
  */
 public final class LrcLyrics {
@@ -39,6 +39,8 @@ public final class LrcLyrics {
     int sec=durationMs/1000;
     b.append(String.format(Locale.US," · %d:%02d",sec/60,sec%60));
    }
+   if(!syncedLrc.isEmpty())b.append(" · 同步");
+   else if(neteaseId==0L && !plainLrc.isEmpty())b.append(" · 纯文本");
    return b.toString();
   }
  }
@@ -48,13 +50,19 @@ public final class LrcLyrics {
  }
 
  public static final LrcLyrics EMPTY=new LrcLyrics(Collections.emptyList(),false);
+ private static final String CACHE_PREFIX="v2:";
+ private static final int MIN_AUTO_SCORE=350;
  private static final Pattern TAG=Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]");
+ private static final Pattern INLINE_ANGLE_TAG=Pattern.compile("<\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?>");
  private static final Pattern OFFSET=Pattern.compile("(?i)\\[offset:\\s*([+-]?\\d+)\\s*\\]");
- private static final Pattern BOOK_TITLE=Pattern.compile("《([^》]{1,60})》");
- private static final Pattern BRACKETS=Pattern.compile("[【\\[（(][^】\\]）)]{1,45}[】\\]）)]");
- private static final Pattern FEAT_TAIL=Pattern.compile("(?i)\\s+(?:ft\\.?|feat\\.?|featuring)\\b.*$");
- private static final Pattern NOISE_WORDS=Pattern.compile("(?i)(?:\\b(?:official|music\\s*video|lyric\\s*video|lyrics|audio|mv|hd|hq|4k|8k|60fps|hi-?res|flac|wav|mp3|ver\\.?|version|full|remastered|lossless)\\b|动态歌词版?|纯享版?|完整版?|原唱|高清|超清|无损音质?|音质|官方版?|字幕版?|歌词版?|试听|现场版)");
- private static final Pattern BAD_VERSION=Pattern.compile("(?i)(?:伴奏|纯音乐|翻唱|cover|\\bdj\\b|remix|钢琴版|吉他版|八音盒|变速|sped\\s*up|slowed|karaoke|instrumental)");
+ private static final Pattern BOOK_TITLE=Pattern.compile("(?:《([^》]{1,60})》|「([^」]{1,60})」|『([^』]{1,60})』|“([^”]{1,60})”|(?<![A-Za-z0-9])‘([^’]{1,60})’(?![A-Za-z0-9]))");
+ private static final Pattern BRACKETS=Pattern.compile("[【\\[（(][^】\\]）)]{1,50}[】\\]）)]");
+ private static final Pattern PAREN_SUFFIX=Pattern.compile("[（(【\\[][^）)】\\]]{1,40}[）)】\\]]");
+ private static final Pattern LIVE_WORDS=Pattern.compile("(?i)(?:\\blive\\b|现场|演唱会)");
+ private static final Pattern BAD_VERSION=Pattern.compile(
+  "(?i)(?:[（(【\\[]\\s*(?:原唱|翻自|翻调|cover|live|现场|伴奏)|翻自|翻调|ai翻唱|鬼畜|教学|吉他谱|钢琴谱|高潮版|片段|铃声|女生版|男生版|烟嗓|"
+  +"伴奏|纯音乐|翻唱|cover|\\bdj\\b|remix|钢琴版|吉他版|八音盒|变速|sped\\s*up|slowed|karaoke|instrumental)"
+ );
  private static final String NE_UA="Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
  public final List<Line> lines;public final boolean synced;
@@ -110,7 +118,7 @@ public final class LrcLyrics {
  }
  public static void clearCache(Context c,String trackUrl){
   if(c==null || trackUrl==null || trackUrl.isEmpty())return;
-  c.getSharedPreferences("lyrics_cache",0).edit().remove(trackUrl).apply();
+  c.getSharedPreferences("lyrics_cache",0).edit().remove(trackUrl).remove(CACHE_PREFIX+trackUrl).apply();
  }
 
  public static LrcLyrics load(Context context,String source){
@@ -121,9 +129,9 @@ public final class LrcLyrics {
   return embedded!=null && !embedded.trim().isEmpty()?parse(embedded):EMPTY;
  }
 
- /** Extracts {primaryQuery, titleOnly, artistHint} from messy Bilibili/YouTube/local track titles. */
- static String[] extractQueryParts(PlayerService.Track track){
-  if(track==null)return new String[]{"","",""};
+ /** Extracts {primaryQuery, titleOnly, artistHint, ambiguousOrder("1"/"0")} from messy Bilibili/YouTube/local track titles. */
+ static String[] extractQueryPartsEx(PlayerService.Track track){
+  if(track==null)return new String[]{"","","","0"};
   String rawTitle=track.title==null?"":track.title.trim();
   String rawArtist=track.artist==null?"":track.artist.trim();
   boolean isBili=rawArtist.startsWith("B站") || (track.url!=null && (track.url.startsWith("bili:") || track.url.startsWith("bili-link:")));
@@ -131,33 +139,83 @@ public final class LrcLyrics {
   if(!isBili && !rawArtist.isEmpty() && !rawArtist.equals("本地音乐") && !rawArtist.equals("网络直链") && !rawArtist.equals("未知歌手")){
    cleanArtist=rawArtist.replaceFirst("(?i)^YouTube\\s*·\\s*","").replaceFirst("(?i)VEVO$","").replaceFirst("(?i)\\s*-\\s*Topic$","").trim();
   }
+  String stripped=SongIdentity.stripDecorations(rawTitle);
+  for(int loop=0;loop<3;loop++){
+   Matcher leadBr=Pattern.compile("^[【\\[]([^】\\]]{1,50})[】\\]]\\s*(.+)$").matcher(stripped);
+   if(!leadBr.matches())break;
+   String br=leadBr.group(1).trim(),rest=leadBr.group(2).trim();
+   if(SongIdentity.isClickbaitPrefix(br) || rest.matches(".*(?:\\s*[-—–]\\s*|[《「『“]).*")){
+    stripped=SongIdentity.stripDecorations(rest);
+   }else break;
+  }
+
   String titleCore="",inferredArtist="";
-  Matcher bm=BOOK_TITLE.matcher(rawTitle);
+  boolean ambiguousOrder=false;
+  Matcher bm=BOOK_TITLE.matcher(stripped);
   if(bm.find()){
-   titleCore=bm.group(1).trim();
-   String before=BRACKETS.matcher(rawTitle.substring(0,bm.start())).replaceAll(" ").trim();
-   before=NOISE_WORDS.matcher(before).replaceAll(" ").replaceAll("[\\s\\-–—_|/：:]+"," ").trim();
-   if(!before.isEmpty() && before.length()<=24)inferredArtist=before;
+   for(int g=1;g<=5;g++)if(bm.group(g)!=null){titleCore=bm.group(g).trim();break;}
+   String beforeRaw=BRACKETS.matcher(stripped.substring(0,bm.start())).replaceAll(" ").trim();
+   int lastBreak=-1;
+   for(int i=0;i<beforeRaw.length();i++){
+    if("!！?？,，。、|｜~；;:：".indexOf(beforeRaw.charAt(i))>=0)lastBreak=i;
+   }
+   if(lastBreak>=0 && lastBreak+1<beforeRaw.length())beforeRaw=beforeRaw.substring(lastBreak+1);
+   int de=beforeRaw.lastIndexOf('的');
+   if(de>=0 && de+1<beforeRaw.length())beforeRaw=beforeRaw.substring(de+1);
+   String before=SongIdentity.stripDecorations(beforeRaw).replaceAll("[\\s\\-–—_|/：:]+"," ").trim();
+   if(!before.isEmpty() && before.length()<=24 && !SongIdentity.isClickbaitPrefix(before))inferredArtist=before;
+   if(inferredArtist.isEmpty()){
+    String afterRaw=stripped.substring(bm.end()).replaceAll("^[\\s:：\\-—–|｜/]+","");
+    String after=SongIdentity.stripDecorations(BRACKETS.matcher(afterRaw).replaceAll(" "));
+    if(!after.isEmpty() && after.length()<=24 && !SongIdentity.isClickbaitPrefix(after))inferredArtist=after;
+   }
   }else{
-   String stripped=BRACKETS.matcher(rawTitle).replaceAll(" ");
-   stripped=FEAT_TAIL.matcher(stripped).replaceAll("");
-   stripped=NOISE_WORDS.matcher(stripped).replaceAll(" ");
-   stripped=stripped.replaceAll("\\.(?:mp3|flac|m4a|wav|ogg|aac|opus)$","").replaceAll("[\\s|]+"," ").trim();
-   if(stripped.isEmpty())stripped=rawTitle.replaceAll("[【】\\[\\]()（）]"," ").trim();
-   String[] parts=stripped.split("\\s+[-–—/]\\s+",2);
-   if(parts.length==2 && !parts[0].trim().isEmpty() && !parts[1].trim().isEmpty()){
-    inferredArtist=parts[0].trim();
-    titleCore=parts[1].trim();
+   Matcher leadBr=Pattern.compile("^[【\\[]([^】\\]]{1,24})[】\\]]\\s*(.+)$").matcher(stripped);
+   if(leadBr.matches() && !SongIdentity.isClickbaitPrefix(leadBr.group(1).trim())){
+    inferredArtist=leadBr.group(1).trim();
+    titleCore=SongIdentity.stripDecorations(leadBr.group(2).trim());
    }else{
-    titleCore=stripped;
+    String noBr=BRACKETS.matcher(stripped).replaceAll(" ").replaceAll("\\s+"," ").trim();
+    if(noBr.isEmpty())noBr=stripped.replaceAll("[【】\\[\\]()（）]"," ").trim();
+    boolean hasSpacedDash=noBr.matches(".*\\s+[-–—/]\\s+.*");
+    boolean hasNonAsciiDash=noBr.matches(".*[^\\x00-\\x7F].*") && noBr.matches(".*[-–—].*");
+    String[] parts=(hasSpacedDash || hasNonAsciiDash)
+     ?noBr.split(hasSpacedDash?"\\s+[-–—/]\\s+":"\\s*[-–—]\\s*",4)
+     :new String[]{noBr};
+    ArrayList<String> segs=new ArrayList<>();
+    for(String p:parts){
+     String t=SongIdentity.stripDecorations(p);
+     if(!t.isEmpty() && !SongIdentity.isClickbaitPrefix(t))segs.add(t);
+    }
+    if(segs.size()>=2){
+     String p0=segs.get(0),p1=segs.get(1);
+     if(!cleanArtist.isEmpty()){
+      if(SongIdentity.normalized(p1).equals(SongIdentity.normalized(cleanArtist))){titleCore=p0;inferredArtist=cleanArtist;}
+      else{inferredArtist=p0;titleCore=p1;}
+     }else{
+      inferredArtist=p0;
+      titleCore=p1;
+      ambiguousOrder=true;
+     }
+    }else{
+     titleCore=segs.isEmpty()?noBr:segs.get(0);
+    }
    }
   }
   titleCore=titleCore.replaceAll("^[\\s\\-–—_|/:：]+|[\\s\\-–—_|/:：]+$","").trim();
   String artist=inferredArtist.isEmpty()?cleanArtist:inferredArtist;
-  if(!artist.isEmpty() && SongIdentity.normalized(titleCore).contains(SongIdentity.normalized(artist)))artist="";
+  if(!artist.isEmpty() && SongIdentity.normalized(titleCore).contains(SongIdentity.normalized(artist))){
+   artist="";ambiguousOrder=false;
+  }
   String primary=artist.isEmpty()?titleCore:(titleCore+" "+artist);
   if(primary.length()>64)primary=primary.substring(0,64).trim();
-  return new String[]{primary,titleCore,artist};
+  return new String[]{primary,titleCore,artist,ambiguousOrder?"1":"0"};
+ }
+
+ /** Extracts {primaryQuery, titleOnly, artistHint} from messy Bilibili/YouTube/local track titles. */
+ static String[] extractQueryParts(PlayerService.Track track){
+  String[] full=extractQueryPartsEx(track);
+  return new String[]{full[0],full[1],full[2]};
  }
 
  public static String cleanSearchQuery(PlayerService.Track track){
@@ -167,11 +225,15 @@ public final class LrcLyrics {
 
  /** Backwards-compatible helper returning parsed LrcLyrics directly. */
  public static LrcLyrics loadWithOnline(Context context,PlayerService.Track track){
-  return loadWithOnline(context,track,false).lyrics;
+  return loadWithOnline(context,track,false,0).lyrics;
  }
 
- /** Loads custom/embedded/cached lyrics first, then races NetEase Cloud (Mainland China direct + bilingual) and LRCLIB in parallel. */
  public static Loaded loadWithOnline(Context context,PlayerService.Track track,boolean forceOnline){
+  return loadWithOnline(context,track,forceOnline,0);
+ }
+
+ /** Loads custom/embedded/cached lyrics first, then races NetEase Cloud (cloudsearch/pc + suggest) and LRCLIB in parallel. */
+ public static Loaded loadWithOnline(Context context,PlayerService.Track track,boolean forceOnline,int fallbackDurationMs){
   if(track==null || track.url==null || track.url.isEmpty())return new Loaded(EMPTY,"");
   if(!forceOnline){
    String custom=loadCustom(context,track.url);
@@ -185,28 +247,55 @@ public final class LrcLyrics {
     if(!e.isEmpty())return new Loaded(e,"本地内嵌歌词");
    }
    if(context!=null){
-    String cached=context.getSharedPreferences("lyrics_cache",0).getString(track.url,"");
+    String cached=context.getSharedPreferences("lyrics_cache",0).getString(CACHE_PREFIX+track.url,"");
     if(!cached.trim().isEmpty()){
      LrcLyrics cc=parse(cached);
      if(!cc.isEmpty())return new Loaded(cc,"已缓存同步歌词");
     }
    }
   }
+  if(track.url.startsWith("auto:ne:")){
+   try{
+    long neId=Long.parseLong(track.url.substring("auto:ne:".length()).trim());
+    if(neId>0){
+     String neRaw=fetchNeteaseLyricById(neId);
+     if(neRaw!=null && !neRaw.trim().isEmpty()){
+      String simp=SongIdentity.simple(neRaw);
+      LrcLyrics parsed=parse(simp);
+      if(!parsed.isEmpty()){
+       cacheLyric(context,track.url,simp);
+       return new Loaded(parsed,parsed.synced?"网易云同步歌词":"网易云文本歌词");
+      }
+     }
+    }
+   }catch(Exception ignored){}
+  }
   if(track.title.startsWith("B站视频") || track.title.startsWith("YouTube 视频") || track.title.startsWith("B站分享"))return new Loaded(EMPTY,"");
-  String[] qp=extractQueryParts(track);
+  int effectiveMs=track.expectedMs>0?track.expectedMs:Math.max(0,fallbackDurationMs);
+  String[] qp=extractQueryPartsEx(track);
   String primary=qp[0],titleOnly=qp[1],artistHint=qp[2];
+  boolean ambiguousOrder="1".equals(qp[3]);
   if(primary.length()<2 && titleOnly.length()<2)return new Loaded(EMPTY,"");
 
-  List<Candidate> cands=searchOnlineCandidatesInternal(primary,titleOnly,artistHint,track.expectedMs,track.title);
-  if(cands.isEmpty() && !titleOnly.isEmpty() && !titleOnly.equals(primary)){
-   cands=searchOnlineCandidatesInternal(titleOnly,titleOnly,artistHint,track.expectedMs,track.title);
+  ArrayList<Candidate> cands=searchOnlineCandidatesInternal(primary,titleOnly,artistHint,effectiveMs,track.title,ambiguousOrder);
+  int topScore=cands.isEmpty()?Integer.MIN_VALUE:scoreAutoCandidate(cands.get(0),titleOnly,artistHint,effectiveMs,track.title,ambiguousOrder);
+  if((cands.isEmpty() || topScore<750) && !titleOnly.isEmpty() && !titleOnly.equals(primary)){
+   ArrayList<Candidate> more=searchOnlineCandidatesInternal(titleOnly,titleOnly,artistHint,effectiveMs,track.title,ambiguousOrder);
+   cands=mergeAndSortCandidates(cands,more,titleOnly,artistHint,effectiveMs,track.title,ambiguousOrder);
+   topScore=cands.isEmpty()?Integer.MIN_VALUE:scoreAutoCandidate(cands.get(0),titleOnly,artistHint,effectiveMs,track.title,ambiguousOrder);
+  }
+  if((cands.isEmpty() || topScore<MIN_AUTO_SCORE) && ambiguousOrder && !artistHint.isEmpty() && !artistHint.equals(titleOnly)){
+   ArrayList<Candidate> rev=searchOnlineCandidatesInternal(artistHint,titleOnly,artistHint,effectiveMs,track.title,true);
+   cands=mergeAndSortCandidates(cands,rev,titleOnly,artistHint,effectiveMs,track.title,true);
   }
   if(cands.isEmpty())return new Loaded(EMPTY,"");
 
   String plainFallback=null,plainSource="";
   int tried=0;
   for(Candidate cand:cands){
-   if(tried>=4)break;
+   int sc=scoreAutoCandidate(cand,titleOnly,artistHint,effectiveMs,track.title,ambiguousOrder);
+   if(sc<MIN_AUTO_SCORE)break;
+   if(tried>=5)break;
    tried++;
    String raw=fetchCandidateLrc(cand);
    if(raw==null || raw.trim().isEmpty())continue;
@@ -232,17 +321,17 @@ public final class LrcLyrics {
   if(context==null || trackUrl==null || raw==null || raw.trim().isEmpty())return;
   SharedPreferences cp=context.getSharedPreferences("lyrics_cache",0);
   if(cp.getAll().size()>250)cp.edit().clear().apply();
-  cp.edit().putString(trackUrl,raw).apply();
+  cp.edit().putString(CACHE_PREFIX+trackUrl,raw).apply();
  }
 
  /** Interactive manual search across NetEase Cloud (China direct) + LRCLIB in parallel. */
  public static ArrayList<Candidate> searchOnlineCandidates(String query,int expectedMs){
   String q=query==null?"":query.trim();
   if(q.isEmpty())return new ArrayList<>();
-  return searchOnlineCandidatesInternal(q,q,"",expectedMs,q);
+  return searchOnlineCandidatesInternal(q,q,"",expectedMs,q,false);
  }
 
- private static ArrayList<Candidate> searchOnlineCandidatesInternal(final String query,String wantTitle,String wantArtist,int expectedMs,String origRawTitle){
+ private static ArrayList<Candidate> searchOnlineCandidatesInternal(final String query,String wantTitle,String wantArtist,int expectedMs,String origRawTitle,boolean ambiguousOrder){
   final List<Candidate> neList=Collections.synchronizedList(new ArrayList<>());
   final List<Candidate> lrcList=Collections.synchronizedList(new ArrayList<>());
   Thread tNe=new Thread(()->{
@@ -255,50 +344,73 @@ public final class LrcLyrics {
   try{tNe.join(4800L);}catch(InterruptedException ignored){}
   try{tLrc.join(4800L);}catch(InterruptedException ignored){}
 
-  ArrayList<Candidate> merged=new ArrayList<>(neList.size()+lrcList.size());
-  merged.addAll(neList);
-  merged.addAll(lrcList);
-  final String normTitle=SongIdentity.normalized(wantTitle);
-  final String normArtist=SongIdentity.normalized(wantArtist);
-  final boolean origAllowsBad=BAD_VERSION.matcher(origRawTitle==null?"":origRawTitle).find();
+  ArrayList<Candidate> merged=new ArrayList<>();
+  synchronized(neList){merged.addAll(neList);}
+  synchronized(lrcList){merged.addAll(lrcList);}
+  return mergeAndSortCandidates(merged,Collections.emptyList(),wantTitle,wantArtist,expectedMs,origRawTitle,ambiguousOrder);
+ }
+
+ private static ArrayList<Candidate> mergeAndSortCandidates(List<Candidate> aList,List<Candidate> bList,String wantTitle,String wantArtist,int expectedMs,String origRawTitle,boolean ambiguousOrder){
+  ArrayList<Candidate> merged=new ArrayList<>(aList.size()+bList.size());
+  merged.addAll(aList);
+  merged.addAll(bList);
   Collections.sort(merged,(a,b)->Integer.compare(
-   scoreCandidate(b,normTitle,normArtist,expectedMs,origAllowsBad),
-   scoreCandidate(a,normTitle,normArtist,expectedMs,origAllowsBad)
+   scoreAutoCandidate(b,wantTitle,wantArtist,expectedMs,origRawTitle,ambiguousOrder),
+   scoreAutoCandidate(a,wantTitle,wantArtist,expectedMs,origRawTitle,ambiguousOrder)
   ));
   ArrayList<Candidate> dedup=new ArrayList<>();
   Set<String> seen=new HashSet<>();
   for(Candidate c:merged){
    String key=c.source+"|"+SongIdentity.normalized(c.title)+"|"+SongIdentity.normalized(c.artist)+"|"+(c.durationMs/5000);
    if(seen.add(key))dedup.add(c);
-   if(dedup.size()>=16)break;
+   if(dedup.size()>=18)break;
   }
   return dedup;
+ }
+
+ private static int scoreAutoCandidate(Candidate c,String wantTitle,String wantArtist,int expectedMs,String origRawTitle,boolean ambiguousOrder){
+  String nt=SongIdentity.normalized(wantTitle),na=SongIdentity.normalized(wantArtist);
+  boolean allowBad=BAD_VERSION.matcher(origRawTitle==null?"":origRawTitle).find();
+  int base=scoreCandidate(c,nt,na,expectedMs,allowBad);
+  if(ambiguousOrder && !na.isEmpty() && !nt.isEmpty() && !na.equals(nt)){
+   int swapped=scoreCandidate(c,na,nt,expectedMs,allowBad)-20;
+   if(swapped>base)base=swapped;
+  }
+  if(origRawTitle!=null && !LIVE_WORDS.matcher(origRawTitle).find() && LIVE_WORDS.matcher(c.title+" "+c.artist).find()){
+   base-=260;
+  }
+  return base;
  }
 
  static int scoreCandidate(Candidate c,String normWantTitle,String normWantArtist,int expectedMs,boolean origAllowsBad){
   int s=0;
   String nt=SongIdentity.normalized(c.title),na=SongIdentity.normalized(c.artist);
+  String ntNoParen=SongIdentity.normalized(PAREN_SUFFIX.matcher(c.title).replaceAll(" "));
   if(!normWantTitle.isEmpty()){
    if(nt.equals(normWantTitle))s+=1200;
-   else if(nt.contains(normWantTitle) || normWantTitle.contains(nt))s+=600;
-   else{
+   else if(!ntNoParen.isEmpty() && ntNoParen.equals(normWantTitle))s+=1000;
+   else if(nt.contains(normWantTitle) || normWantTitle.contains(nt)){
+    int minL=Math.min(nt.length(),normWantTitle.length()),maxL=Math.max(nt.length(),normWantTitle.length());
+    s+=(normWantTitle.length()>=2 && maxL>0 && minL*2>=maxL)?550:180;
+   }else{
     int overlap=0;
     for(int i=0;i<normWantTitle.length();i++)if(nt.indexOf(normWantTitle.charAt(i))>=0)overlap++;
-    if(overlap*2>=normWantTitle.length())s+=200;
-    else s-=250;
+    if(overlap>=2 && overlap*2>=normWantTitle.length())s+=160;
+    else s-=350;
    }
   }
   if(!normWantArtist.isEmpty() && !na.isEmpty()){
-   if(na.contains(normWantArtist) || normWantArtist.contains(na))s+=350;
+   if(na.contains(normWantArtist) || normWantArtist.contains(na))s+=380;
+   else s-=220;
   }
   if(expectedMs>10000 && c.durationMs>10000){
    int diffSec=Math.abs(c.durationMs-expectedMs)/1000;
    if(diffSec<=4)s+=320;
    else if(diffSec<=12)s+=180;
    else if(diffSec<=30)s+=40;
-   else if(diffSec>60)s-=260;
+   else if(diffSec>60)s-=280;
   }
-  if(!origAllowsBad && BAD_VERSION.matcher(c.title+" "+c.artist).find())s-=380;
+  if(!origAllowsBad && BAD_VERSION.matcher(c.title+" "+c.artist).find())s-=420;
   if(!c.syncedLrc.isEmpty())s+=140;
   else if(c.neteaseId>0)s+=110;
   return s;
@@ -317,10 +429,21 @@ public final class LrcLyrics {
 
  private static List<Candidate> searchNeteaseCandidates(String query){
   try{
-   String url="https://music.163.com/api/search/get/web?s="+URLEncoder.encode(query,"UTF-8")+"&type=1&limit=10";
-   String body=httpGetRetry(url,"https://music.163.com/",NE_UA,3500,4200,2);
-   return parseNeteaseSearchJson(body);
-  }catch(Exception ignored){return Collections.emptyList();}
+   String q=URLEncoder.encode(query,"UTF-8");
+   String[] endpoints={
+    "https://music.163.com/api/cloudsearch/pc?s="+q+"&type=1&limit=15",
+    "https://music.163.com/api/search/suggest/web?s="+q+"&limit=10",
+    "https://music.163.com/api/search/get/web?s="+q+"&type=1&limit=10"
+   };
+   for(String url:endpoints){
+    try{
+     String body=httpGetRetry(url,"https://music.163.com/",NE_UA,3500,4200,1);
+     List<Candidate> cands=parseNeteaseSearchJson(body);
+     if(!cands.isEmpty())return cands;
+    }catch(Exception ignored){}
+   }
+  }catch(Exception ignored){}
+  return Collections.emptyList();
  }
 
  static List<Candidate> parseNeteaseSearchJson(String json){
@@ -329,16 +452,18 @@ public final class LrcLyrics {
   try{
    JSONObject root=new JSONObject(json);
    JSONObject res=root.optJSONObject("result");
-   JSONArray songs=res==null?null:res.optJSONArray("songs");
+   if(res==null)return out;
+   JSONArray songs=res.optJSONArray("songs");
    if(songs==null)return out;
    for(int i=0;i<songs.length();i++){
     JSONObject o=songs.optJSONObject(i);if(o==null)continue;
     long id=o.optLong("id",0L);
     String name=o.optString("name","").trim();
     if(id<=0 || name.isEmpty())continue;
-    int dur=Math.max(0,o.optInt("duration",0));
+    int dur=Math.max(0,o.optInt("dt",o.optInt("duration",0)));
     StringBuilder art=new StringBuilder();
-    JSONArray arts=o.optJSONArray("artists");
+    JSONArray arts=o.optJSONArray("ar");
+    if(arts==null)arts=o.optJSONArray("artists");
     if(arts!=null){
      for(int j=0;j<arts.length();j++){
       JSONObject a=arts.optJSONObject(j);
@@ -365,6 +490,7 @@ public final class LrcLyrics {
   if(json==null || json.trim().isEmpty())return null;
   try{
    JSONObject root=new JSONObject(json);
+   if(root.optBoolean("nolyric",false) || root.optBoolean("uncollected",false))return null;
    JSONObject lrcObj=root.optJSONObject("lrc");
    JSONObject tlrcObj=root.optJSONObject("tlyric");
    String lrc=lrcObj==null?"":lrcObj.optString("lyric","").trim();
@@ -381,7 +507,7 @@ public final class LrcLyrics {
  private static List<Candidate> searchLrclibCandidates(String query){
   try{
    String url="https://lrclib.net/api/search?q="+URLEncoder.encode(query,"UTF-8");
-   String body=httpGetRetry(url,null,"G-music/0.40 (Android)",3200,4200,1);
+   String body=httpGetRetry(url,null,"G-music/0.46 (Android)",3200,4200,1);
    return parseLrclibCandidates(body);
   }catch(Exception ignored){return Collections.emptyList();}
  }
@@ -467,16 +593,20 @@ public final class LrcLyrics {
    String s=row.trim();if(s.isEmpty())continue;
    Matcher m=TAG.matcher(s);
    ArrayList<Integer> stamps=new ArrayList<>();
-   int lastEnd=0;
-   while(m.find()){
+   int pos=0;
+   while(pos<s.length()){
+    while(pos<s.length() && Character.isWhitespace(s.charAt(pos)))pos++;
+    m.region(pos,s.length());
+    if(!m.lookingAt())break;
     int min=Integer.parseInt(m.group(1)),sec=Integer.parseInt(m.group(2));
     String frac=m.group(3);int ms=0;
     if(frac!=null){ms=Integer.parseInt(frac);if(frac.length()==1)ms*=100;else if(frac.length()==2)ms*=10;}
     stamps.add(Math.max(0,min*60000+sec*1000+ms-offsetMs));
-    lastEnd=m.end();
+    pos=m.end();
    }
    if(!stamps.isEmpty()){
-    String body=s.substring(lastEnd).trim();
+    String body=INLINE_ANGLE_TAG.matcher(s.substring(pos)).replaceAll("");
+    body=TAG.matcher(body).replaceAll("").replaceAll("\\s+"," ").trim();
     for(int t:stamps)if(!body.isEmpty())timed.add(new Line(t,body));
    }else if(!s.startsWith("[") || !s.endsWith("]")){
     plain.add(s);
@@ -486,7 +616,7 @@ public final class LrcLyrics {
    Collections.sort(timed);
    ArrayList<Line> merged=new ArrayList<>(timed.size());
    for(Line cur:timed){
-    if(!merged.isEmpty() && Math.abs(merged.get(merged.size()-1).timeMs-cur.timeMs)<=20){
+    if(!merged.isEmpty() && Math.abs(merged.get(merged.size()-1).timeMs-cur.timeMs)<=50){
      Line prev=merged.get(merged.size()-1);
      if(!prev.text.equals(cur.text))merged.set(merged.size()-1,new Line(prev.timeMs,prev.text+"\n"+cur.text));
     }else merged.add(cur);
@@ -502,7 +632,7 @@ public final class LrcLyrics {
  }
 
  static String extractEmbedded(Context context,String source){
-  if(source==null || source.startsWith("https://") || source.startsWith("http://") || source.startsWith("bili:") || source.startsWith("bili-link:") || source.startsWith("yt:"))return null;
+  if(source==null || source.startsWith("https://") || source.startsWith("http://") || source.startsWith("bili:") || source.startsWith("bili-link:") || source.startsWith("yt:") || source.startsWith("auto:"))return null;
   try(InputStream in=source.startsWith("content:")?(context!=null?context.getContentResolver().openInputStream(Uri.parse(source)):null):new FileInputStream(source)){
    if(in==null)return null;
    byte[] head=new byte[10];

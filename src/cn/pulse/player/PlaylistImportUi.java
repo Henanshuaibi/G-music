@@ -3,7 +3,6 @@ package cn.pulse.player;
 import android.app.*;
 import android.content.*;
 import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.text.InputType;
 import android.view.*;
@@ -36,17 +35,18 @@ final class PlaylistImportUi {
    "① 网易云 / QQ音乐 / 酷我 / B站收藏夹：点歌单「分享 → 复制链接」直接粘贴（支持一次导入几百首；复制网易云个人主页链接可一次勾全选导入全部歌单）\n"
    +"② 汽水音乐 / 酷狗 / Apple Music / 私密歌单：每行一首「歌名 - 歌手」或截屏后用相册长按提取文字，整段粘贴即可批量导入！"
   );
-  guide.setTextSize(11.5f);guide.setTextColor(0xffcfe0f5);guide.setLineSpacing(0,1.25f);
-  GradientDrawable gBg=new GradientDrawable();gBg.setColor(0xff141922);gBg.setCornerRadius(dp(d,12));gBg.setStroke(dp(d,1),0x2c66aaff);
-  guide.setBackground(gBg);guide.setPadding(dp(d,11),dp(d,9),dp(d,11),dp(d,9));
+  guide.setTextSize(11.5f);guide.setTextColor(0xffd4d4dc);guide.setLineSpacing(0,1.25f);
+  guide.setBackground(UiStyle.roundedStrokeBg(activity,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,10));
+  guide.setPadding(dp(d,11),dp(d,9),dp(d,11),dp(d,9));
   LinearLayout.LayoutParams gLp=new LinearLayout.LayoutParams(-1,-2);gLp.bottomMargin=dp(d,10);
   box.addView(guide,gLp);
 
   EditText input=new EditText(activity);
-  input.setTextColor(Color.WHITE);input.setTextSize(12.5f);
+  input.setTextSize(12.5f);
   input.setHint("粘贴歌单分享链接，或每行一首的歌名列表…");
   input.setMinLines(4);input.setMaxLines(9);input.setGravity(Gravity.TOP);
   input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+  UiStyle.styleInput(activity,input);
   if(prefill!=null && !prefill.isEmpty())input.setText(prefill);
   box.addView(input,new LinearLayout.LayoutParams(-1,-2));
 
@@ -65,10 +65,12 @@ final class PlaylistImportUi {
   box.addView(tools);
 
   EditText nameIn=new EditText(activity);
-  nameIn.setSingleLine(true);nameIn.setTextColor(Color.WHITE);nameIn.setTextSize(13);
+  nameIn.setSingleLine(true);nameIn.setTextSize(13);
   nameIn.setHint("选填歌单名称（留空自动使用原歌单名）");
   nameIn.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(36)});
-  box.addView(nameIn,new LinearLayout.LayoutParams(-1,-2));
+  UiStyle.styleInput(activity,nameIn);
+  LinearLayout.LayoutParams nLp=new LinearLayout.LayoutParams(-1,-2);nLp.topMargin=dp(d,4);nLp.bottomMargin=dp(d,6);
+  box.addView(nameIn,nLp);
 
   final boolean[] alsoFav={false};
   Button favToggle=pill(activity,d,"同时加入「我的喜欢」：关",()->{});
@@ -92,7 +94,7 @@ final class PlaylistImportUi {
    dlg.dismiss();
    startImport(activity,service,network,handler,raw,customName,alsoFav[0],onChanged);
   }));
-  dlg.show();
+  UiStyle.styleDialog(activity,dlg,accentColor(activity));
  }
 
  private static void startImport(Activity activity,PlayerService service,ExecutorService network,Handler handler,String raw,String customName,boolean alsoFav,Runnable onChanged){
@@ -123,11 +125,12 @@ final class PlaylistImportUi {
     handler.post(()->{
      if(activity.isFinishing() || activity.isDestroyed())return;
      pd.dismiss();
-     new AlertDialog.Builder(activity)
+     AlertDialog errDlg=new AlertDialog.Builder(activity)
       .setTitle("歌单导入未完成")
       .setMessage(e.getMessage()==null?"读取歌单失败，请检查链接是否公开或网络是否通畅":e.getMessage())
       .setPositiveButton("重新输入",(d,w)->showImportDialog(activity,service,network,handler,onChanged,raw))
-      .setNegativeButton("关闭",null).show();
+      .setNegativeButton("关闭",null).create();
+     UiStyle.styleDialog(activity,errDlg,accentColor(activity));
     });
    }
   });
@@ -141,7 +144,7 @@ final class PlaylistImportUi {
    labels[i]=p.name+"（"+p.trackCount+" 首）";
    checked[i]=true;
   }
-  new AlertDialog.Builder(activity)
+  AlertDialog pickDlg=new AlertDialog.Builder(activity)
    .setTitle("选择要导入的网易云歌单（已全选 "+pls.size()+" 个）")
    .setMultiChoiceItems(labels,checked,(d,which,isChecked)->checked[which]=isChecked)
    .setPositiveButton("一键导入所选",(d,w)->{
@@ -173,7 +176,8 @@ final class PlaylistImportUi {
      });
     });
    })
-   .setNegativeButton("取消",null).show();
+   .setNegativeButton("取消",null).create();
+  UiStyle.styleDialog(activity,pickDlg,accentColor(activity));
  }
 
  private static void saveImportedPlaylists(Activity activity,PlayerService service,List<PlaylistImporter.ImportedPlaylist> items,boolean alsoFav,Runnable onChanged){
@@ -211,7 +215,7 @@ final class PlaylistImportUi {
   String summary=items.size()==1
    ?("已从 "+items.get(0).platform+" 成功导入「"+firstTitle+"」，共 "+totalSongs+" 首歌曲！\n\n点播放时会自动在油管 + B站双源智能匹配原版音轨并缓存，连播下一首也会提前静默匹配；如果某首歌匹配的版本不满意，点歌词里的「换音源」就能一键切换。")
    :("已成功批量导入 "+createdPlaylists+" 个歌单，共 "+totalSongs+" 首歌曲！\n已存入「歌单」并自动同步云端（如已登录）。");
-  new AlertDialog.Builder(activity)
+  AlertDialog doneDlg=new AlertDialog.Builder(activity)
    .setTitle("歌单导入完成")
    .setMessage(summary)
    .setPositiveButton("立即播放",(d,w)->{
@@ -220,7 +224,8 @@ final class PlaylistImportUi {
      if(onChanged!=null)onChanged.run();
     }
    })
-   .setNegativeButton("好的",null).show();
+   .setNegativeButton("好的",null).create();
+  UiStyle.styleDialog(activity,doneDlg,accentColor(activity));
  }
 
  /** Lets the user manually pick a different Bilibili / YouTube version for any auto-matched imported track. */
@@ -238,14 +243,14 @@ final class PlaylistImportUi {
      return;
     }
     int limit=Math.min(18,cands.size());
-    String[] labels=new String[limit];
+    CharSequence[] labels=new CharSequence[limit];
     for(int i=0;i<limit;i++){
      PlayerService.Track c=cands.get(i);
      String tag=c.url.startsWith("yt:")?"[油管] ":"[B站] ";
      String dur=c.expectedMs>0?String.format(Locale.ROOT," · %d:%02d",c.expectedMs/60000,c.expectedMs/1000%60):"";
-     labels[i]=(i+1)+". "+tag+c.title+"\n"+c.artist+dur;
+     labels[i]=UiStyle.twoLineText((i+1)+". "+tag+c.title,c.artist+dur,Color.WHITE,UiStyle.TEXT_SUB);
     }
-    new AlertDialog.Builder(activity)
+    AlertDialog swDlg=new AlertDialog.Builder(activity)
      .setTitle("切换音源版本 · "+track.title)
      .setItems(labels,(d,which)->{
       PlayerService.Track picked=cands.get(which);
@@ -253,7 +258,8 @@ final class PlaylistImportUi {
       Toast.makeText(activity,"已绑定音源并重新播放："+picked.title,Toast.LENGTH_SHORT).show();
       if(onChanged!=null)onChanged.run();
      })
-     .setNegativeButton("取消",null).show();
+     .setNegativeButton("取消",null).create();
+    UiStyle.styleDialog(activity,swDlg,accentColor(activity));
    });
   });
  }
@@ -261,8 +267,10 @@ final class PlaylistImportUi {
  private static Button pill(Activity a,float d,String text,Runnable r){
   Button b=new Button(a);b.setText(text);b.setTextColor(Color.WHITE);b.setTextSize(12.5f);b.setAllCaps(false);
   b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(dp(d,10),0,dp(d,10),0);
-  GradientDrawable bg=new GradientDrawable();bg.setColor(0xff1b1b22);bg.setCornerRadius(dp(d,16));bg.setStroke(dp(d,1),0x28ffffff);
-  b.setBackground(bg);b.setOnClickListener(v->r.run());return b;
+  b.setStateListAnimator(null);
+  b.setBackground(UiStyle.roundedStrokeBg(a,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,14));
+  UiStyle.applyRipple(a,b,false);
+  b.setOnClickListener(v->r.run());return b;
  }
 
  private static void addRowBtn(LinearLayout row,float d,Button b){
@@ -270,5 +278,6 @@ final class PlaylistImportUi {
   int m=dp(d,4);lp.setMargins(m,m,m,m);row.addView(b,lp);
  }
 
+ private static int accentColor(Activity a){ThemePack p=ThemePack.active(a);return p==null?0xffeeeeee:p.accent;}
  private static int dp(float d,float v){return (int)(v*d+0.5f);}
 }

@@ -49,7 +49,8 @@ public final class SwipeTrackRow extends FrameLayout {
   front=new LinearLayout(context);
   front.setOrientation(LinearLayout.HORIZONTAL);front.setGravity(Gravity.CENTER_VERTICAL);
   front.setPadding(dp(12),dp(12),dp(10),dp(12));front.setMinimumHeight(dp(70));
-  front.setBackgroundColor(0xff121212);front.setHapticFeedbackEnabled(false);
+  front.setBackgroundColor(UiStyle.SURFACE_DIALOG);front.setHapticFeedbackEnabled(false);
+  UiStyle.applyRipple(context,front,false);
 
   LinearLayout labels=new LinearLayout(context);labels.setOrientation(LinearLayout.VERTICAL);
   front.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
@@ -57,8 +58,9 @@ public final class SwipeTrackRow extends FrameLayout {
   nameView=new TextView(context);nameView.setTextSize(15);nameView.setTextColor(Color.WHITE);nameView.setMaxLines(2);
   labels.addView(nameView);
 
-  detailView=new TextView(context);detailView.setTextSize(11);detailView.setTextColor(0xffaaaaaa);
+  detailView=new TextView(context);detailView.setTextSize(11);detailView.setTextColor(UiStyle.TEXT_SUB);
   detailView.setMaxLines(1);detailView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+  UiStyle.applyTabular(detailView);
   labels.addView(detailView);
 
   handleView=new View(context){
@@ -91,6 +93,7 @@ public final class SwipeTrackRow extends FrameLayout {
   });
   front.addView(handleView,new LinearLayout.LayoutParams(dp(48),dp(48)));
   addView(front,new FrameLayout.LayoutParams(-1,-2));
+  addView(UiStyle.makeDivider(context,12),new FrameLayout.LayoutParams(-1,Math.max(1,dp(0.6f)),Gravity.BOTTOM));
 
   longPress=()->{if(gesture!=null && gesture.stationary()){held=true;front.performLongClick();}};
   front.setOnClickListener(v->{if(front.getTranslationX()>1)close();else if(tap!=null)tap.run();});

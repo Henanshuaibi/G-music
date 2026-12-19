@@ -18,7 +18,7 @@ import java.util.concurrent.Executors;
  */
 public final class FocusActivity extends Activity {
  private PulseView visual;private ImageView backdrop;private TextView topLyric,titleView,timeView;private SlimProgressBar progressBar;
- private PlayerService service;private boolean bound,resumed;
+ private PlayerService service;private boolean bound,resumed,dragging;
  private Bitmap lastSrc,renderedBg;private int lastBlur=-1,backdropGen=0;
  private final Handler handler=new Handler(Looper.getMainLooper());
  private final ExecutorService blurPool=Executors.newSingleThreadExecutor();
@@ -86,14 +86,38 @@ public final class FocusActivity extends Activity {
   timeView=new TextView(this);timeView.setText("00:00 - 00:00");timeView.setTextSize(11);timeView.setTextColor(0xddffffff);
   timeView.setGravity(Gravity.RIGHT);timeView.setSingleLine(true);
   timeView.setTypeface(Typeface.create("sans-serif-medium",0));
+  timeView.setFontFeatureSettings("tnum");
   LinearLayout.LayoutParams timeLp=new LinearLayout.LayoutParams(-1,-2);timeLp.topMargin=dp(2);
   hud.addView(timeView,timeLp);
 
   progressBar=new SlimProgressBar(this);
-  progressBar.setOnSeekListener(ms->{if(service!=null)service.seek(ms);refreshHud();});
-  hud.addView(progressBar,new LinearLayout.LayoutParams(-1,dp(20)));
+  progressBar.setOnScrubListener((ms,active)->{
+   dragging=active;
+   if(service!=null){
+    String ts=clock2(ms)+" - "+clock2(service.duration());
+    if(!ts.contentEquals(timeView.getText()))timeView.setText(ts);
+    LrcLyrics lrc=service.lyrics();
+    if(lrc!=null && !lrc.isEmpty()){
+     String ln=lrc.lineAt(Math.max(0,ms+service.lyricShiftMs())).replace('\n',' ');
+     if(!ln.isEmpty() && !ln.contentEquals(topLyric.getText()))topLyric.setText(ln);
+    }
+   }
+  });
+  progressBar.setOnSeekListener(ms->{dragging=false;if(service!=null)service.seek(ms);refreshHud();});
+  hud.addView(progressBar,new LinearLayout.LayoutParams(-1,dp(30)));
 
   host.addView(hud,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+  if(Build.VERSION.SDK_INT>=30){
+   host.setOnApplyWindowInsetsListener((v,insets)->{
+    android.graphics.Insets cut=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+    int hPad=Math.max(dp(48),Math.max(cut.left,cut.right)+dp(16));
+    hud.setPadding(hPad,0,hPad,Math.max(dp(14),cut.bottom+dp(8)));
+    topLp.topMargin=Math.max(dp(12),cut.top+dp(6));
+    topLp.leftMargin=topLp.rightMargin=Math.max(dp(56),Math.max(cut.left,cut.right)+dp(16));
+    topLyric.setLayoutParams(topLp);
+    return insets;
+   });
+  }
   setContentView(host);
   hideBars();
   bound=bindService(new Intent(this,PlayerService.class),connection,BIND_AUTO_CREATE);
@@ -140,6 +164,7 @@ public final class FocusActivity extends Activity {
   String art=t.artist==null?"":t.artist.replaceFirst("^(?:B站|YouTube)\\s*·\\s*","").trim();
   String fullTitle=(art.isEmpty() || t.title.contains(art))?t.title:(art+" - "+t.title);
   if(!fullTitle.contentEquals(titleView.getText()))titleView.setText(fullTitle);
+  if(dragging || (progressBar!=null && progressBar.isDragging()))return;
   int pos=service.position(),dur=service.duration();
   String ts=clock2(pos)+" - "+clock2(dur);
   if(!ts.contentEquals(timeView.getText()))timeView.setText(ts);

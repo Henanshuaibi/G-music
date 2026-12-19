@@ -111,8 +111,27 @@ public final class UsbExclusiveCheck {
 
   // Verify native libgmusic_uac.so loads in real Android ART VM and JNI symbols resolve
   File soFile=new File("build/native/lib/arm64-v8a/libgmusic_uac.so");
-  expect(soFile.isFile() && UsbDacDriver.loadLibraryFile(soFile.getAbsolutePath()) && UsbDacDriver.isNativeReady(),"load libgmusic_uac.so in ART");
-  expect(UsbDacDriver.nativeGetSpeed(-1)==0,"JNI nativeGetSpeed(-1) invocation");
+  expect(soFile.isFile(),"libgmusic_uac.so exists");
+  File loadTarget=soFile,stagedSo=null;
+  if(!soFile.getCanonicalPath().startsWith("/data/")){
+   String[] candidates={System.getenv("TMPDIR"),"/data/data/com.termux/files/usr/tmp","/data/local/tmp"};
+   for(String c:candidates){
+    if(c==null || c.isEmpty())continue;
+    File base=new File(c);
+    if(base.isDirectory() && base.canWrite() && base.getCanonicalPath().startsWith("/data/")){
+     stagedSo=new File(base,"gmusic-check-libgmusic_uac.so");
+     try(FileInputStream in=new FileInputStream(soFile);FileOutputStream out=new FileOutputStream(stagedSo)){
+      byte[] buf=new byte[16384];int n;while((n=in.read(buf))>0)out.write(buf,0,n);
+     }
+     stagedSo.setReadable(true,true);stagedSo.setExecutable(true,true);
+     loadTarget=stagedSo;break;
+    }
+   }
+  }
+  try{
+   expect(UsbDacDriver.loadLibraryFile(loadTarget.getAbsolutePath()) && UsbDacDriver.isNativeReady(),"load libgmusic_uac.so in ART");
+   expect(UsbDacDriver.nativeGetSpeed(-1)==0,"JNI nativeGetSpeed(-1) invocation");
+  }finally{if(stagedSo!=null)stagedSo.delete();}
 
   // Verify UAC 1.0 raw USB descriptor parsing (16-bit & 24-bit alt settings, 44.1k/48k/96k discrete rates)
   byte[] uac1={
@@ -475,6 +494,38 @@ public final class UsbExclusiveCheck {
   int scStudio=PlaylistImporter.scoreAutoCandidate(new PlayerService.Track("周杰伦 - 晴天 Hi-Res无损原唱","B站 · 音乐","bili:BV1111111111",269000),autoTarget);
   int scCover=PlaylistImporter.scoreAutoCandidate(new PlayerService.Track("晴天 吉他翻唱 教学","B站 · 吉他","bili:BV2222222222",265000),autoTarget);
   expect(scStudio>scCover+1500,"auto-source scorer strongly prefers studio original over cover/tutorial");
+
+  // 0.46 Lyrics search parsers, inline tag stripping, CoverArt cloudsearch, and tombstone pruning
+  List<LrcLyrics.Candidate> neCloud=LrcLyrics.parseNeteaseSearchJson("{\"code\":200,\"result\":{\"songs\":[{\"id\":186016,\"name\":\"晴天\",\"dt\":269000,\"ar\":[{\"name\":\"周杰伦\"}]}]}}");
+  expect(neCloud.size()==1 && neCloud.get(0).neteaseId==186016L && "晴天".equals(neCloud.get(0).title) && "周杰伦".equals(neCloud.get(0).artist) && neCloud.get(0).durationMs==269000,"NetEase cloudsearch dt/ar parser");
+  List<LrcLyrics.Candidate> neSug=LrcLyrics.parseNeteaseSearchJson("{\"code\":200,\"result\":{\"songs\":[{\"id\":186016,\"name\":\"晴天\",\"duration\":269000,\"artists\":[{\"name\":\"周杰伦\"}]}]}}");
+  expect(neSug.size()==1 && neSug.get(0).neteaseId==186016L && "晴天".equals(neSug.get(0).title) && "周杰伦".equals(neSug.get(0).artist) && neSug.get(0).durationMs==269000,"NetEase suggest duration/artists parser");
+  List<LrcLyrics.Candidate> neEnc=LrcLyrics.parseNeteaseSearchJson("{\"code\":200,\"result\":\"35b17489deadbeef\"}");
+  expect(neEnc.isEmpty(),"NetEase encrypted hex result returns empty safely");
+  expect(LrcLyrics.parseNeteaseLyricJson("{\"nolyric\":true,\"lrc\":{\"lyric\":\"[00:01.00]x\"}}")==null,"NetEase nolyric returns null");
+  expect(LrcLyrics.parseNeteaseLyricJson("{\"uncollected\":true,\"lrc\":{\"lyric\":\"[00:01.00]x\"}}")==null,"NetEase uncollected returns null");
+  expect(LrcLyrics.parseNeteaseLyricJson("{\"lrc\":{\"lyric\":\"[00:00.00]纯音乐，请欣赏\"}}")==null,"NetEase short instrumental placeholder returns null");
+  String neBi=LrcLyrics.parseNeteaseLyricJson("{\"lrc\":{\"lyric\":\"[00:10.00]Hello\"},\"tlyric\":{\"lyric\":\"[00:10.00]你好\"}}");
+  expect(neBi!=null && neBi.contains("Hello") && neBi.contains("你好"),"NetEase bilingual lyric merges original + translation");
+  LrcLyrics inlineLrc=LrcLyrics.parse("[00:10.00]Hel<00:10.50>lo [00:10.80]world\n[00:10.04]你好世界\n");
+  expect(inlineLrc.synced && inlineLrc.lines.size()==1 && "Hello world\n你好世界".equals(inlineLrc.lines.get(0).text),"LRC parser strips inline tags and merges 50ms bilingual lines");
+  expect(LrcLyrics.extractEmbedded(null,"auto:ne:186016")==null,"extractEmbedded skips auto: sources");
+  String cleanQ=LrcLyrics.cleanSearchQuery(new PlayerService.Track("【Hi-Res】周杰伦《晴天》无损歌词版","B站 · UP主","bili:BV1xxx",269000));
+  expect(cleanQ.contains("晴天") && cleanQ.contains("周杰伦") && !cleanQ.contains("Hi-Res") && !cleanQ.contains("歌词"),"cleanSearchQuery strips Bilibili tags and keeps song+artist: "+cleanQ);
+  int lrcStudio=LrcLyrics.scoreCandidate(new LrcLyrics.Candidate("晴天","周杰伦",269000,"网易云","[00:01.00]a","",186016L),SongIdentity.normalized("晴天"),SongIdentity.normalized("周杰伦"),269000,false);
+  int lrcCover=LrcLyrics.scoreCandidate(new LrcLyrics.Candidate("晴天 (吉他翻唱)","路人",210000,"网易云","[00:01.00]a","",999L),SongIdentity.normalized("晴天"),SongIdentity.normalized("周杰伦"),269000,false);
+  expect(lrcStudio>lrcCover+800,"lyric scorer strongly prefers studio original over guitar cover");
+  String covUrl=CoverArt.parseNeteaseCoverUrl("{\"code\":200,\"result\":{\"songs\":[{\"al\":{\"picUrl\":\"http://p1.music.126.net/abc/123.jpg\"}}]}}");
+  expect(covUrl.startsWith("https://") && covUrl.endsWith("123.jpg?param=400y400"),"CoverArt cloudsearch al.picUrl returns HTTPS 400x400: "+covUrl);
+  expect("".equals(CoverArt.parseNeteaseCoverUrl("{\"result\":\"35b17489\"}")),"CoverArt encrypted result returns empty safely");
+  LinkedHashMap<String,Long> tombNeg=new LinkedHashMap<>();
+  tombNeg.put("pos",100L);tombNeg.put("oldNeg",-10L);tombNeg.put("newNeg",-200L);
+  CloudAccount.pruneTombstones(tombNeg,2,true);
+  expect(tombNeg.size()==2 && tombNeg.containsKey("pos") && !tombNeg.containsKey("oldNeg") && tombNeg.containsKey("newNeg"),"pruneTombstones negativeOnly keeps positives and drops oldest negative");
+  LinkedHashMap<String,Long> tombAll=new LinkedHashMap<>();
+  tombAll.put("oldPos",50L);tombAll.put("newPos",300L);tombAll.put("midPos",150L);
+  CloudAccount.pruneTombstones(tombAll,2,false);
+  expect(tombAll.size()==2 && !tombAll.containsKey("oldPos") && tombAll.containsKey("midPos") && tombAll.containsKey("newPos"),"pruneTombstones negativeOnly=false drops oldest positive");
 
   System.out.println("PASS: External Playlist Importer, Dual-Source YtClient/BiliClient fallback, ListenTogether E2E, CloudAccount CRDT, Bluetooth Auto-DSP, IE 200 PEQ, LRC Lyrics, UAC JNI, 96k/24b");
  }

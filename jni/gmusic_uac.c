@@ -119,6 +119,7 @@ typedef struct {
     int ring_write;
     int ring_count;
     pthread_mutex_t ring_lock;
+    pthread_mutex_t urb_lock;
 
     uint64_t rate_rem;
     atomic_int playing;
@@ -256,9 +257,11 @@ static void handle_feedback_urb(UacStream *s, int fb_idx) {
         urb->iso_frame_desc[0].status = 0;
         urb->buffer_length = 4;
         urb->flags = USBDEVFS_URB_ISO_ASAP;
-        if (ioctl(s->fd, USBDEVFS_SUBMITURB, urb) == 0) {
+        pthread_mutex_lock(&s->urb_lock);
+        if (!atomic_load(&s->stopping) && ioctl(s->fd, USBDEVFS_SUBMITURB, urb) == 0) {
             atomic_store(&s->fb_submitted[fb_idx], 1);
         }
+        pthread_mutex_unlock(&s->urb_lock);
     }
 }
 
@@ -271,11 +274,18 @@ static int submit_pending_out_urbs(UacStream *s) {
             continue;
         }
         fill_out_urb(s, s->out_urbs[i]);
+        pthread_mutex_lock(&s->urb_lock);
+        if (atomic_load(&s->stopping)) {
+            pthread_mutex_unlock(&s->urb_lock);
+            return -GM_ESHUTDOWN;
+        }
         if (ioctl(s->fd, USBDEVFS_SUBMITURB, s->out_urbs[i]) == 0) {
             atomic_store(&s->out_submitted[i], 1);
             in_flight++;
+            pthread_mutex_unlock(&s->urb_lock);
         } else {
             int err = GM_ERRNO;
+            pthread_mutex_unlock(&s->urb_lock);
             if (err == GM_ENODEV || err == GM_ESHUTDOWN) return -err;
         }
     }
@@ -299,9 +309,11 @@ static void *uac_iso_worker(void *arg) {
             s->fb_urbs[i]->iso_frame_desc[0].status = 0;
             s->fb_urbs[i]->buffer_length = 4;
             s->fb_urbs[i]->flags = USBDEVFS_URB_ISO_ASAP;
-            if (ioctl(s->fd, USBDEVFS_SUBMITURB, s->fb_urbs[i]) == 0) {
+            pthread_mutex_lock(&s->urb_lock);
+            if (!atomic_load(&s->stopping) && ioctl(s->fd, USBDEVFS_SUBMITURB, s->fb_urbs[i]) == 0) {
                 atomic_store(&s->fb_submitted[i], 1);
             }
+            pthread_mutex_unlock(&s->urb_lock);
         }
     }
 
@@ -346,10 +358,17 @@ static void *uac_iso_worker(void *arg) {
             int idx = (int)(tag - 1);
             atomic_store(&s->out_submitted[idx], 0);
             fill_out_urb(s, reaped);
+            pthread_mutex_lock(&s->urb_lock);
+            if (atomic_load(&s->stopping)) {
+                pthread_mutex_unlock(&s->urb_lock);
+                break;
+            }
             if (ioctl(s->fd, USBDEVFS_SUBMITURB, reaped) == 0) {
                 atomic_store(&s->out_submitted[idx], 1);
+                pthread_mutex_unlock(&s->urb_lock);
             } else {
                 int err = GM_ERRNO;
+                pthread_mutex_unlock(&s->urb_lock);
                 if (err == GM_ENODEV || err == GM_ESHUTDOWN) {
                     atomic_store(&s->error_code, -err);
                     break;
@@ -410,7 +429,7 @@ JNIEXPORT jlong JNICALL Java_cn_pulse_player_UsbDacDriver_nativeOpen(
         JNIEnv *env, jclass cls, jint fd, jint epOut, jint epFbIn,
         jint sampleRate, jint frameBytes, jint maxPktBytes, jint packetsPerSec) {
     (void)env; (void)cls;
-    if (fd < 0 || sampleRate <= 0 || frameBytes < 2 || frameBytes > 16 || maxPktBytes < frameBytes || packetsPerSec < 125) {
+    if (fd < 0 || sampleRate <= 0 || sampleRate > 1536000 || frameBytes < 2 || frameBytes > 16 || maxPktBytes < frameBytes || packetsPerSec < 125) {
         return 0;
     }
     UacStream *s = (UacStream *)calloc(1, sizeof(UacStream));
@@ -430,6 +449,7 @@ JNIEXPORT jlong JNICALL Java_cn_pulse_player_UsbDacDriver_nativeOpen(
     if (s->ring_cap_frames < 32768) s->ring_cap_frames = 32768;
 
     pthread_mutex_init(&s->ring_lock, NULL);
+    pthread_mutex_init(&s->urb_lock, NULL);
     s->ring = (uint8_t *)calloc((size_t)s->ring_cap_frames, (size_t)frameBytes);
     if (!s->ring) {
         pthread_mutex_destroy(&s->ring_lock);
@@ -482,6 +502,7 @@ fail:
     for (int i = 0; i < NUM_FB_URBS; i++) { free(s->fb_urbs[i]); free(s->fb_bufs[i]); }
     free(s->ring);
     pthread_mutex_destroy(&s->ring_lock);
+    pthread_mutex_destroy(&s->urb_lock);
     free(s);
     return 0;
 }
@@ -490,19 +511,32 @@ JNIEXPORT jint JNICALL Java_cn_pulse_player_UsbDacDriver_nativeWrite(
         JNIEnv *env, jclass cls, jlong handle, jbyteArray data, jint offsetBytes, jint frames) {
     (void)cls;
     UacStream *s = (UacStream *)(uintptr_t)handle;
-    if (!s || frames <= 0 || atomic_load(&s->error_code) < 0) return -1;
+    if (!s || data == NULL || offsetBytes < 0 || frames <= 0 || atomic_load(&s->error_code) < 0) return -1;
 
+    jsize arr_len = (*env)->GetArrayLength(env, data);
     int fb = s->frame_bytes;
+    if (offsetBytes >= arr_len) return 0;
+
     pthread_mutex_lock(&s->ring_lock);
     int space = s->ring_cap_frames - s->ring_count;
+    int max_fit = (int)(((int64_t)arr_len - (int64_t)offsetBytes) / fb);
     int to_write = frames < space ? frames : space;
+    if (to_write > max_fit) to_write = max_fit;
     if (to_write > 0) {
         int first = s->ring_cap_frames - s->ring_write;
         if (first > to_write) first = to_write;
         (*env)->GetByteArrayRegion(env, data, offsetBytes, first * fb, (jbyte *)(s->ring + (size_t)s->ring_write * fb));
+        if ((*env)->ExceptionCheck(env)) {
+            pthread_mutex_unlock(&s->ring_lock);
+            return -1;
+        }
         int second = to_write - first;
         if (second > 0) {
             (*env)->GetByteArrayRegion(env, data, offsetBytes + first * fb, second * fb, (jbyte *)s->ring);
+            if ((*env)->ExceptionCheck(env)) {
+                pthread_mutex_unlock(&s->ring_lock);
+                return -1;
+            }
         }
         s->ring_write = (s->ring_write + to_write) % s->ring_cap_frames;
         s->ring_count += to_write;
@@ -560,6 +594,7 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeClose(JNIEnv *env
     UacStream *s = (UacStream *)(uintptr_t)handle;
     if (!s) return;
     atomic_store(&s->playing, 0);
+    pthread_mutex_lock(&s->urb_lock);
     atomic_store(&s->stopping, 1);
     for (int i = 0; i < NUM_OUT_URBS; i++) {
         if (atomic_load(&s->out_submitted[i]) && s->out_urbs[i]) ioctl(s->fd, USBDEVFS_DISCARDURB, s->out_urbs[i]);
@@ -567,6 +602,7 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeClose(JNIEnv *env
     for (int i = 0; i < NUM_FB_URBS; i++) {
         if (atomic_load(&s->fb_submitted[i]) && s->fb_urbs[i]) ioctl(s->fd, USBDEVFS_DISCARDURB, s->fb_urbs[i]);
     }
+    pthread_mutex_unlock(&s->urb_lock);
     if (s->thread_started) {
         pthread_join(s->thread, NULL);
     }
@@ -576,5 +612,6 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeClose(JNIEnv *env
     for (int i = 0; i < NUM_FB_URBS; i++) { free(s->fb_urbs[i]); free(s->fb_bufs[i]); }
     free(s->ring);
     pthread_mutex_destroy(&s->ring_lock);
+    pthread_mutex_destroy(&s->urb_lock);
     free(s);
 }

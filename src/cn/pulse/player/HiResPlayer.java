@@ -385,7 +385,7 @@ final class HiResPlayer implements AudioPlayer {
    if(floatLim>0)rampPos=applyRamp(pending,floatLim/outCh,outCh,0,rampTotal);
 
    float[] scaleScratch=new float[outCh*2048];
-   int dspDone=0;
+   int dspDone=0,packedOff=0,packedLen=0,packedBps=0;
    byte[] byteBuf=(!useUac && outEnc==AudioFormat.ENCODING_PCM_FLOAT)?null:new byte[Math.max(16384,pending.length*4)];
    int[] rngHolder={ditherState};long skipUntilUs=0L,drainDeadline=0L;
    if(outputEnd)drainDeadline=SystemClock.elapsedRealtime()+bufferMs+120;
@@ -400,7 +400,7 @@ final class HiResPlayer implements AudioPlayer {
      if(useUac){uac.setPlaying(false);uac.flush();}
      else{if(builtTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)builtTrack.pause();builtTrack.flush();headZero=builtTrack.getPlaybackHeadPosition()&0xffffffffL;}
      writtenFrames=0;anchorMs=seekTarget;rsPhase[0]=0.0;Arrays.fill(rsPrev,0f);Arrays.fill(nsState,0f);dsp.reset();
-     floatOff=0;floatLim=0;dspDone=0;inputEnd=false;outputEnd=false;completionSent=false;
+     floatOff=0;floatLim=0;dspDone=0;packedOff=0;packedLen=0;packedBps=0;inputEnd=false;outputEnd=false;completionSent=false;
      rampTotal=Math.max(1,outSampleRate*(seekTarget>0?18:6)/1000);rampPos=0;
      extractor.seekTo(seekTarget*1000L,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);codec.flush();
      skipUntilUs=seekTarget*1000L;
@@ -420,43 +420,70 @@ final class HiResPlayer implements AudioPlayer {
     }
 
     if(floatOff<floatLim){
-     int avail=floatLim-floatOff,chunkFrames=Math.min(avail/outCh,2048),chunk=chunkFrames*outCh;
+     int avail=floatLim-floatOff,chunkFrames=Math.min(avail/outCh,2048);
+     if(chunkFrames<=0){floatOff=floatLim;packedOff=0;packedLen=0;packedBps=0;continue;}
+     int chunk=chunkFrames*outCh;
      HiFiDsp.Config cfg=dspConfig;boolean btAuto=!useUac && btOutputActive;
      boolean runDsp=(cfg!=null && !cfg.isBitPerfectBypass()) || btAuto;
-     int wantDspEnd=floatOff+chunk;
-     if(dspDone<wantDspEnd){
-      if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto);
-      dspDone=wantDspEnd;
-     }
      if(useUac){
-      float scale=uacGain*focusGain*sleepGain;
-      boolean needDither=runDsp || scale<0.9999f || rampPos<rampTotal || (outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16);
-      if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
-      packPcmShaped(pending,floatOff,chunk,outCh,outEnc,scale,needDither,rngHolder,nsState,byteBuf);
-      int wf=uac.writeFrames(byteBuf,0,chunkFrames);
+      if(packedLen==0){
+       int wantDspEnd=floatOff+chunk;
+       if(dspDone<wantDspEnd){
+        if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto);
+        dspDone=wantDspEnd;
+       }
+       float scale=uacGain*focusGain*sleepGain;
+       boolean needDither=runDsp || scale<0.9999f || rampPos<rampTotal || (outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16);
+       if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
+       packedLen=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,scale,needDither,rngHolder,nsState,byteBuf);
+       packedOff=0;packedBps=packedLen/chunk;
+      }
+      int frameBytes=packedBps*outCh;
+      int remFrames=(packedLen-packedOff)/frameBytes;
+      int wf=uac.writeFrames(byteBuf,packedOff,remFrames);
       if(wf<0)throw new IllegalStateException("USB write error");
-      if(wf>0){floatOff+=wf*outCh;writtenFrames+=wf;}
-      else{synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(8);}catch(InterruptedException ignored){}}}
+      if(wf>0){
+       packedOff+=wf*frameBytes;floatOff+=wf*outCh;writtenFrames+=wf;
+       if(packedOff>=packedLen){packedOff=0;packedLen=0;packedBps=0;}
+      }else{synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(8);}catch(InterruptedException ignored){}}}
      }else{
-      int writtenSamples;
+      int framesDone=0;
       float swScale=usbBitPerfect?sleepGain:1f;
       if(outEnc==AudioFormat.ENCODING_PCM_FLOAT){
+       int wantDspEnd=floatOff+chunk;
+       if(dspDone<wantDspEnd){
+        if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto);
+        dspDone=wantDspEnd;
+       }
        float[] srcBuf=pending;int srcOff=floatOff;
        if(swScale<0.9999f){
         if(scaleScratch.length<chunk)scaleScratch=new float[chunk];
         for(int i=0;i<chunk;i++)scaleScratch[i]=pending[floatOff+i]*swScale;
         srcBuf=scaleScratch;srcOff=0;
        }
-       writtenSamples=builtTrack.write(srcBuf,srcOff,chunk,AudioTrack.WRITE_NON_BLOCKING);
+       int ws=builtTrack.write(srcBuf,srcOff,chunk,AudioTrack.WRITE_NON_BLOCKING);
+       if(ws>0)framesDone=ws/outCh;
       }else{
-       boolean needDither=runDsp || swScale<0.9999f || (outEnc==AudioFormat.ENCODING_PCM_16BIT && (!lossless16 || (!usbBitPerfect && focusGain<0.9999f) || rampPos<rampTotal));
-       if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
-       int bytes=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,swScale,needDither,rngHolder,nsState,byteBuf);
-       int bPerSample=bytes/chunk;
-       int wb=builtTrack.write(byteBuf,0,bytes,AudioTrack.WRITE_NON_BLOCKING);
-       writtenSamples=wb>0?wb/bPerSample:wb;
+       if(packedLen==0){
+        int wantDspEnd=floatOff+chunk;
+        if(dspDone<wantDspEnd){
+         if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto);
+         dspDone=wantDspEnd;
+        }
+        boolean needDither=runDsp || swScale<0.9999f || (outEnc==AudioFormat.ENCODING_PCM_16BIT && (!lossless16 || (!usbBitPerfect && focusGain<0.9999f) || rampPos<rampTotal));
+        if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
+        packedLen=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,swScale,needDither,rngHolder,nsState,byteBuf);
+        packedOff=0;packedBps=packedLen/chunk;
+       }
+       int frameBytes=packedBps*outCh;
+       int wb=builtTrack.write(byteBuf,packedOff,packedLen-packedOff,AudioTrack.WRITE_NON_BLOCKING);
+       if(wb>0){
+        framesDone=wb/frameBytes;
+        packedOff+=framesDone*frameBytes;
+        if(packedOff>=packedLen){packedOff=0;packedLen=0;packedBps=0;}
+       }
       }
-      if(writtenSamples>0){floatOff+=writtenSamples;writtenFrames+=writtenSamples/outCh;}
+      if(framesDone>0){floatOff+=framesDone*outCh;writtenFrames+=framesDone;}
       else{synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(10);}catch(InterruptedException ignored){}}}
      }
      continue;
@@ -498,9 +525,11 @@ final class HiResPlayer implements AudioPlayer {
       batchSamples+=got;
       outputEnd=(info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;codec.releaseOutputBuffer(out,false);
       if(outputEnd){
-       int curMs=position();
-       if(durationMs>0 && curMs+3500<durationMs && (uri.startsWith("https://") || uri.startsWith("http://"))){
-        throw new java.io.IOException("premature network stream EOF at "+curMs+"/"+durationMs);
+       int decodedMs=outSampleRate>0
+        ?anchorMs+(int)((writtenFrames+(long)(floatLim-floatOff+batchSamples)/outCh)*1000L/outSampleRate)
+        :position();
+       if(durationMs>0 && decodedMs+3500<durationMs && (uri.startsWith("https://") || uri.startsWith("http://"))){
+        throw new java.io.IOException("premature network stream EOF at "+decodedMs+"/"+durationMs);
        }
        drainDeadline=SystemClock.elapsedRealtime()+bufferMs+220;
       }
@@ -512,7 +541,7 @@ final class HiResPlayer implements AudioPlayer {
       break;
      }
     }
-    floatOff=0;dspDone=0;
+    floatOff=0;dspDone=0;packedOff=0;packedLen=0;packedBps=0;
     if(batchSamples>0){
      if(useUac && inRate!=outSampleRate){
       int need=(int)((long)batchSamples*outSampleRate/inRate)+outCh*16;
@@ -541,11 +570,13 @@ final class HiResPlayer implements AudioPlayer {
  }
 
  private static MediaCodec openDecoder(String mime,MediaFormat trackFormat)throws Exception{
+  MediaCodec firstCodec=null;
   try{
-   MediaCodec c=MediaCodec.createDecoderByType(mime);
+   firstCodec=MediaCodec.createDecoderByType(mime);
    trackFormat.setInteger(MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_FLOAT);
-   c.configure(trackFormat,null,null,0);c.start();return c;
+   firstCodec.configure(trackFormat,null,null,0);firstCodec.start();return firstCodec;
   }catch(Exception first){
+   if(firstCodec!=null)try{firstCodec.release();}catch(Exception ignored){}
    MediaCodec c=MediaCodec.createDecoderByType(mime);
    if(Build.VERSION.SDK_INT>=29)trackFormat.removeKey(MediaFormat.KEY_PCM_ENCODING);
    else trackFormat.setInteger(MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_16BIT);
@@ -602,6 +633,9 @@ final class HiResPlayer implements AudioPlayer {
     float s=readSample(ob,enc);out[outIdx++]=s;if(outCh==2)out[outIdx++]=s;
    }else if(inCh==2 && outCh==2){
     out[outIdx++]=readSample(ob,enc);out[outIdx++]=readSample(ob,enc);
+   }else if(inCh==2 && outCh==1){
+    float l=readSample(ob,enc),r=readSample(ob,enc);
+    out[outIdx++]=(l+r)*0.5f;
    }else{
     float l=readSample(ob,enc),r=readSample(ob,enc),extra=0f;
     for(int c=2;c<inCh;c++)extra+=readSample(ob,enc);

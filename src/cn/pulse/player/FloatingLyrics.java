@@ -234,7 +234,8 @@ public final class FloatingLyrics {
    }
    if(config.locked && toolsRow!=null)toolsRow.setVisibility(View.GONE);
    int wantFlags=layoutFlags(config.locked);
-   int wantY=config.posY>=0?config.posY:lp.y;
+   int defY=Math.max(dp(44),service.getResources().getDisplayMetrics().heightPixels/9);
+   int wantY=config.posY>=0?config.posY:defY;
    if(lp.flags!=wantFlags || lp.x!=config.posX || lp.y!=wantY){
     lp.flags=wantFlags;lp.x=config.posX;lp.y=wantY;
     if(attached && wm!=null)try{wm.updateViewLayout(root,lp);}catch(Exception ignored){}

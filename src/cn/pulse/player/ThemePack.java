@@ -9,6 +9,8 @@ import org.json.*;
 
 /** Offline static colors and wallpapers. */
 public final class ThemePack {
+ private static volatile ThemePack cachedActive;
+ private static volatile String cachedKey="";
  public final File directory;public final String name,wallpaper;public final int accent,backgroundColor;
  private ThemePack(File directory,JSONObject m)throws Exception{
   String format=m.optString("format");if(!"gmusic.theme.v1".equals(format) || m.has("script"))throw new IOException("仅支持静态主题 gmusic.theme.v1");this.directory=directory;name=m.optString("name","").trim();if(name.isEmpty() || name.length()>48)throw new IOException("扩展名称需为 1–48 个字符");
@@ -29,9 +31,20 @@ public final class ThemePack {
  }
  static void delete(File f){File[] children=f.listFiles();if(children!=null)for(File c:children)delete(c);f.delete();}
  public static File root(Context c){return new File(c.getFilesDir(),"extensions");}
- public static ThemePack active(Context c){String name=c.getSharedPreferences("extensions",0).getString("active","");if(!name.matches("pack-[a-zA-Z0-9-]+"))return null;try{return read(new File(root(c),name));}catch(Exception e){select(c,null);return null;}}
+ public static ThemePack active(Context c){
+  String name=c.getSharedPreferences("extensions",0).getString("active","");
+  if(!name.matches("pack-[a-zA-Z0-9-]+")){cachedActive=null;cachedKey="";return null;}
+  File dir=new File(root(c),name);
+  File man=new File(dir,"manifest.json");
+  String key=dir.getAbsolutePath()+"|"+man.lastModified()+"|"+man.length();
+  ThemePack hit=cachedActive;
+  if(hit!=null && key.equals(cachedKey))return hit;
+  try{ThemePack loaded=read(dir);cachedActive=loaded;cachedKey=key;return loaded;}
+  catch(Exception e){cachedActive=null;cachedKey="";select(c,null);return null;}
+ }
  /** Remove only retired script packs; preserve static themes and all music data. */
  public static void removeLegacyPlugins(Context c){
+  cachedActive=null;cachedKey="";
   File[] folders=root(c).listFiles();if(folders!=null)for(File dir:folders)try{
    if(!dir.getName().matches("pack-[a-zA-Z0-9-]+") || !root(c).getCanonicalFile().equals(dir.getCanonicalFile().getParentFile()))continue;
    JSONObject m=manifest(dir);if("gmusic.plugin.v1".equals(m.optString("format")) || m.has("script")){
@@ -41,8 +54,9 @@ public final class ThemePack {
   }catch(Exception ignored){}
   delete(new File(c.getCacheDir(),"theme-preview"));
  }
- public static void select(Context c,ThemePack p){c.getSharedPreferences("extensions",0).edit().putString("active",p==null?"":p.directory.getName()).apply();}
+ public static void select(Context c,ThemePack p){cachedActive=null;cachedKey="";c.getSharedPreferences("extensions",0).edit().putString("active",p==null?"":p.directory.getName()).apply();}
  public static void remove(Context c,ThemePack pack)throws IOException{
+  cachedActive=null;cachedKey="";
   File folder=pack.directory.getCanonicalFile(),base=root(c).getCanonicalFile();if(!base.equals(folder.getParentFile()) || !folder.getName().matches("pack-[a-zA-Z0-9-]+"))throw new IOException("无效的主题目录");
   String active=c.getSharedPreferences("extensions",0).getString("active","");if(folder.getName().equals(active))select(c,null);delete(folder);if(folder.exists())throw new IOException("主题文件未能全部删除，请重试");
  }
