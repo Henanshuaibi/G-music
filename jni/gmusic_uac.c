@@ -181,10 +181,10 @@ static void release_and_reconnect(int fd, int ifno) {
     ioctl(fd, USBDEVFS_IOCTL, &conn);
 }
 
-/* Click-free micro-ramp (<=16 frames, ~0.3ms) used ONLY on underrun/resume edges; steady-state PCM is 100% bit-exact untouched. */
+/* Click-free micro-ramp (<=256 frames, ~5ms) used ONLY on pause/resume/underrun edges; steady-state PCM is 100% bit-exact untouched. */
 static void ramp_pcm_edge(uint8_t *buf, int frames, int channels, int sub_bytes, int is_float, int fade_out) {
     if (frames <= 1 || channels <= 0 || sub_bytes < 2 || sub_bytes > 4) return;
-    int n = frames < 16 ? frames : 16;
+    int n = frames < 256 ? frames : 256;
     int start = fade_out ? (frames - n) : 0;
     int fb = channels * sub_bytes;
     for (int i = 0; i < n; i++) {
@@ -275,6 +275,21 @@ static void fill_out_urb(UacStream *s, struct usbdevfs_urb *urb) {
                 atomic_fetch_add(&s->underrun_count, 1LL);
             }
             s->was_streaming = 1;
+        } else if (!is_playing && s->was_streaming && frames > 0 && s->ring_count > 0) {
+            /* Smooth ~5ms hardware-edge fade-out on pause so IEMs never hear an abrupt cut */
+            int take = frames < s->ring_count ? frames : s->ring_count;
+            int first = s->ring_cap_frames - s->ring_read;
+            if (first > take) first = take;
+            memcpy(dst, s->ring + (size_t)s->ring_read * fb, (size_t)first * fb);
+            int second = take - first;
+            if (second > 0) memcpy(dst + (size_t)first * fb, s->ring, (size_t)second * fb);
+            s->ring_read = (s->ring_read + take) % s->ring_cap_frames;
+            s->ring_count -= take;
+            consumed_total += take;
+            if (take > 1) ramp_pcm_edge(dst, take, s->channels, s->sub_bytes, s->is_float, 1);
+            if (take < frames) memset(dst + (size_t)take * fb, 0, (size_t)(frames - take) * fb);
+            s->was_streaming = 0;
+            s->need_fade_in = 1;
         } else if (pkt_bytes > 0) {
             if (is_playing && s->was_streaming && s->ring_count == 0) {
                 atomic_fetch_add(&s->underrun_count, 1LL);

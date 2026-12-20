@@ -57,6 +57,7 @@ public class PlayerService extends Service {
   uf.addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED);
   if(Build.VERSION.SDK_INT>=33)registerReceiver(usbReceiver,uf,Context.RECEIVER_EXPORTED);else registerReceiver(usbReceiver,uf);
   hadUsbOutput=UsbExclusive.hasUsbOutput(audio);
+  hadExternalAudio=hasAnyExternalOutput(audio);
   audio.registerAudioDeviceCallback(usbDeviceCallback,main);
   PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
   if(pm!=null){cpuWakeLock=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"cn.pulse.player:audio");cpuWakeLock.setReferenceCounted(false);}
@@ -310,6 +311,7 @@ public class PlayerService extends Service {
      if(target instanceof HiResPlayer){
       HiResPlayer hp=(HiResPlayer)target;
       hp.setUacGain(initUacGain);
+      hp.setListeningVolume(UsbExclusive.uacVolume(this)/100f);
       hp.setBitrateHint(bitrateKbps);
       hp.setDspConfig(HiFiDsp.load(this));
       hp.setSleepGain(currentSleepGain);
@@ -342,7 +344,7 @@ public class PlayerService extends Service {
  private VolumeProvider uacVolumeProvider;
  private String usbStatus="",engineNote="";
  private UsbExclusive.SourceSpec sourceSpec=UsbExclusive.SourceSpec.UNKNOWN;
- private boolean usbBitPerfectActive,hadUsbOutput;
+ private boolean usbBitPerfectActive,hadUsbOutput,hadExternalAudio;
  private final ExecutorService lyricsExec=Executors.newSingleThreadExecutor();
  private final ExecutorService coverExec=Executors.newSingleThreadExecutor();
  private final ExecutorService uacVolExec=Executors.newSingleThreadExecutor();
@@ -435,11 +437,15 @@ public class PlayerService extends Service {
   if(session==null)return;
   UsbDacDriver.Session uac=uacSession;
   if(uac!=null && uac.healthy()){
-   int step=(UsbExclusive.uacVolume(this)+2)/4;
-   if(uacVolumeProvider==null){
-    uacVolumeProvider=new VolumeProvider(VolumeProvider.VOLUME_CONTROL_ABSOLUTE,25,step){
-     public void onSetVolumeTo(int v){setUacVolume(v*4);}
-     public void onAdjustVolume(int dir){if(dir!=0)setUacVolume(UsbExclusive.uacVolume(PlayerService.this)+(dir>0?4:-4));}
+   boolean ultra=UsbExclusive.uacUltraFineVol(this);
+   final int maxSteps=ultra?100:50;
+   final int delta=ultra?1:2;
+   int vol=UsbExclusive.uacVolume(this);
+   int step=ultra?vol:(vol+1)/2;
+   if(uacVolumeProvider==null || uacVolumeProvider.getMaxVolume()!=maxSteps){
+    uacVolumeProvider=new VolumeProvider(VolumeProvider.VOLUME_CONTROL_ABSOLUTE,maxSteps,step){
+     public void onSetVolumeTo(int v){setUacVolume(v*delta);}
+     public void onAdjustVolume(int dir){if(dir!=0)setUacVolume(UsbExclusive.uacVolume(PlayerService.this)+(dir>0?delta:-delta));}
     };
    }else uacVolumeProvider.setCurrentVolume(step);
    session.setPlaybackToRemote(uacVolumeProvider);
@@ -447,11 +453,21 @@ public class PlayerService extends Service {
    session.setPlaybackToLocal(UsbExclusive.MEDIA);
   }
  }
+ public void rebuildVolumeRouting(){
+  uacVolumeProvider=null;
+  syncVolumeRouting();
+  update();
+ }
  public void setUacVolume(int percent){
   int clamped=Math.max(0,Math.min(100,percent));
   UsbExclusive.setUacVolume(this,clamped);
-  if(uacVolumeProvider!=null)uacVolumeProvider.setCurrentVolume((clamped+2)/4);
+  boolean ultra=UsbExclusive.uacUltraFineVol(this);
+  if(uacVolumeProvider!=null)uacVolumeProvider.setCurrentVolume(ultra?clamped:(clamped+1)/2);
+  if(player instanceof HiResPlayer)((HiResPlayer)player).setListeningVolume(clamped/100f);
   applyCurrentUacVolume(clamped);
+ }
+ public String audioTelemetry(){
+  return (player instanceof HiResPlayer)?((HiResPlayer)player).telemetrySummary():"";
  }
  public void refreshUacVolume(){
   applyCurrentUacVolume(UsbExclusive.uacVolume(this));
@@ -511,14 +527,29 @@ public class PlayerService extends Service {
    }
   }
  };
+ private static boolean hasAnyExternalOutput(AudioManager am){
+  if(am==null)return false;
+  for(AudioDeviceInfo d:am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)){
+   int t=d.getType();
+   if(UsbExclusive.isUsb(t) || UsbExclusive.isBluetooth(t) || t==AudioDeviceInfo.TYPE_WIRED_HEADSET || t==AudioDeviceInfo.TYPE_WIRED_HEADPHONES)return true;
+  }
+  return false;
+ }
+ private void maybeAutoResumeOnPlug(){
+  if(!UsbExclusive.autoResumeOnPlug(this) || playWhenReady || current()==null)return;
+  main.postDelayed(()->{if(!playWhenReady && current()!=null && UsbExclusive.autoResumeOnPlug(PlayerService.this))resume();},380L);
+ }
  private final AudioDeviceCallback usbDeviceCallback=new AudioDeviceCallback(){
   public void onAudioDevicesAdded(AudioDeviceInfo[] added){
-   if(audio==null)return;boolean now=UsbExclusive.hasUsbOutput(audio);
+   if(audio==null)return;boolean now=UsbExclusive.hasUsbOutput(audio);boolean nowExt=hasAnyExternalOutput(audio);
+   boolean freshlyPlugged=nowExt && !hadExternalAudio;
+   hadExternalAudio=nowExt;
    if(now && !hadUsbOutput){hadUsbOutput=true;if(UsbExclusive.enabled(PlayerService.this)){if(UsbDacDriver.requestPermission(PlayerService.this) && current()!=null && (ready || loading))outputModeChanged();else refreshDsp();}else refreshDsp();}
    else refreshDsp();
+   if(freshlyPlugged)maybeAutoResumeOnPlug();
   }
   public void onAudioDevicesRemoved(AudioDeviceInfo[] removed){
-   if(audio==null)return;boolean now=UsbExclusive.hasUsbOutput(audio);
+   if(audio==null)return;boolean now=UsbExclusive.hasUsbOutput(audio);hadExternalAudio=hasAnyExternalOutput(audio);
    if(!now && hadUsbOutput && !uacOpening && uacSession==null){hadUsbOutput=false;if(playWhenReady)pauseWithReason("USB 音频设备拔出");UsbExclusive.clear(audio);usbBitPerfectActive=false;if(UsbExclusive.enabled(PlayerService.this))usbStatus="USB 设备已拔出，已自动暂停保护";update();}
    else refreshDsp();
   }

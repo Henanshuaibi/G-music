@@ -774,14 +774,26 @@ public class MainActivity extends Activity {
    profBtns[p]=pb;addButton(profRow,pb);
   }
 
+  Button abBtn=button("",()->{
+   boolean next=!HiFiDsp.isAbBypass();
+   HiFiDsp.setAbBypass(next);
+   if(service!=null)service.refreshDsp();
+   refreshUi[0].run();refresh();
+   toast(next?"已瞬时切换为纯 Bit-Perfect 原声（盲测对比）":"已切回当前母带调音");
+  });
+  LinearLayout.LayoutParams abLp=new LinearLayout.LayoutParams(-1,dp(42));abLp.setMargins(dp(4),dp(0),dp(4),dp(6));box.addView(abBtn,abLp);
+
   Button eqBtn=button("",()->{
    HiFiDsp.Config c=HiFiDsp.load(this);
    showStyled(new AlertDialog.Builder(this).setTitle("耳机与曲风调音（实时切换）").setSingleChoiceItems(HiFiDsp.EQ_NAMES,c.eqPreset,(d,w)->{
-    HiFiDsp.Config cur=HiFiDsp.load(this);HiFiDsp.save(this,new HiFiDsp.Config(w,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,cur.crossfeed,cur.warmth,cur.balanceSteps,cur.deessDb,cur.ispProtect,cur.lossyAir));
+    HiFiDsp.Config cur=HiFiDsp.load(this);HiFiDsp.save(this,new HiFiDsp.Config(w,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,cur.crossfeed,cur.warmth,cur.balanceSteps,cur.deessDb,cur.ispProtect,cur.lossyAir,cur.nightLoudness,cur.peq));
     if(service!=null)service.refreshDsp();d.dismiss();refreshUi[0].run();refresh();
    }).setNegativeButton("取消",null).create());
   });
   LinearLayout.LayoutParams pickLp1=new LinearLayout.LayoutParams(-1,dp(44));pickLp1.setMargins(dp(4),dp(2),dp(4),dp(2));box.addView(eqBtn,pickLp1);
+
+  Button peqBtn=button("",()->parametricEqDialog(()->{if(service!=null)service.refreshDsp();refreshUi[0].run();refresh();}));
+  LinearLayout.LayoutParams pickLpPeq=new LinearLayout.LayoutParams(-1,dp(44));pickLpPeq.setMargins(dp(4),dp(2),dp(4),dp(2));box.addView(peqBtn,pickLpPeq);
 
   Button osBtn=button("",()->{
    showStyled(new AlertDialog.Builder(this).setTitle("整数倍软件升频（绕过小尾巴初级硬件滤波）").setSingleChoiceItems(UsbExclusive.OVERSAMPLE_NAMES,UsbExclusive.oversampleMode(this),(d,w)->{
@@ -806,7 +818,7 @@ public class MainActivity extends Activity {
   Button cfBtn=button("",()->{
    HiFiDsp.Config c=HiFiDsp.load(this);
    showStyled(new AlertDialog.Builder(this).setTitle("BS2B 耳机自然交叉馈电（缓解入耳听觉疲劳）").setSingleChoiceItems(HiFiDsp.CROSSFEED_NAMES,c.crossfeed,(d,w)->{
-    HiFiDsp.Config cur=HiFiDsp.load(this);HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,w,cur.warmth,cur.balanceSteps,cur.deessDb,cur.ispProtect,cur.lossyAir));
+    HiFiDsp.Config cur=HiFiDsp.load(this);HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,w,cur.warmth,cur.balanceSteps,cur.deessDb,cur.ispProtect,cur.lossyAir,cur.nightLoudness,cur.peq));
     if(service!=null)service.refreshDsp();d.dismiss();refreshUi[0].run();refresh();
    }).setNegativeButton("取消",null).create());
   });
@@ -815,7 +827,7 @@ public class MainActivity extends Activity {
   Button stageBtn=button("",()->{
    HiFiDsp.Config c=HiFiDsp.load(this);
    showStyled(new AlertDialog.Builder(this).setTitle("M/S 空间声场（不糊人声）").setSingleChoiceItems(HiFiDsp.STAGE3D_NAMES,c.stage3d,(d,w)->{
-    HiFiDsp.Config cur=HiFiDsp.load(this);HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,w,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,cur.crossfeed,cur.warmth,cur.balanceSteps,cur.deessDb,cur.ispProtect,cur.lossyAir));
+    HiFiDsp.Config cur=HiFiDsp.load(this);HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,w,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,cur.crossfeed,cur.warmth,cur.balanceSteps,cur.deessDb,cur.ispProtect,cur.lossyAir,cur.nightLoudness,cur.peq));
     if(service!=null)service.refreshDsp();d.dismiss();refreshUi[0].run();refresh();
    }).setNegativeButton("取消",null).create());
   });
@@ -824,7 +836,7 @@ public class MainActivity extends Activity {
   Button warmBtn=button("",()->{
    HiFiDsp.Config c=HiFiDsp.load(this);
    showStyled(new AlertDialog.Builder(this).setTitle("模拟温润度（柔和偶次谐波）").setSingleChoiceItems(HiFiDsp.WARMTH_NAMES,c.warmth,(d,w)->{
-    HiFiDsp.Config cur=HiFiDsp.load(this);HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,cur.crossfeed,w,cur.balanceSteps,cur.deessDb,cur.ispProtect,cur.lossyAir));
+    HiFiDsp.Config cur=HiFiDsp.load(this);HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,cur.crossfeed,w,cur.balanceSteps,cur.deessDb,cur.ispProtect,cur.lossyAir,cur.nightLoudness,cur.peq));
     if(service!=null)service.refreshDsp();d.dismiss();refreshUi[0].run();refresh();
    }).setNegativeButton("取消",null).create());
   });
@@ -858,8 +870,12 @@ public class MainActivity extends Activity {
   String[] titles={
    "USB 独占模式（UAC 1.0/2.0 硬件直驱）\n绕过安卓混音与 48kHz 重采样，直接锁小尾巴晶振",
    "USB 硬件音量直控（DAC 芯片级调音）\n小音量听高敏耳塞时优先控 DAC 硬件衰减，保持 PCM 满幅位深",
+   "超精细音量键（0.5 dB/格 · 100 级）\n默认 1.0 dB/格（50 级）；开启后侧边键每按一格微调 0.5 dB",
    "真峰值防削波保护（ISP -1.5 dB 净空）\n消除 B站/油管与大响度流行歌解码过冲产生的数码刺耳感",
    "有损音源高频泛音修复（12–18kHz 空气感）\n轻柔补齐 B站 AAC / 油管 Opus 高频截断，播 FLAC/WAV 自动旁路",
+   "深夜小音量等响补偿（ISO 226 动态响度）\n小声听歌自动补回极低频与空气感，大音量（>72%）自动归零",
+   "智能跳过曲首 / 曲尾长静音（盲听零冷场）\n自动略过前奏死寂与 B站片尾空白，播原版无损专辑建议关闭",
+   "插上耳机 / 小尾巴自动续播（免亮屏盲听）\n插入 USB 解码器、有线耳机或连上蓝牙时自动渐入继续播放",
    "后台防抢焦点（切微信/其他应用不自动暂停音乐）\n默认开启：仅来电或语音通话时暂停并在通话后恢复",
    "纯净音频焦点（拒绝通知压音）\n收到消息提示音不压低音乐音量",
    "蓝牙耳机智能音质增强（连蓝牙自动生效）\n去蓝牙闷糊、补偿 AAC/SBC 高频空气感与防破音，插有线自动旁路",
@@ -875,10 +891,15 @@ public class MainActivity extends Activity {
     profBtns[p].setTextColor(sel?selText:Color.WHITE);
     profBtns[p].setBackground(sel?UiStyle.roundedBg(this,accent,12):UiStyle.roundedStrokeBg(this,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,12));
    }
+   boolean ab=HiFiDsp.isAbBypass();
+   abBtn.setText(ab?"正在对比纯 Bit-Perfect 原声 · 点此切回调音":"原声 A/B 瞬时对比（当前调音生效 · 点此盲听原声）");
+   abBtn.setTextColor(ab?selText:Color.WHITE);
+   abBtn.setBackground(ab?UiStyle.roundedBg(this,accent,12):UiStyle.roundedStrokeBg(this,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,12));
    bgBtn.setVisibility(batteryRestricted()?View.VISIBLE:View.GONE);
    volLabel.setText("USB 独占音量  "+UsbExclusive.uacVolumeLabel(v));
    if(!volBar.isPressed() && volBar.getProgress()!=v)volBar.setProgress(v);
    eqBtn.setText("耳机调音："+HiFiDsp.EQ_NAMES[dc.eqPreset]);
+   peqBtn.setText("10 段 PEQ："+dc.peq.summary());
    osBtn.setText("整数升频："+UsbExclusive.OVERSAMPLE_NAMES[UsbExclusive.oversampleMode(this)]);
    fltBtn.setText("数字滤波："+UsbExclusive.FILTER_NAMES[UsbExclusive.filterMode(this)]);
    cfBtn.setText("交叉馈电："+HiFiDsp.CROSSFEED_NAMES[dc.crossfeed]);
@@ -899,13 +920,17 @@ public class MainActivity extends Activity {
    authBtn.setVisibility(dac!=null && !um.hasPermission(dac)?View.VISIBLE:View.GONE);
    if(rows[0]!=null)rows[0].setChecked(UsbExclusive.enabled(this));
    if(rows[1]!=null)rows[1].setChecked(UsbExclusive.uacHwVolume(this));
-   if(rows[2]!=null)rows[2].setChecked(dc.ispProtect);
-   if(rows[3]!=null)rows[3].setChecked(dc.lossyAir);
-   if(rows[4]!=null)rows[4].setChecked(UsbExclusive.ignoreFocusLoss(this));
-   if(rows[5]!=null)rows[5].setChecked(UsbExclusive.pureFocus(this));
-   if(rows[6]!=null)rows[6].setChecked(UsbExclusive.btEnhance(this));
-   if(rows[7]!=null)rows[7].setChecked(dc.loudnessNorm);
-   info.setText(UsbExclusive.describe(this,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.usbStatus(),service==null?"":service.engineNote(),service==null?"":service.sleepTimerSummary(),service==null?"":service.uacKeepAliveNote(),service==null?"":service.lastPauseReason()));
+   if(rows[2]!=null)rows[2].setChecked(UsbExclusive.uacUltraFineVol(this));
+   if(rows[3]!=null)rows[3].setChecked(dc.ispProtect);
+   if(rows[4]!=null)rows[4].setChecked(dc.lossyAir);
+   if(rows[5]!=null)rows[5].setChecked(dc.nightLoudness);
+   if(rows[6]!=null)rows[6].setChecked(UsbExclusive.skipSilence(this));
+   if(rows[7]!=null)rows[7].setChecked(UsbExclusive.autoResumeOnPlug(this));
+   if(rows[8]!=null)rows[8].setChecked(UsbExclusive.ignoreFocusLoss(this));
+   if(rows[9]!=null)rows[9].setChecked(UsbExclusive.pureFocus(this));
+   if(rows[10]!=null)rows[10].setChecked(UsbExclusive.btEnhance(this));
+   if(rows[11]!=null)rows[11].setChecked(dc.loudnessNorm);
+   info.setText(UsbExclusive.describe(this,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.usbStatus(),service==null?"":service.engineNote(),service==null?"":service.sleepTimerSummary(),service==null?"":service.uacKeepAliveNote(),service==null?"":service.lastPauseReason(),service==null?"":service.audioTelemetry()));
   };
   SeekBar.OnSeekBarChangeListener toneListener=new SeekBar.OnSeekBarChangeListener(){
    public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){refreshUi[0].run();refresh();}
@@ -913,7 +938,7 @@ public class MainActivity extends Activity {
     if(!user)return;
     HiFiDsp.Config cur=HiFiDsp.load(MainActivity.this);
     int bDb=bassBar.getProgress()-6,vDb=vocalBar.getProgress()-6,dDb=deessBar.getProgress()-6,aDb=airBar.getProgress()-6,bal=balBar.getProgress()-15;
-    HiFiDsp.save(MainActivity.this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,bDb,vDb,aDb,cur.loudnessNorm,cur.crossfeed,cur.warmth,bal,dDb,cur.ispProtect,cur.lossyAir));
+    HiFiDsp.save(MainActivity.this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,bDb,vDb,aDb,cur.loudnessNorm,cur.crossfeed,cur.warmth,bal,dDb,cur.ispProtect,cur.lossyAir,cur.nightLoudness,cur.peq));
     bassLabel.setText("低频下潜微调（62Hz）  "+HiFiDsp.dbOffsetLabel(bDb));
     vocalLabel.setText("人声贴耳微调（1.45kHz）  "+HiFiDsp.dbOffsetLabel(vDb));
     deessLabel.setText("女声齿音控制（6.8kHz）  "+HiFiDsp.dbOffsetLabel(dDb));
@@ -946,23 +971,37 @@ public class MainActivity extends Activity {
      if(service!=null)service.refreshUacVolume();
      toast(next?"已优先启用 DAC 芯片硬件音量直控":"已切换为 32bit 浮点软件控音");
     }else if(idx==2){
-     HiFiDsp.Config cur=HiFiDsp.load(this);
-     HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,cur.crossfeed,cur.warmth,cur.balanceSteps,cur.deessDb,!cur.ispProtect,cur.lossyAir));
-     if(service!=null)service.refreshDsp();
+     boolean next=!UsbExclusive.uacUltraFineVol(this);UsbExclusive.setUacUltraFineVol(this,next);
+     if(service!=null)service.rebuildVolumeRouting();
+     toast(next?"侧边音量键已切为 100 级（0.5 dB/格）":"侧边音量键已切为 50 级（1.0 dB/格）");
     }else if(idx==3){
      HiFiDsp.Config cur=HiFiDsp.load(this);
-     HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,cur.crossfeed,cur.warmth,cur.balanceSteps,cur.deessDb,cur.ispProtect,!cur.lossyAir));
+     HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,cur.crossfeed,cur.warmth,cur.balanceSteps,cur.deessDb,!cur.ispProtect,cur.lossyAir,cur.nightLoudness,cur.peq));
      if(service!=null)service.refreshDsp();
     }else if(idx==4){
+     HiFiDsp.Config cur=HiFiDsp.load(this);
+     HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,cur.crossfeed,cur.warmth,cur.balanceSteps,cur.deessDb,cur.ispProtect,!cur.lossyAir,cur.nightLoudness,cur.peq));
+     if(service!=null)service.refreshDsp();
+    }else if(idx==5){
+     HiFiDsp.Config cur=HiFiDsp.load(this);
+     HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,cur.loudnessNorm,cur.crossfeed,cur.warmth,cur.balanceSteps,cur.deessDb,cur.ispProtect,cur.lossyAir,!cur.nightLoudness,cur.peq));
+     if(service!=null)service.refreshDsp();
+    }else if(idx==6){
+     boolean next=!UsbExclusive.skipSilence(this);UsbExclusive.setSkipSilence(this,next);
+     toast(next?"已开启智能跳过曲首/曲尾长静音":"已关闭静音裁剪，保留曲目完整原时长");
+    }else if(idx==7){
+     boolean next=!UsbExclusive.autoResumeOnPlug(this);UsbExclusive.setAutoResumeOnPlug(this,next);
+     toast(next?"已开启插上耳机/小尾巴自动渐入续播":"已关闭插拔自动续播");
+    }else if(idx==8){
      boolean next=!UsbExclusive.ignoreFocusLoss(this);UsbExclusive.setIgnoreFocusLoss(this,next);
      toast(next?"已开启后台防抢焦点：切其他应用不再自动暂停":"已关闭防抢焦点：切其他发声应用时将跟随系统暂停");
-    }else if(idx==5){
+    }else if(idx==9){
      boolean next=!UsbExclusive.pureFocus(this);UsbExclusive.setPureFocus(this,next);if(next && service!=null)service.restoreUnityVolume();
-    }else if(idx==6){
+    }else if(idx==10){
      boolean next=!UsbExclusive.btEnhance(this);UsbExclusive.setBtEnhance(this,next);if(service!=null)service.refreshDsp();
     }else{
      HiFiDsp.Config cur=HiFiDsp.load(this);
-     HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,!cur.loudnessNorm,cur.crossfeed,cur.warmth,cur.balanceSteps,cur.deessDb,cur.ispProtect,cur.lossyAir));
+     HiFiDsp.save(this,new HiFiDsp.Config(cur.eqPreset,cur.stage3d,cur.bassDb,cur.vocalDb,cur.airDb,!cur.loudnessNorm,cur.crossfeed,cur.warmth,cur.balanceSteps,cur.deessDb,cur.ispProtect,cur.lossyAir,cur.nightLoudness,cur.peq));
      if(service!=null)service.refreshDsp();
     }
     refreshUi[0].run();refresh();
@@ -971,9 +1010,78 @@ public class MainActivity extends Activity {
   }
   refreshUi[0].run();
   Runnable liveSync=refreshUi[0]::run;
+  final AlertDialog[] dlgRef=new AlertDialog[1];
+  final Runnable[] meterTick=new Runnable[1];
+  meterTick[0]=()->{
+   if(isFinishing() || isDestroyed() || dlgRef[0]==null || !dlgRef[0].isShowing())return;
+   info.setText(UsbExclusive.describe(this,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.usbStatus(),service==null?"":service.engineNote(),service==null?"":service.sleepTimerSummary(),service==null?"":service.uacKeepAliveNote(),service==null?"":service.lastPauseReason(),service==null?"":service.audioTelemetry()));
+   handler.postDelayed(meterTick[0],1000L);
+  };
   if(service!=null)service.addListener(liveSync);
   AlertDialog dlg=new AlertDialog.Builder(this).setTitle("Hi-Fi 独占与音质").setView(scroll).setNeutralButton("恢复无染色直通",(d,w)->{boolean wasOs=UsbExclusive.oversampleMode(this)!=UsbExclusive.OVERSAMPLE_OFF;HiFiDsp.resetBitPerfect(this);UsbExclusive.setOversampleMode(this,UsbExclusive.OVERSAMPLE_OFF);if(service!=null){if(wasOs)service.outputModeChanged();else service.refreshDsp();}refresh();toast("已恢复纯 Bit-Perfect 无染色直通");}).setPositiveButton("完成",null).create();
-  dlg.setOnDismissListener(d->{if(service!=null)service.removeListener(liveSync);});
+  dlgRef[0]=dlg;
+  dlg.setOnDismissListener(d->{handler.removeCallbacks(meterTick[0]);if(service!=null)service.removeListener(liveSync);});
+  showStyled(dlg);
+  handler.postDelayed(meterTick[0],1000L);
+ }
+ private void parametricEqDialog(Runnable onUpdated){
+  ParametricEq current=ParametricEq.load(this);
+  ScrollView scroll=new ScrollView(this);
+  LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(16),dp(8),dp(16),dp(8));
+  scroll.addView(box);
+
+  TextView guide=text("支持粘贴 AutoEQ / Squiglink / EqualizerAPO 标准 10 段 PEQ 参数（PK / LSC / HSC + Preamp），会绑定到当前耳机档位「"+HiFiDsp.PROFILE_NAMES[HiFiDsp.activeProfile(this)]+"」。",12,0xffd4d4dc);
+  guide.setGravity(Gravity.LEFT);guide.setLineSpacing(0,1.25f);
+  guide.setBackground(UiStyle.roundedStrokeBg(this,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,10));
+  guide.setPadding(dp(10),dp(8),dp(10),dp(8));
+  LinearLayout.LayoutParams gLp=new LinearLayout.LayoutParams(-1,-2);gLp.bottomMargin=dp(8);box.addView(guide,gLp);
+
+  EditText nameIn=new EditText(this);nameIn.setSingleLine(true);nameIn.setTextSize(13);
+  nameIn.setHint("曲线名称（如 IE 200 Harman）");
+  nameIn.setText(current.name);
+  UiStyle.styleInput(this,nameIn);
+  LinearLayout.LayoutParams nLp=new LinearLayout.LayoutParams(-1,-2);nLp.bottomMargin=dp(6);box.addView(nameIn,nLp);
+
+  EditText textIn=new EditText(this);textIn.setTextSize(11.5f);textIn.setMinLines(6);textIn.setMaxLines(12);textIn.setGravity(Gravity.TOP);
+  textIn.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+  textIn.setHint("Preamp: -3.8 dB\nFilter 1: ON LSC Fc 55 Hz Gain 3.2 dB Q 0.71\nFilter 2: ON PK Fc 7650 Hz Gain -4.2 dB Q 3.80");
+  textIn.setText(current.toText());
+  UiStyle.styleInput(this,textIn);
+  box.addView(textIn,new LinearLayout.LayoutParams(-1,-2));
+
+  LinearLayout tools=new LinearLayout(this);
+  addButton(tools,button("粘贴剪贴板",()->{
+   try{
+    ClipboardManager cb=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+    ClipData clip=cb==null?null:cb.getPrimaryClip();
+    if(clip!=null && clip.getItemCount()>0){CharSequence t=clip.getItemAt(0).coerceToText(this);if(t!=null)textIn.setText(t);}
+    else toast("剪贴板为空");
+   }catch(Exception e){toast("请长按输入框粘贴");}
+  }));
+  addButton(tools,button("内置专业曲线",()->{
+   showStyled(new AlertDialog.Builder(this).setTitle("一键填入实测 AutoEQ 曲线").setItems(ParametricEq.CURATED_NAMES,(d,w)->{
+    nameIn.setText(ParametricEq.CURATED_NAMES[w].split("（",2)[0]);
+    textIn.setText(ParametricEq.CURATED_TEXTS[w]);
+   }).setNegativeButton("取消",null).create());
+  }));
+  box.addView(tools);
+
+  AlertDialog dlg=new AlertDialog.Builder(this)
+   .setTitle("10 段自定义 PEQ / AutoEQ")
+   .setView(scroll)
+   .setPositiveButton("应用并保存",null)
+   .setNeutralButton("清除 PEQ",(d,w)->{ParametricEq.clear(this);if(onUpdated!=null)onUpdated.run();toast("已清除当前耳机的自定义 PEQ");})
+   .setNegativeButton("取消",null).create();
+  dlg.setOnShowListener(x->dlg.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{
+   String raw=textIn.getText().toString().trim();
+   if(raw.isEmpty()){ParametricEq.clear(this);if(onUpdated!=null)onUpdated.run();dlg.dismiss();toast("已清除自定义 PEQ");return;}
+   ParametricEq parsed=ParametricEq.parseAutoEqText(raw,nameIn.getText().toString().trim());
+   if(parsed.isEmpty()){textIn.setError("未识别出有效频段，请按 Filter 1: ON PK Fc 1000 Hz Gain 2.0 dB Q 1.4 格式填写");return;}
+   ParametricEq.save(this,parsed);
+   if(onUpdated!=null)onUpdated.run();
+   dlg.dismiss();
+   toast("已实时应用 "+parsed.bands.size()+" 段 64-bit PEQ（净空 "+String.format(Locale.US,"%+.1f dB",parsed.preampDb)+"）");
+  }));
   showStyled(dlg);
  }
  private void analysisInfo(){

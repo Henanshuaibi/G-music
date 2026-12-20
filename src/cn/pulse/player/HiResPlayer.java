@@ -21,7 +21,8 @@ final class HiResPlayer implements AudioPlayer {
  private Context sourceContext;private String uri;private Map<String,String> headers=Collections.emptyMap();
  private volatile AudioPlayer fallback;private volatile AudioTrack track;private Thread worker;
  private volatile boolean prepared,released,wantPlay,fadingPause;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0,hintedBitrateKbps=0;
- private volatile long writtenFrames,headZero;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f;private volatile boolean usbBitPerfect,btOutputActive;
+ private volatile long writtenFrames,headZero,meterClipCount;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f,listeningVolLevel=0.5f,meterPeakDb=-96f;private volatile boolean usbBitPerfect,btOutputActive;
+ private volatile HttpAudioSource activeHttp;
  private int ditherState=0x6d2b79f5;
  private final Runnable fadeStep=new Runnable(){
   public void run(){
@@ -35,6 +36,7 @@ final class HiResPlayer implements AudioPlayer {
  HiResPlayer(Context context,Listener listener,SpecCallback specCallback){
   this.app=context.getApplicationContext();this.listener=listener;this.specCallback=specCallback;
   this.uacGain=UsbExclusive.uacGain(UsbExclusive.uacVolume(this.app));
+  this.listeningVolLevel=UsbExclusive.uacVolume(this.app)/100f;
   this.dspConfig=HiFiDsp.load(this.app);
   AudioManager am=(AudioManager)this.app.getSystemService(Context.AUDIO_SERVICE);
   this.btOutputActive=UsbExclusive.hasBluetoothOutput(am) && UsbExclusive.btEnhance(this.app);
@@ -42,7 +44,33 @@ final class HiResPlayer implements AudioPlayer {
  void setUsbTarget(UsbExclusive.Target target){this.usbTarget=target;}
  void setUacSession(UsbDacDriver.Session session){this.uacSession=session;}
  void setUacGain(float g){this.uacGain=Math.max(0f,Math.min(1f,g));}
+ void setListeningVolume(float level){this.listeningVolLevel=Math.max(0f,Math.min(1f,level));}
  void setDspConfig(HiFiDsp.Config cfg){this.dspConfig=cfg;}
+ String telemetrySummary(){
+  if(!prepared || released)return "";
+  String pk=meterPeakDb<=-90f?"静音":String.format(Locale.US,"%.1f dBFS",meterPeakDb);
+  HttpAudioSource hs=activeHttp;
+  String srcTag=hs!=null?(hs.isFullyCachedInRam()?"整曲已常驻内存（100% · 网卡静默）":("内存预载 "+hs.cachedPercent()+"%")):"本地直读";
+  return "峰值 "+pk+" · "+meterClipCount+" 次削波 · "+srcTag;
+ }
+ private void sampleTelemetry(float[] buf,int off,int count){
+  float mx=0f;long clips=0L;
+  for(int i=0;i<count;i++){
+   float a=Math.abs(buf[off+i]);
+   if(a>mx)mx=a;
+   if(a>=0.9999f)clips++;
+  }
+  if(clips>0)meterClipCount+=clips;
+  float db=mx>1e-5f?(float)(20.0*Math.log10(mx)):-96f;
+  float prev=meterPeakDb;
+  meterPeakDb=(db>=prev)?db:Math.max(db,prev-1.6f);
+ }
+ static int findFirstAudibleSample(float[] buf,int off,int lim,int ch,float threshold){
+  for(int i=off;i+ch<=lim;i+=ch){
+   for(int c=0;c<ch;c++)if(Math.abs(buf[i+c])>=threshold)return i;
+  }
+  return lim;
+ }
  void setBitrateHint(int kbps){this.hintedBitrateKbps=Math.max(0,kbps);}
  void setBluetoothActive(boolean on){this.btOutputActive=on;}
  void setSleepGain(float g){
@@ -437,7 +465,7 @@ final class HiResPlayer implements AudioPlayer {
   try{
    Context ctx=sourceContext!=null?sourceContext:app;
    if(uri.startsWith("content:"))extractor.setDataSource(ctx,Uri.parse(uri),headers);
-   else if(uri.startsWith("https://")){http=new HttpAudioSource(uri,headers);extractor.setDataSource(http);}
+   else if(uri.startsWith("https://")){HttpAudioSource hs=new HttpAudioSource(uri,headers);http=hs;activeHttp=hs;extractor.setDataSource(http);}
    else extractor.setDataSource(uri,headers);
    MediaFormat trackFormat=null;
    for(int i=0;i<extractor.getTrackCount();i++){MediaFormat f=extractor.getTrackFormat(i);String m=f.getString(MediaFormat.KEY_MIME);if(m!=null && m.startsWith("audio/")){extractor.selectTrack(i);trackFormat=f;break;}}
@@ -509,7 +537,10 @@ final class HiResPlayer implements AudioPlayer {
    float[] scaleScratch=new float[outCh*2048];
    int dspDone=0,packedOff=0,packedLen=0,packedBps=0;
    byte[] byteBuf=(!useUac && outEnc==AudioFormat.ENCODING_PCM_FLOAT)?null:new byte[Math.max(16384,pending.length*4)];
-   int[] rngHolder={ditherState};long skipUntilUs=0L,drainDeadline=0L;
+   int[] rngHolder={ditherState};long skipUntilUs=0L,drainDeadline=0L,lastVolPollMs=0L;
+   boolean firstAudioSeen=(anchorMs>0);
+   long skippedLeadFrames=0L,trailingSilentFrames=0L;
+   AudioManager sysAm=(AudioManager)app.getSystemService(Context.AUDIO_SERVICE);
    if(outputEnd)drainDeadline=SystemClock.elapsedRealtime()+bufferMs+120;
    prepared=true;
    main.post(()->{if(!released)listener.prepared();});
@@ -523,6 +554,7 @@ final class HiResPlayer implements AudioPlayer {
      else{if(builtTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)builtTrack.pause();builtTrack.flush();headZero=builtTrack.getPlaybackHeadPosition()&0xffffffffL;}
      writtenFrames=0;anchorMs=seekTarget;rsPhase[0]=0.0;Arrays.fill(rsPrev,0f);Arrays.fill(nsState,0f);dsp.reset();
      floatOff=0;floatLim=0;dspDone=0;packedOff=0;packedLen=0;packedBps=0;inputEnd=false;outputEnd=false;completionSent=false;
+     firstAudioSeen=true;skippedLeadFrames=0L;trailingSilentFrames=0L;
      rampTotal=Math.max(1,outSampleRate*(seekTarget>0?18:6)/1000);rampPos=0;
      extractor.seekTo(seekTarget*1000L,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);codec.flush();
      skipUntilUs=seekTarget*1000L;
@@ -542,16 +574,48 @@ final class HiResPlayer implements AudioPlayer {
     }
 
     if(floatOff<floatLim){
+     boolean trimSil=UsbExclusive.skipSilence(app);
+     if(trimSil && !firstAudioSeen && skippedLeadFrames<(long)outSampleRate*12L){
+      int hit=findFirstAudibleSample(pending,floatOff,floatLim,outCh,0.0008f);
+      if(hit>floatOff){
+       int skipF=(hit-floatOff)/outCh;
+       skippedLeadFrames+=skipF;
+       anchorMs+=(int)(skipF*1000L/Math.max(1,outSampleRate));
+       floatOff=hit;dspDone=Math.max(dspDone,hit);
+       if(floatOff>=floatLim){packedOff=0;packedLen=0;packedBps=0;continue;}
+      }
+      if(hit<floatLim){firstAudioSeen=true;rampPos=0;}
+     }else if(!firstAudioSeen){firstAudioSeen=true;}
      int avail=floatLim-floatOff,chunkFrames=Math.min(avail/outCh,2048);
      if(chunkFrames<=0){floatOff=floatLim;packedOff=0;packedLen=0;packedBps=0;continue;}
      int chunk=chunkFrames*outCh;
+     if(trimSil && firstAudioSeen && durationMs>30000 && position()>durationMs-18000){
+      if(findFirstAudibleSample(pending,floatOff,floatOff+chunk,outCh,0.0006f)>=floatOff+chunk){
+       trailingSilentFrames+=chunkFrames;
+       if(trailingSilentFrames>=(long)outSampleRate*5L/2L){
+        outputEnd=true;floatOff=floatLim;packedOff=0;packedLen=0;packedBps=0;
+        drainDeadline=SystemClock.elapsedRealtime()+bufferMs+120;
+        continue;
+       }
+      }else trailingSilentFrames=0L;
+     }
      HiFiDsp.Config cfg=dspConfig;boolean btAuto=!useUac && btOutputActive;
-     boolean runDsp=(cfg!=null && !cfg.isBitPerfectBypass()) || btAuto;
+     boolean abBypass=HiFiDsp.isAbBypass();
+     boolean runDsp=!abBypass && ((cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+     if(!useUac && cfg!=null && cfg.nightLoudness && sysAm!=null){
+      long nowMs=SystemClock.elapsedRealtime();
+      if(nowMs-lastVolPollMs>1200L){
+       lastVolPollMs=nowMs;
+       try{int mv=sysAm.getStreamMaxVolume(AudioManager.STREAM_MUSIC);if(mv>0)listeningVolLevel=(float)sysAm.getStreamVolume(AudioManager.STREAM_MUSIC)/mv;}catch(Exception ignored){}
+      }
+     }
+     float curVolLvl=listeningVolLevel;
      if(useUac){
       if(packedLen==0){
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
-        if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless);
+        if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl);
+        sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         dspDone=wantDspEnd;
        }
        float scale=uacGain*focusGain*sleepGain;
@@ -574,7 +638,8 @@ final class HiResPlayer implements AudioPlayer {
       if(outEnc==AudioFormat.ENCODING_PCM_FLOAT){
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
-        if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless);
+        if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl);
+        sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         dspDone=wantDspEnd;
        }
        float[] srcBuf=pending;int srcOff=floatOff;
@@ -589,7 +654,8 @@ final class HiResPlayer implements AudioPlayer {
        if(packedLen==0){
         int wantDspEnd=floatOff+chunk;
         if(dspDone<wantDspEnd){
-         if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless);
+         if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl);
+         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
          dspDone=wantDspEnd;
         }
         boolean needDither=runDsp || inRate!=outSampleRate || swScale<0.9999f || (outEnc==AudioFormat.ENCODING_PCM_16BIT && (!lossless16 || (!usbBitPerfect && focusGain<0.9999f) || rampPos<rampTotal));
@@ -688,6 +754,7 @@ final class HiResPlayer implements AudioPlayer {
    if(codec!=null){try{codec.stop();}catch(Exception ignored){}try{codec.release();}catch(Exception ignored){}}
    try{extractor.release();}catch(Exception ignored){}
    if(http!=null)try{http.close();}catch(Exception ignored){}
+   activeHttp=null;
   }
  }
 

@@ -627,6 +627,44 @@ public final class UsbExclusiveCheck {
   UsbExclusive.SourceSpec lossyBadge=new UsbExclusive.SourceSpec("AAC",48000,16,2,201,false);
   expect(lossyBadge.badge().contains("201k"),"SourceSpec badge surfaces real stream bitrate for lossy sources");
 
-  System.out.println("PASS: v0.49 Audiophile Mastering (32-Tap Kaiser/Min-Phase, 5th-order Lipshitz, ISP, Lossy Air, 6.8k De-Esser, UAC 16.16 Feedback), Multi-Platform Importer, CloudAccount CRDT+Keystore, LRC Lyrics, UAC JNI");
+  // 0.50 Ultimate Audiophile: 10-band PEQ + AutoEQ parser, ISO 226 Night Loudness, instant A/B bypass, and silence detector
+  for(int ci=0;ci<ParametricEq.CURATED_TEXTS.length;ci++){
+   ParametricEq cp=ParametricEq.parseAutoEqText(ParametricEq.CURATED_TEXTS[ci],ParametricEq.CURATED_NAMES[ci]);
+   expect(!cp.isEmpty() && cp.bands.size()>=6 && cp.preampDb<0.0,"curated AutoEQ preset #"+ci+" parses cleanly with headroom");
+   ParametricEq rt=ParametricEq.parseAutoEqText(cp.toText(),cp.name);
+   expect(rt.bands.size()==cp.bands.size() && Math.abs(rt.preampDb-cp.preampDb)<0.11,"ParametricEq toText round-trip preserves bands and preamp");
+  }
+  ParametricEq autoPre=ParametricEq.parseAutoEqText("Filter 1: ON PK Fc 7650 Hz Gain -6.0 dB Q 3.0\nFilter 2: OFF PK Fc 100 Hz Gain 5.0 dB Q 1.0\nFilter 3: ON LSC Fc 60 Hz Gain 3.0 dB Q 0.71","测试PEQ");
+  expect(autoPre.bands.size()==2 && autoPre.preampDb<=-3.0,"AutoEQ parser skips OFF filters and computes auto headroom preamp");
+  float[] peqBuf=new float[4096];
+  for(int f=0;f<2048;f++){float s=(float)(0.5*Math.sin(2.0*Math.PI*7650.0*f/48000.0));peqBuf[f*2]=s;peqBuf[f*2+1]=s;}
+  HiFiDsp.Processor v50Dsp=new HiFiDsp.Processor();
+  v50Dsp.process(peqBuf,0,peqBuf.length,2,48000,new HiFiDsp.Config(0,0,0,0,0,false,0,0,0,0,false,false,false,autoPre),false,true,1.0f);
+  double peqPk=0;for(int f=1024;f<2048;f++)peqPk=Math.max(peqPk,Math.abs(peqBuf[f*2]));
+  expect(peqPk<0.22,"64-bit 10-band PEQ attenuates 7.65kHz resonance peak cleanly: "+peqPk);
+
+  expect(HiFiDsp.nightLoudnessFactor(0.85f)==0.0 && HiFiDsp.nightLoudnessFactor(0.20f)>0.85,"ISO 226 night loudness decays to 0 above 72% and engages at quiet night volume");
+  float[] nlIn=new float[4096];
+  for(int f=0;f<2048;f++){float s=(float)(0.3*Math.sin(2.0*Math.PI*55.0*f/48000.0));nlIn[f*2]=s;nlIn[f*2+1]=s;}
+  float[] nlLoud=nlIn.clone(),nlQuiet=nlIn.clone();
+  HiFiDsp.Config nlCfg=new HiFiDsp.Config(0,0,0,0,0,false,0,0,0,0,false,false,true,ParametricEq.EMPTY);
+  v50Dsp.reset();v50Dsp.process(nlLoud,0,nlLoud.length,2,48000,nlCfg,false,true,0.85f);
+  expect(Arrays.equals(nlIn,nlLoud),"ISO 226 night loudness stays 100% bit-identical at loud volume");
+  v50Dsp.reset();v50Dsp.process(nlQuiet,0,nlQuiet.length,2,48000,nlCfg,false,true,0.20f);
+  double qPk=0;for(int f=1024;f<2048;f++)qPk=Math.max(qPk,Math.abs(nlQuiet[f*2]));
+  expect(qPk>0.36,"ISO 226 night loudness restores sub-bass warmth at 20% quiet listening: "+qPk);
+
+  float[] abIn=nlIn.clone();
+  HiFiDsp.setAbBypass(true);
+  try{
+   v50Dsp.reset();
+   v50Dsp.process(abIn,0,abIn.length,2,48000,new HiFiDsp.Config(1,2,4,3,2,true,2,2,-4,-3,true,true,true,autoPre),true,false,0.20f);
+   expect(Arrays.equals(nlIn,abIn),"Instant A/B bypass keeps PCM 100% bit-identical even with all DSP enabled");
+  }finally{HiFiDsp.setAbBypass(false);}
+
+  float[] silTest=new float[400];silTest[200]=0.01f;silTest[201]=-0.01f;
+  expect(HiResPlayer.findFirstAudibleSample(silTest,0,silTest.length,2,0.0008f)==200,"silence detector finds exact onset frame");
+
+  System.out.println("PASS: v0.50 Ultimate Audiophile (Play-from-RAM, 10-band PEQ/AutoEQ, ISO 226 Night Loudness, A/B Bypass, 32-Tap Min-Phase, 5th-order Lipshitz, UAC 16.16+5ms Fade), Multi-Platform Importer, CloudAccount CRDT+Keystore");
  }
 }

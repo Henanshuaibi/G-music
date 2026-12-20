@@ -45,6 +45,12 @@ public final class UsbExclusive {
  public static void setFilterMode(Context c,int m){c.getSharedPreferences("playback",0).edit().putInt("filterMode",Math.max(0,Math.min(FILTER_NAMES.length-1,m))).apply();}
  public static boolean uacHwVolume(Context c){return c.getSharedPreferences("playback",0).getBoolean("uacHwVolume",true);}
  public static void setUacHwVolume(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("uacHwVolume",on).apply();}
+ public static boolean uacUltraFineVol(Context c){return c.getSharedPreferences("playback",0).getBoolean("uacUltraFineVol",false);}
+ public static void setUacUltraFineVol(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("uacUltraFineVol",on).apply();}
+ public static boolean skipSilence(Context c){return c.getSharedPreferences("playback",0).getBoolean("skipSilence",false);}
+ public static void setSkipSilence(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("skipSilence",on).apply();}
+ public static boolean autoResumeOnPlug(Context c){return c.getSharedPreferences("playback",0).getBoolean("autoResumeOnPlug",false);}
+ public static void setAutoResumeOnPlug(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("autoResumeOnPlug",on).apply();}
  public static float uacGain(int vol){if(vol<=0)return 0f;if(vol>=100)return 1f;return (float)Math.pow(10.0,((vol-100)*0.50)/20.0);}
  public static String uacVolumeLabel(int vol){if(vol<=0)return "0%（静音）";if(vol>=100)return "100%（0.0 dB 满幅源码直通）";return String.format(Locale.US,"%d%%（%.1f dB）",vol,(vol-100)*0.50f);}
  public static boolean platformSupported(){return true;}
@@ -252,6 +258,9 @@ public final class UsbExclusive {
   return describe(context,audio,uacSession,currentSpec,lastUsb,engineDetail,sleepDesc,"","");
  }
  public static String describe(Context context,AudioManager audio,UsbDacDriver.Session uacSession,SourceSpec currentSpec,String lastUsb,String engineDetail,String sleepDesc,String keepAliveNote,String lastPauseReason){
+  return describe(context,audio,uacSession,currentSpec,lastUsb,engineDetail,sleepDesc,keepAliveNote,lastPauseReason,"");
+ }
+ public static String describe(Context context,AudioManager audio,UsbDacDriver.Session uacSession,SourceSpec currentSpec,String lastUsb,String engineDetail,String sleepDesc,String keepAliveNote,String lastPauseReason,String telemetry){
   boolean usb=enabled(context),hires=hiResEngine(context),keepFocus=ignoreFocusLoss(context);int vol=uacVolume(context);
   HiFiDsp.Config dsp=HiFiDsp.load(context);
   StringBuilder b=new StringBuilder();
@@ -260,6 +269,7 @@ public final class UsbExclusive {
   boolean btNow=(uacSession==null || !uacSession.healthy()) && hasBluetoothOutput(audio);
   String btLabel=btNow?bluetoothName(audio):"";
   b.append("【当前音源】").append(currentSpec==null?SourceSpec.UNKNOWN.detail():currentSpec.detail()).append("\n");
+  if(telemetry!=null && !telemetry.isEmpty())b.append("【实时监测】").append(telemetry).append("\n");
   b.append("【解码引擎】").append(uacSession!=null && uacSession.healthy()?"UAC 原生硬件等时直驱 + 64bit 双精度管线":(hires?"Hi-Res 32bit 浮点直出 + 64bit 管线":"系统 MediaPlayer 兼容引擎"));
   if(engineDetail!=null && !engineDetail.isEmpty())b.append("（").append(engineDetail).append("）");
   b.append("\n");

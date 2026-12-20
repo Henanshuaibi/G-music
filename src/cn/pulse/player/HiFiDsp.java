@@ -3,12 +3,12 @@ import android.content.*;
 import java.util.Locale;
 
 /**
- * 64-bit 双精度母带音频管线（全部归零关闭时 100% 零算术源码直通）：
+ * 64-bit 双精度母带音频管线（全部归零关闭或开启原声 A/B 对比时 100% 零算术源码直通）：
  * 1. 三套独立有线耳机配置自动记忆（通用 / 森海 IE 200 / TRN 美人鱼），切耳机一键直达专属曲线；
- * 2. 64-bit RBJ 双二阶参量调音预设 + 低频/人声/齿音/高频四段实时微调；
+ * 2. 64-bit 10 段自定义参量均衡器（PEQ · 支持 AutoEQ / Squiglink 文本导入）+ 预设与四段微调；
  * 3. BS2B 耳机自然交叉馈电（700Hz 头部声影低通 + 260μs ITD 延时，去头中效应、零混响）；
- * 4. 真峰值防削波保护（ISP -1.5 dB 净空）与有损音源 12–18kHz 泛音空气修复（无损 FLAC/WAV 自动旁路）；
- * 5. 母带级 M/S 空间声场、柔和 2 次偶次谐波温润度（15Hz 隔直）、左右声道平衡（±3.0dB）与慢速跨曲响度均衡。
+ * 4. RME 级 ISO 226 深夜小音量动态等响补偿（随音量自动联动，大音量自动归零无染色）；
+ * 5. 真峰值防削波保护（ISP -1.5 dB 净空）、有损音源 12–18kHz 泛音修复（无损自动旁路）、M/S 声场、模拟温润度与声道平衡。
  */
 public final class HiFiDsp {
  public static final int PROFILE_GENERAL=0,PROFILE_IE200=1,PROFILE_MERMAID=2;
@@ -49,16 +49,25 @@ public final class HiFiDsp {
   "醇厚胆味（柔和偶次谐波）"
  };
 
+ // Instant zero-glitch A/B comparison toggle (true = 100% Bit-Perfect bypass without losing saved tuning)
+ private static volatile boolean abBypass;
+ public static boolean isAbBypass(){return abBypass;}
+ public static void setAbBypass(boolean on){abBypass=on;}
+
  public static final class Config {
   public final int eqPreset,stage3d,bassDb,vocalDb,airDb,crossfeed,warmth,balanceSteps,deessDb;
-  public final boolean loudnessNorm,ispProtect,lossyAir;
-  public Config(int eq,int s3d){this(eq,s3d,0,0,0,false,0,0,0,0,false,false);}
-  public Config(int eq,int s3d,int bassDb,int vocalDb){this(eq,s3d,bassDb,vocalDb,0,false,0,0,0,0,false,false);}
-  public Config(int eq,int s3d,int bassDb,int vocalDb,int airDb,boolean loudnessNorm){this(eq,s3d,bassDb,vocalDb,airDb,loudnessNorm,0,0,0,0,false,false);}
+  public final boolean loudnessNorm,ispProtect,lossyAir,nightLoudness;
+  public final ParametricEq peq;
+  public Config(int eq,int s3d){this(eq,s3d,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY);}
+  public Config(int eq,int s3d,int bassDb,int vocalDb){this(eq,s3d,bassDb,vocalDb,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY);}
+  public Config(int eq,int s3d,int bassDb,int vocalDb,int airDb,boolean loudnessNorm){this(eq,s3d,bassDb,vocalDb,airDb,loudnessNorm,0,0,0,0,false,false,false,ParametricEq.EMPTY);}
   public Config(int eq,int s3d,int bassDb,int vocalDb,int airDb,boolean loudnessNorm,int crossfeed,int warmth,int balanceSteps){
-   this(eq,s3d,bassDb,vocalDb,airDb,loudnessNorm,crossfeed,warmth,balanceSteps,0,false,false);
+   this(eq,s3d,bassDb,vocalDb,airDb,loudnessNorm,crossfeed,warmth,balanceSteps,0,false,false,false,ParametricEq.EMPTY);
   }
   public Config(int eq,int s3d,int bassDb,int vocalDb,int airDb,boolean loudnessNorm,int crossfeed,int warmth,int balanceSteps,int deessDb,boolean ispProtect,boolean lossyAir){
+   this(eq,s3d,bassDb,vocalDb,airDb,loudnessNorm,crossfeed,warmth,balanceSteps,deessDb,ispProtect,lossyAir,false,ParametricEq.EMPTY);
+  }
+  public Config(int eq,int s3d,int bassDb,int vocalDb,int airDb,boolean loudnessNorm,int crossfeed,int warmth,int balanceSteps,int deessDb,boolean ispProtect,boolean lossyAir,boolean nightLoudness,ParametricEq peq){
    this.eqPreset=Math.max(0,Math.min(EQ_NAMES.length-1,eq));
    this.stage3d=Math.max(0,Math.min(STAGE3D_NAMES.length-1,s3d));
    this.bassDb=Math.max(-6,Math.min(6,bassDb));
@@ -71,16 +80,21 @@ public final class HiFiDsp {
    this.deessDb=Math.max(-6,Math.min(2,deessDb));
    this.ispProtect=ispProtect;
    this.lossyAir=lossyAir;
+   this.nightLoudness=nightLoudness;
+   this.peq=peq==null?ParametricEq.EMPTY:peq;
   }
   public boolean isBitPerfectBypass(){
    return eqPreset==0 && stage3d==0 && bassDb==0 && vocalDb==0 && airDb==0
     && !loudnessNorm && crossfeed==0 && warmth==0 && balanceSteps==0
-    && deessDb==0 && !ispProtect && !lossyAir;
+    && deessDb==0 && !ispProtect && !lossyAir && !nightLoudness && peq.isEmpty();
   }
   public String shortTag(){
+   if(abBypass)return "A/B原声直通";
    if(isBitPerfectBypass())return "";
    StringBuilder b=new StringBuilder();
+   if(!peq.isEmpty()){b.append("PEQ").append(peq.bands.size()).append("段");}
    if(eqPreset>0){
+    if(b.length()>0)b.append('+');
     String name=eqPreset==1?"IE200":eqPreset==2?"美人鱼":eqPreset==3?"摇滚通透":eqPreset==4?"温润人声":eqPreset==5?"IE200人声":eqPreset==6?"蓝牙特调":eqPreset==7?"IE200参考":"美人鱼解析";
     b.append(name);
    }
@@ -88,6 +102,7 @@ public final class HiFiDsp {
    if(crossfeed>0){if(b.length()>0)b.append('+');b.append("BS2B");}
    if(stage3d>0){if(b.length()>0)b.append('+');b.append(stage3d==1?"自然声场":"全景声场");}
    if(warmth>0){if(b.length()>0)b.append('+');b.append(warmth==1?"温润":"胆味");}
+   if(nightLoudness){if(b.length()>0)b.append('+');b.append("夜听等响");}
    if(ispProtect){if(b.length()>0)b.append('+');b.append("防削波");}
    if(lossyAir){if(b.length()>0)b.append('+');b.append("泛音");}
    if(balanceSteps!=0){if(b.length()>0)b.append('+');b.append("平衡");}
@@ -95,6 +110,8 @@ public final class HiFiDsp {
    return b.toString();
   }
   public String compactButtonLabel(){
+   if(abBypass)return "原声对比中";
+   if(!peq.isEmpty())return "音质·PEQ";
    if(eqPreset==1 || eqPreset==7)return "音质·IE200";
    if(eqPreset==5)return "音质·人声";
    if(eqPreset==2 || eqPreset==8)return "音质·美人鱼";
@@ -102,7 +119,7 @@ public final class HiFiDsp {
    if(crossfeed>0)return "音质·BS2B";
    if(stage3d>0)return stage3d==1?"自然声场":"全景声场";
    if(warmth>0)return "音质·模拟";
-   if(ispProtect || lossyAir)return "音质·母带";
+   if(nightLoudness || ispProtect || lossyAir)return "音质·母带";
    if(!isBitPerfectBypass())return "音质·微调";
    return "音质·直通";
   }
@@ -113,6 +130,12 @@ public final class HiFiDsp {
   int s=Math.max(-15,Math.min(15,steps));
   if(s==0)return "居中（0.0 dB）";
   return String.format(Locale.US,"%s %.1f dB",s<0?"偏左":"偏右",Math.abs(s)*0.2);
+ }
+
+ /** Computes ISO 226 dynamic low-volume compensation intensity [0.0..1.0] from volume level [0..1]. Zero above 72%. */
+ static double nightLoudnessFactor(float volumeLevel){
+  if(volumeLevel>=0.72f)return 0.0;
+  return Math.max(0.0,Math.min(1.0,(0.72-volumeLevel)/0.57));
  }
 
  public static int activeProfile(Context c){
@@ -127,9 +150,9 @@ public final class HiFiDsp {
  }
  private static String profilePrefix(int profile){return profile<=0?"":("p"+profile+"_");}
  private static Config defaultForProfile(int profile){
-  if(profile==PROFILE_IE200)return new Config(1,0,0,0,0,false,1,0,0,0,true,true);
-  if(profile==PROFILE_MERMAID)return new Config(2,0,0,0,0,false,1,1,0,-1,true,true);
-  return new Config(0,0,0,0,0,false,0,0,0,0,false,false);
+  if(profile==PROFILE_IE200)return new Config(1,0,0,0,0,false,1,0,0,0,true,true,false,ParametricEq.EMPTY);
+  if(profile==PROFILE_MERMAID)return new Config(2,0,0,0,0,false,1,1,0,-1,true,true,false,ParametricEq.EMPTY);
+  return new Config(0,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY);
  }
 
  public static Config load(Context c){
@@ -140,7 +163,10 @@ public final class HiFiDsp {
   SharedPreferences p=c.getSharedPreferences("playback",0);
   String pre=profilePrefix(idx);
   Config def=defaultForProfile(idx);
-  if(idx>0 && !p.contains(pre+"dspEq"))return def;
+  ParametricEq peq=ParametricEq.loadProfile(c,idx);
+  if(idx>0 && !p.contains(pre+"dspEq")){
+   return peq.isEmpty()?def:new Config(def.eqPreset,def.stage3d,def.bassDb,def.vocalDb,def.airDb,def.loudnessNorm,def.crossfeed,def.warmth,def.balanceSteps,def.deessDb,def.ispProtect,def.lossyAir,def.nightLoudness,peq);
+  }
   return new Config(
    p.getInt(pre+"dspEq",def.eqPreset),
    p.getInt(pre+"dspStage3d",def.stage3d),
@@ -153,7 +179,9 @@ public final class HiFiDsp {
    p.getInt(pre+"dspBalance",def.balanceSteps),
    p.getInt(pre+"dspDeessDb",def.deessDb),
    p.getBoolean(pre+"dspIspProtect",def.ispProtect),
-   p.getBoolean(pre+"dspLossyAir",def.lossyAir)
+   p.getBoolean(pre+"dspLossyAir",def.lossyAir),
+   p.getBoolean(pre+"dspNightLoud",def.nightLoudness),
+   peq
   );
  }
  public static void save(Context c,Config cfg){
@@ -168,9 +196,14 @@ public final class HiFiDsp {
    .putBoolean(pre+"dspLoudnessNorm",cfg.loudnessNorm)
    .putInt(pre+"dspCrossfeed",cfg.crossfeed).putInt(pre+"dspWarmth",cfg.warmth).putInt(pre+"dspBalance",cfg.balanceSteps)
    .putInt(pre+"dspDeessDb",cfg.deessDb).putBoolean(pre+"dspIspProtect",cfg.ispProtect).putBoolean(pre+"dspLossyAir",cfg.lossyAir)
+   .putBoolean(pre+"dspNightLoud",cfg.nightLoudness)
    .apply();
  }
- public static void resetBitPerfect(Context c){save(c,new Config(0,0,0,0,0,false,0,0,0,0,false,false));}
+ public static void resetBitPerfect(Context c){
+  abBypass=false;
+  ParametricEq.clear(c);
+  save(c,new Config(0,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY));
+ }
 
  private static final class Biquad {
   double b0=1,b1,b2,a1,a2,z1L,z2L,z1R,z2R;boolean active;
@@ -209,24 +242,28 @@ public final class HiFiDsp {
 
  public static final class Processor {
   private final Biquad[] bands=new Biquad[9];
-  private int configuredRate,configuredEq=-1,configuredBass=999,configuredVocal=999,configuredAir=999,configuredDeess=999;
-  private double basePreampDb=0.0,totalPreamp=1.0;
+  private final Biquad[] peqBands=new Biquad[ParametricEq.MAX_BANDS];
+  private final Biquad nightBass=new Biquad(),nightAir=new Biquad();
+  private int configuredRate,configuredEq=-1,configuredBass=999,configuredVocal=999,configuredAir=999,configuredDeess=999,configuredNightStep=-1;
+  private String configuredPeqSig="";
+  private double basePreampDb=0.0,totalPreamp=1.0,peqPreamp=1.0,nightPreamp=1.0;
   private double[] haasBuf=new double[1];private int haasLen=1,haasIdx;
   private double sideLowState,midLpState,bassAlpha,airAlpha;
-  // BS2B Bauer acoustic crossfeed state (700Hz head-shadow LP + 260us ITD delay line)
   private double[] cfBufL=new double[1],cfBufR=new double[1];private int cfLen=1,cfIdx;
   private double cfLpL,cfLpR,cfAlpha;
-  // Analog warmth 15Hz DC blocker state
   private double dcL,dcR,dcAlpha;
-  // Lossy air recovery filter states (6-10kHz driver -> gentle harmonic synthesis -> 12kHz+ high-pass)
   private double laHp6L,laHp6R,laLp10L,laLp10R,laHp12L,laHp12R;
   private double laAlpha6,laAlpha10,laAlpha12;
-  // Slow-tracking cross-track RMS loudness normalizer (target -15 dBFS, 1.1s RMS integration + 0.35s silky gain glide)
   private double rmsPower=-1.0,normGain=1.0,rmsAlpha=0.00002,gainAlpha=0.00006;
 
-  public Processor(){for(int i=0;i<bands.length;i++)bands[i]=new Biquad();}
+  public Processor(){
+   for(int i=0;i<bands.length;i++)bands[i]=new Biquad();
+   for(int i=0;i<peqBands.length;i++)peqBands[i]=new Biquad();
+  }
   public void reset(){
    for(Biquad b:bands)b.resetState();
+   for(Biquad b:peqBands)b.resetState();
+   nightBass.resetState();nightAir.resetState();
    java.util.Arrays.fill(haasBuf,0.0);haasIdx=0;sideLowState=midLpState=0;
    java.util.Arrays.fill(cfBufL,0.0);java.util.Arrays.fill(cfBufR,0.0);cfIdx=0;cfLpL=cfLpR=0;
    dcL=dcR=0;
@@ -236,10 +273,10 @@ public final class HiFiDsp {
 
   private static double dbToLin(double db){return Math.pow(10.0,db/20.0);}
 
-  private void ensureSetup(int rate,Config cfg){
+  private void ensureSetup(int rate,Config cfg,int nightStep){
    if(rate<=0)return;
    if(rate!=configuredRate){
-    configuredRate=rate;configuredEq=-1;configuredBass=999;configuredVocal=999;configuredAir=999;configuredDeess=999;
+    configuredRate=rate;configuredEq=-1;configuredBass=999;configuredVocal=999;configuredAir=999;configuredDeess=999;configuredNightStep=-1;configuredPeqSig="__reset__";
     haasLen=Math.max(1,(int)Math.round(rate*0.00040));
     haasBuf=new double[haasLen];haasIdx=0;sideLowState=midLpState=0;
     cfLen=Math.max(1,(int)Math.round(rate*0.00026));
@@ -262,7 +299,7 @@ public final class HiFiDsp {
     for(int i=0;i<5;i++){bands[i].active=false;bands[i].resetState();}
     basePreampDb=0.0;
     switch(cfg.eqPreset){
-     case 1: // 森海 IE 200 原装套防漏气（补极低频 + 抚平 7.6kHz 细峰）
+     case 1: // 森海 IE 200 原装套防漏气
       bands[0].lowShelf(rate,55,0.707,2.4);
       bands[1].peaking(rate,220,1.25,-1.0);
       bands[2].peaking(rate,2850,1.4,1.2);
@@ -304,14 +341,14 @@ public final class HiFiDsp {
       bands[3].peaking(rate,6800,2.6,-1.0);
       bands[4].highShelf(rate,11200,0.707,2.0);
       basePreampDb=-2.1;break;
-     case 7: // 森海 IE 200 封孔/换套发烧参考（保留饱满原生低频，精准修 1.8k/4.5k/7.6k）
+     case 7: // 森海 IE 200 封孔/换套发烧参考
       bands[0].peaking(rate,190,1.3,-1.2);
       bands[1].peaking(rate,1800,1.4,1.3);
       bands[2].peaking(rate,4500,2.0,1.6);
       bands[3].peaking(rate,7650,3.8,-3.8);
       bands[4].highShelf(rate,13000,0.707,1.1);
       basePreampDb=-1.8;break;
-     case 8: // TRN 美人鱼 高解析通透（收紧中低频浑浊，提亮极高频泛音，严控 5.6k/8.2k 齿音）
+     case 8: // TRN 美人鱼 高解析通透
       bands[0].peaking(rate,155,1.1,-2.2);
       bands[1].peaking(rate,1350,1.05,1.4);
       bands[2].peaking(rate,5600,3.0,-2.6);
@@ -329,32 +366,66 @@ public final class HiFiDsp {
     double extraHeadroom=Math.max(0,cfg.bassDb)*0.72+Math.max(0,cfg.vocalDb)*0.72+Math.max(0,cfg.airDb)*0.65+Math.max(0,cfg.deessDb)*0.55;
     totalPreamp=dbToLin(basePreampDb-extraHeadroom);
    }
+   String sig=cfg.peq==null?"":cfg.peq.signature;
+   if(!sig.equals(configuredPeqSig)){
+    configuredPeqSig=sig;
+    for(Biquad b:peqBands){b.active=false;b.resetState();}
+    peqPreamp=1.0;
+    if(cfg.peq!=null && !cfg.peq.isEmpty()){
+     peqPreamp=dbToLin(cfg.peq.preampDb);
+     for(int i=0;i<cfg.peq.bands.size() && i<peqBands.length;i++){
+      ParametricEq.Band pb=cfg.peq.bands.get(i);
+      if(pb.type==ParametricEq.TYPE_LS)peqBands[i].lowShelf(rate,pb.freqHz,pb.q,pb.gainDb);
+      else if(pb.type==ParametricEq.TYPE_HS)peqBands[i].highShelf(rate,pb.freqHz,pb.q,pb.gainDb);
+      else peqBands[i].peaking(rate,pb.freqHz,pb.q,pb.gainDb);
+     }
+    }
+   }
+   if(nightStep!=configuredNightStep){
+    configuredNightStep=nightStep;
+    if(nightStep<=0){
+     nightBass.active=false;nightAir.active=false;nightPreamp=1.0;
+    }else{
+     double t=nightStep/20.0;
+     double lowBoost=6.0*t;
+     double highBoost=3.0*t;
+     nightBass.lowShelf(rate,95.0,0.65,lowBoost);
+     nightAir.highShelf(rate,10500.0,0.65,highBoost);
+     nightPreamp=dbToLin(-0.40*lowBoost);
+    }
+   }
   }
 
   public void process(float[] buf,int offset,int sampleCount,int channels,int sampleRate,Config cfg){
-   process(buf,offset,sampleCount,channels,sampleRate,cfg,false,false);
+   process(buf,offset,sampleCount,channels,sampleRate,cfg,false,false,1.0f);
   }
   public void process(float[] buf,int offset,int sampleCount,int channels,int sampleRate,Config cfg,boolean btAuto){
-   process(buf,offset,sampleCount,channels,sampleRate,cfg,btAuto,false);
+   process(buf,offset,sampleCount,channels,sampleRate,cfg,btAuto,false,1.0f);
   }
   public void process(float[] buf,int offset,int sampleCount,int channels,int sampleRate,Config cfg,boolean btAuto,boolean sourceLossless){
-   Config eff=(btAuto && (cfg==null || cfg.eqPreset==0))
-    ?new Config(6,cfg==null?0:cfg.stage3d,cfg==null?0:cfg.bassDb,cfg==null?0:cfg.vocalDb,cfg==null?0:cfg.airDb,cfg!=null && cfg.loudnessNorm,cfg==null?0:cfg.crossfeed,cfg==null?0:cfg.warmth,cfg==null?0:cfg.balanceSteps,cfg==null?0:cfg.deessDb,cfg!=null && cfg.ispProtect,cfg!=null && cfg.lossyAir)
+   process(buf,offset,sampleCount,channels,sampleRate,cfg,btAuto,sourceLossless,1.0f);
+  }
+  public void process(float[] buf,int offset,int sampleCount,int channels,int sampleRate,Config cfg,boolean btAuto,boolean sourceLossless,float volumeLevel){
+   if(abBypass || sampleCount<=0 || channels<=0)return;
+   Config eff=(btAuto && (cfg==null || (cfg.eqPreset==0 && cfg.peq.isEmpty())))
+    ?new Config(6,cfg==null?0:cfg.stage3d,cfg==null?0:cfg.bassDb,cfg==null?0:cfg.vocalDb,cfg==null?0:cfg.airDb,cfg!=null && cfg.loudnessNorm,cfg==null?0:cfg.crossfeed,cfg==null?0:cfg.warmth,cfg==null?0:cfg.balanceSteps,cfg==null?0:cfg.deessDb,cfg!=null && cfg.ispProtect,cfg!=null && cfg.lossyAir,cfg!=null && cfg.nightLoudness,cfg==null?ParametricEq.EMPTY:cfg.peq)
     :cfg;
-   if(eff==null || sampleCount<=0 || channels<=0)return;
+   if(eff==null)return;
+   int nightStep=eff.nightLoudness?(int)Math.round(nightLoudnessFactor(volumeLevel)*20.0):0;
    boolean doLossyAir=eff.lossyAir && !sourceLossless && sampleRate>=40000;
-   boolean anyWork=btAuto || eff.eqPreset>0 || eff.bassDb!=0 || eff.vocalDb!=0 || eff.airDb!=0 || eff.deessDb!=0
-    || eff.crossfeed>0 || eff.stage3d>0 || eff.warmth>0 || eff.balanceSteps!=0 || eff.loudnessNorm || eff.ispProtect || doLossyAir;
+   boolean doPeq=eff.peq!=null && !eff.peq.isEmpty();
+   boolean doEq=eff.eqPreset>0 || eff.bassDb!=0 || eff.vocalDb!=0 || eff.airDb!=0 || eff.deessDb!=0;
+   boolean anyWork=btAuto || doEq || doPeq || nightStep>0 || eff.crossfeed>0 || eff.stage3d>0 || eff.warmth>0 || eff.balanceSteps!=0 || eff.loudnessNorm || eff.ispProtect || doLossyAir;
    if(!anyWork)return;
-   ensureSetup(sampleRate,eff);
+   ensureSetup(sampleRate,eff,nightStep);
    final int frames=sampleCount/channels;
-   final boolean doEq=eff.eqPreset>0 || eff.bassDb!=0 || eff.vocalDb!=0 || eff.airDb!=0 || eff.deessDb!=0;
    final boolean doCf=eff.crossfeed>0 && channels>=2;
    final boolean do3d=(eff.stage3d>0 || btAuto) && channels>=2;
    final boolean doWarmth=eff.warmth>0;
    final boolean doBal=eff.balanceSteps!=0 && channels>=2;
    final boolean doNorm=eff.loudnessNorm;
    final boolean doIsp=eff.ispProtect;
+   final boolean doNight=nightStep>0;
 
    final double ispHeadroom=0.841395; // -1.5 dB True-Peak ISP headroom
    final double cfFeed=eff.crossfeed==2?0.38:0.25;
@@ -366,7 +437,7 @@ public final class HiFiDsp {
    final double warmK=eff.warmth==2?0.036:0.018;
    final double balAtt=doBal?Math.pow(10.0,-Math.abs(eff.balanceSteps)*0.2/20.0):1.0;
    final boolean balRightAtt=eff.balanceSteps<0;
-   final double targetRms=0.178; // -15 dBFS natural headroom target
+   final double targetRms=0.178;
 
    for(int f=0;f<frames;f++){
     int idx=offset+f*channels;
@@ -388,6 +459,15 @@ public final class HiFiDsp {
     if(doEq){
      l*=totalPreamp;r*=totalPreamp;
      for(int b=0;b<bands.length;b++){Biquad q=bands[b];if(q.active){l=q.stepL(l);if(channels>=2)r=q.stepR(r);}}
+    }
+    if(doPeq){
+     l*=peqPreamp;r*=peqPreamp;
+     for(int b=0;b<peqBands.length;b++){Biquad q=peqBands[b];if(q.active){l=q.stepL(l);if(channels>=2)r=q.stepR(r);}}
+    }
+    if(doNight){
+     l*=nightPreamp;r*=nightPreamp;
+     if(nightBass.active){l=nightBass.stepL(l);if(channels>=2)r=nightBass.stepR(r);}
+     if(nightAir.active){l=nightAir.stepL(l);if(channels>=2)r=nightAir.stepR(r);}
     }
     if(doLossyAir){
      laHp6L+=laAlpha6*(l-laHp6L);
