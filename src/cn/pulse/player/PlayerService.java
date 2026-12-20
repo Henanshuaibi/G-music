@@ -74,6 +74,17 @@ public class PlayerService extends Service {
  public int audioSession(){return ready?player.session():0;}
  public void clear(){for(Track t:tracks)removedFromQueue.add(t.url);persistRemoved();resetPlayer();closeUacSession(true);tracks.clear();index=-1;currentLyrics=LrcLyrics.EMPTY;lyricsTrackUrl="";lyricsSource="";lyricsLoading=false;currentCover=null;coverTrackUrl="";status="导入歌曲，点亮声音";persistQueue();update();stopPlaybackService();}
  public void add(List<Track> t){tracks.addAll(t);for(Track track:t)removedFromQueue.remove(track.url);persistRemoved();persistQueue();}
+ public int addUnique(List<Track> list){
+  if(list==null || list.isEmpty())return 0;
+  HashSet<String> existing=new HashSet<>();
+  for(Track t:tracks)existing.add(t.url);
+  int count=0;
+  for(Track t:list){
+   if(t!=null && existing.add(t.url)){tracks.add(t);removedFromQueue.remove(t.url);count++;}
+  }
+  if(count>0){persistRemoved();persistQueue();update();}
+  return count;
+ }
  public void play(int n){autoRecoverCount=0;load(n,0);}
  private void load(int n,int position){
   if(n<0 || n>=tracks.size())return;int knownDuration=n==index?savedDuration:0;resetPlayer();final int ticket=generation;index=n;savedPosition=Math.max(0,position);savedDuration=Math.max(knownDuration,Math.max(0,current().expectedMs));loading=true;playWhenReady=true;status="正在载入…";persistQueue();
@@ -996,6 +1007,13 @@ public class PlayerService extends Service {
  public int[] restoreLibrary(LibraryBackup.Data data){musicStores();try{playlists.merge(data.playlists);history.merge(data.history);}catch(Exception e){throw new IllegalArgumentException("歌单或播放记录合并失败："+e.getMessage());}int queued=LibraryBackup.mergeQueue(tracks,data.queue),liked=favorites.merge(data.favorites);playbackMode=data.mode;getSharedPreferences("playback",0).edit().putInt("mode",playbackMode).apply();if(data.visuals!=null)data.visuals.save(this);persistQueue();update();return new int[]{queued,liked};}
  public int playbackMode(){return playbackMode;}
  public void cyclePlaybackMode(){playbackMode=PlaybackOrder.nextMode(playbackMode);getSharedPreferences("playback",0).edit().putInt("mode",playbackMode).apply();update();}
+ public void setPlaybackMode(int mode){
+  int clamped=(mode==PlaybackOrder.ONE || mode==PlaybackOrder.SHUFFLE)?mode:PlaybackOrder.LIST;
+  if(playbackMode==clamped)return;
+  playbackMode=clamped;
+  getSharedPreferences("playback",0).edit().putInt("mode",playbackMode).apply();
+  update();
+ }
  public void playTrack(Track track){
   if(track==null)return;
   if(audio!=null && track.url.startsWith("content:")){

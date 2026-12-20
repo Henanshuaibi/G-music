@@ -32,6 +32,11 @@ public class MainActivity extends Activity {
  private LinearLayout batteryRow,togetherRow,sleepRow;
  private PulseView pulse;private TextView title,artist,state,time,lyricView,nextLyricView,batteryBanner,togetherBanner,sleepBanner;private Button order,toneBtn;private ImageButton play,like;private SlimProgressBar seek;private int lastUiAccent=0;
  private ProgressDialog activeProgress;
+ private String lastSearchQuery="",lastSearchYtToken="";
+ private int lastSearchMode=0,lastSearchYt=0,lastSearchBili=0,lastSearchNextBiliPage=3;
+ private ArrayList<PlayerService.Track> lastSearchItems;
+ private ArrayList<MusicRecommendations.Suggestion> lastRecSongs;
+ private int lastRecBatch=1;private boolean lastRecOnline=true;
  private final Handler handler=new Handler(Looper.getMainLooper());
  private final ExecutorService network=Executors.newSingleThreadExecutor();
  private final ExecutorService themes=Executors.newSingleThreadExecutor();
@@ -76,6 +81,13 @@ public class MainActivity extends Activity {
  private LinearLayout inputBox(View v){LinearLayout b=new LinearLayout(this);b.setOrientation(LinearLayout.VERTICAL);b.setPadding(dp(18),dp(8),dp(18),dp(4));b.addView(v,new LinearLayout.LayoutParams(-1,-2));return b;}
  private void styleListDivider(ListView lv){lv.setDivider(new android.graphics.drawable.ColorDrawable(UiStyle.DIVIDER));lv.setDividerHeight(Math.max(1,dp(0.6f)));}
  private String trackMeta(PlayerService.Track t){String src=t.url.startsWith("yt:")?"油管":(t.url.startsWith("bili:")||t.url.startsWith("bili-link:"))?"B站":t.url.startsWith("auto:")?"自动音源":t.url.startsWith("content:")?"本地":"直链";StringBuilder sb=new StringBuilder(src);if(t.artist!=null && !t.artist.trim().isEmpty() && !t.artist.trim().equals(src))sb.append(" · ").append(t.artist.trim());if(t.expectedMs>0)sb.append(" · ").append(clock(t.expectedMs));return sb.toString();}
+ private boolean isCurrentTrack(PlayerService.Track t){
+  if(service==null || t==null)return false;
+  PlayerService.Track cur=service.current();
+  if(cur==null)return false;
+  if(cur.url.equals(t.url))return true;
+  return t.url.startsWith("bili:") && !t.url.contains("?") && cur.url.startsWith(t.url+"?");
+ }
  private ProgressDialog showProgress(String msg,boolean cancelable){
   dismissProgress(activeProgress);
   ProgressDialog pd=new ProgressDialog(this);pd.setMessage(msg);pd.setCancelable(cancelable);pd.show();activeProgress=pd;return pd;
@@ -1336,6 +1348,7 @@ public class MainActivity extends Activity {
  }
  private void recommendations(int batch){
   if(service==null)return;
+  if(batch==0 && lastRecSongs!=null && !lastRecSongs.isEmpty()){showRecommendations(lastRecSongs,lastRecBatch,lastRecOnline);return;}
   ArrayList<ListeningHistory.Entry> history=service.listeningHistory();
   ArrayList<MusicRecommendations.Seed> seeds=MusicRecommendations.expandedSeeds(history,service.favorites(),service.playlists().list(),service.tracks);
   loadRecommendations(seeds,Math.max(1,batch));
@@ -1358,42 +1371,68 @@ public class MainActivity extends Activity {
    });
   });
  }
- private void showRecommendations(ArrayList<MusicRecommendations.Suggestion> songs,int batch,boolean online){
+ private void showRecommendations(final ArrayList<MusicRecommendations.Suggestion> songs,final int batch,final boolean online){
+  lastRecSongs=songs;lastRecBatch=batch;lastRecOnline=online;
   LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(12),dp(4),dp(12),dp(4));
-  TextView sub=text("点击单曲播放 · 长按可喜欢或屏蔽 · 含相似风格拓展",11,0xffaaaaaa);sub.setPadding(dp(4),dp(2),dp(4),dp(6));box.addView(sub);
+  TextView sub=text("点击即播并连播列表（不关闭弹窗） · 长按喜欢 / 加列表 / 屏蔽",11,0xffaaaaaa);sub.setPadding(dp(4),dp(2),dp(4),dp(6));box.addView(sub);
   ListView list=new ListView(this);styleListDivider(list);
   int height=Math.max(dp(200),Math.min(dp(440),getResources().getDisplayMetrics().heightPixels/2));
   box.addView(list,new LinearLayout.LayoutParams(-1,height));
-  ArrayList<CharSequence> labels=new ArrayList<>();
-  for(MusicRecommendations.Suggestion s:songs){
-   String tag=s.track.url.startsWith("yt:")?"[油管] ":s.track.url.startsWith("bili:")?"[B站] ":"";
-   labels.add(UiStyle.twoLineText(tag+s.track.title,s.reason+(s.track.expectedMs>0?" · "+clock(s.track.expectedMs):""),Color.WHITE,UiStyle.TEXT_SUB));
-  }
-  list.setAdapter(new ArrayAdapter<CharSequence>(this,android.R.layout.simple_list_item_1,labels));
+  final BaseAdapter adapter=new BaseAdapter(){
+   public int getCount(){return songs.size();}
+   public Object getItem(int n){return songs.get(n);}
+   public long getItemId(int n){return n;}
+   public View getView(int n,View reused,ViewGroup parent){
+    TextView tv=reused instanceof TextView?(TextView)reused:new TextView(MainActivity.this);
+    MusicRecommendations.Suggestion s=songs.get(n);
+    boolean cur=isCurrentTrack(s.track);
+    String tag=s.track.url.startsWith("yt:")?"[油管] ":s.track.url.startsWith("bili:")?"[B站] ":"";
+    String head=(cur?"▶  ":"")+tag+s.track.title;
+    String detail=s.reason+(s.track.expectedMs>0?" · "+clock(s.track.expectedMs):"");
+    tv.setText(UiStyle.twoLineText(head,detail,Color.WHITE,UiStyle.TEXT_SUB));
+    tv.setTextSize(13);tv.setLineSpacing(0,1.15f);tv.setPadding(dp(10),dp(9),dp(10),dp(9));
+    UiStyle.applyTabular(tv);
+    return tv;
+   }
+  };
+  list.setAdapter(adapter);
   LinearLayout tools=new LinearLayout(this);box.addView(tools);
   final AlertDialog[] holder=new AlertDialog[1];
   addButton(tools,button(online?"从我的歌库重温":"切到双源发现新歌",()->{if(holder[0]!=null)holder[0].dismiss();if(online)localRecommendations(0);else recommendations(1);}));
-  addButton(tools,button("清除推荐记录",()->showStyled(new AlertDialog.Builder(this).setMessage("清除推荐统计用的听歌记录？我的喜欢和歌单会完整保留。").setPositiveButton("清除",(a,b)->{if(service!=null)service.clearListeningHistory();toast("已清除推荐记录");}).setNegativeButton("取消",null).create())));
-  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("猜你喜欢 · "+songs.size()+" 首").setView(box)
+  addButton(tools,button("清除推荐记录",()->showStyled(new AlertDialog.Builder(this).setMessage("清除推荐统计用的听歌记录？我的喜欢和歌单会完整保留。").setPositiveButton("清除",(a,b)->{lastRecSongs=null;if(service!=null)service.clearListeningHistory();toast("已清除推荐记录");}).setNegativeButton("取消",null).create())));
+  final AlertDialog dialog=new AlertDialog.Builder(this).setTitle("猜你喜欢 · "+songs.size()+" 首").setView(box)
    .setPositiveButton("全部连播（私人电台）",(d,w)->{
     if(service==null || songs.isEmpty())return;
-    ArrayList<PlayerService.Track> radio=new ArrayList<>();for(MusicRecommendations.Suggestion s:songs)radio.add(s.track);
-    service.playPlaylist(radio,0);toast("已开启猜你喜欢私人电台，共 "+radio.size()+" 首");refresh();
+    ArrayList<PlayerService.Track> radio=new ArrayList<>(songs.size());for(MusicRecommendations.Suggestion s:songs)radio.add(s.track);
+    if(service.playbackMode()==PlaybackOrder.ONE)service.setPlaybackMode(PlaybackOrder.LIST);
+    service.playPlaylist(radio,0);save();toast("已开启猜你喜欢私人电台，共 "+radio.size()+" 首");refresh();
    })
    .setNeutralButton("换一批",(d,w)->{if(online)recommendations(batch+1);else localRecommendations(batch+1);})
    .setNegativeButton("关闭",null).create();
   holder[0]=dialog;
-  list.setOnItemClickListener((a,v,n,k)->{dialog.dismiss();if(service!=null)service.playTrack(songs.get(n).track);});
+  final Runnable liveSync=adapter::notifyDataSetChanged;
+  if(service!=null)service.addListener(liveSync);
+  dialog.setOnDismissListener(d->{if(service!=null)service.removeListener(liveSync);});
+  list.setOnItemClickListener((a,v,n,k)->{
+   if(service==null || n<0 || n>=songs.size())return;
+   ArrayList<PlayerService.Track> radio=new ArrayList<>(songs.size());for(MusicRecommendations.Suggestion s:songs)radio.add(s.track);
+   service.playPlaylist(radio,n);save();refresh();adapter.notifyDataSetChanged();
+  });
   list.setOnItemLongClickListener((a,v,n,k)->{
-   MusicRecommendations.Suggestion s=songs.get(n);
-   showStyled(new AlertDialog.Builder(this).setTitle(s.track.title).setItems(new String[]{"加入我的喜欢","不感兴趣（不再推荐）"},(d,w)->{
+   if(n<0 || n>=songs.size())return true;
+   final MusicRecommendations.Suggestion s=songs.get(n);
+   showStyled(new AlertDialog.Builder(this).setTitle(s.track.title).setItems(new String[]{"加入我的喜欢","仅加入当前播放列表","不感兴趣（不再推荐）"},(d,w)->{
     if(w==0){toggleLike(s.track);}
-    else{
+    else if(w==1){
+     if(service!=null){int added=service.addUnique(Collections.singletonList(s.track));save();toast(added>0?"已加入播放列表末尾":"这首歌已在播放列表中");}
+    }else{
      Set<String> saved=new LinkedHashSet<>(getSharedPreferences("recommendations",0).getStringSet("blocked",Collections.emptySet()));
      if(saved.size()>=500)saved.remove(saved.iterator().next());
      saved.add(MusicRecommendations.sourceKey(s.track.url));
      getSharedPreferences("recommendations",0).edit().putStringSet("blocked",saved).apply();
-     songs.remove(n);dialog.dismiss();if(!songs.isEmpty())showRecommendations(songs,batch,online);
+     songs.remove(n);
+     if(songs.isEmpty()){lastRecSongs=null;dialog.dismiss();}
+     else{dialog.setTitle("猜你喜欢 · "+songs.size()+" 首");adapter.notifyDataSetChanged();}
     }
    }).setNegativeButton("取消",null).create());
    return true;
@@ -1407,15 +1446,49 @@ public class MainActivity extends Activity {
   LinearLayout searchRow=new LinearLayout(this);searchRow.setGravity(Gravity.CENTER_VERTICAL);box.addView(searchRow);EditText query=styledInput(favoritesOnly?"搜索我的喜欢":"搜索列表中的歌名或歌手");query.setInputType(android.text.InputType.TYPE_CLASS_TEXT);query.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);searchRow.addView(query,new LinearLayout.LayoutParams(0,dp(44),1));
   LinearLayout.LayoutParams clearLp=new LinearLayout.LayoutParams(dp(64),dp(44));clearLp.leftMargin=dp(6);
   searchRow.addView(button("清除",()->query.setText("")),clearLp);
+  final ArrayList<PlayerService.Track> matches=new ArrayList<>();final Runnable[] refilter=new Runnable[1];final AlertDialog[] holder=new AlertDialog[1];final SwipeTrackRow[] openRow=new SwipeTrackRow[1];
+  final Button[] favPlayAllBtn=new Button[1],favShuffleBtn=new Button[1];
+  if(favoritesOnly){
+   LinearLayout favActions=new LinearLayout(this);
+   LinearLayout.LayoutParams faLp=new LinearLayout.LayoutParams(-1,-2);faLp.topMargin=dp(6);
+   box.addView(favActions,faLp);
+   Button playAllBtn=button("播放全部",()->{
+    if(service==null || matches.isEmpty()){toast("当前没有可播放的喜欢歌曲");return;}
+    if(service.playbackMode()==PlaybackOrder.ONE)service.setPlaybackMode(PlaybackOrder.LIST);
+    service.playPlaylist(matches,0);save();if(holder[0]!=null)holder[0].dismiss();refresh();
+    toast("开始播放全部喜欢，共 "+matches.size()+" 首");
+   });
+   Button shuffleBtn=button("随机播放",()->{
+    if(service==null || matches.isEmpty()){toast("当前没有可播放的喜欢歌曲");return;}
+    int start=new Random().nextInt(matches.size());
+    service.setPlaybackMode(PlaybackOrder.SHUFFLE);
+    service.playPlaylist(matches,start);save();if(holder[0]!=null)holder[0].dismiss();refresh();
+    toast("开始随机播放喜欢，共 "+matches.size()+" 首");
+   });
+   LinearLayout.LayoutParams b1=new LinearLayout.LayoutParams(0,dp(40),1);b1.rightMargin=dp(4);
+   LinearLayout.LayoutParams b2=new LinearLayout.LayoutParams(0,dp(40),1);b2.leftMargin=dp(4);
+   favActions.addView(playAllBtn,b1);favActions.addView(shuffleBtn,b2);
+   favPlayAllBtn[0]=playAllBtn;favShuffleBtn[0]=shuffleBtn;
+  }
   TextView count=text("",12,0xffaaaaaa);UiStyle.applyTabular(count);count.setPadding(0,dp(8),0,dp(8));box.addView(count);
   FrameLayout results=new FrameLayout(this);int height=Math.max(dp(160),Math.min(dp(460),getResources().getDisplayMetrics().heightPixels/2));box.addView(results,new LinearLayout.LayoutParams(-1,height));
   ReorderListView list=new ReorderListView(this);results.addView(list,new FrameLayout.LayoutParams(-1,-1));TextView empty=text("",14,0xffbbbbbb);results.addView(empty,new FrameLayout.LayoutParams(-1,-1));list.setEmptyView(empty);
-  ArrayList<PlayerService.Track> matches=new ArrayList<>();final Runnable[] refilter=new Runnable[1];final AlertDialog[] holder=new AlertDialog[1];final SwipeTrackRow[] openRow=new SwipeTrackRow[1];
   BaseAdapter adapter=new BaseAdapter(){
    public int getCount(){return matches.size();}public Object getItem(int n){return matches.get(n);}public long getItemId(int n){return n;}
    public View getView(int n,View reused,android.view.ViewGroup parent){
     PlayerService.Track track=matches.get(n);boolean current=service!=null && service.current()!=null && (favoritesOnly?service.current().url.equals(track.url):service.current()==track);
-    Runnable select=()->{if(service==null)return;if(!favoritesOnly){if(!service.tracks.contains(track)){refilter[0].run();toast("列表已更新，请重新选择歌曲");return;}}holder[0].dismiss();service.playTrack(track);};
+    Runnable select=()->{
+     if(service==null)return;
+     if(favoritesOnly){
+      int idx=matches.indexOf(track);
+      if(idx>=0 && matches.size()>1)service.playPlaylist(matches,idx);
+      else service.playTrack(track);
+      save();holder[0].dismiss();refresh();
+     }else{
+      if(!service.tracks.contains(track)){refilter[0].run();toast("列表已更新，请重新选择歌曲");return;}
+      holder[0].dismiss();service.playTrack(track);
+     }
+    };
     Runnable favorite=()->{if(service==null)return;toggleLike(track,refilter[0]);};
     Runnable remove=()->{if(service==null)return;if(favoritesOnly){if(service.isFavorite(track))service.toggleFavorite(track);toast("已取消喜欢");}else{if(!service.removeTrack(track)){toast("列表已更新");}else toast("已移出播放列表");}refilter[0].run();refresh();};
     String rowTitle=(current?"▶  ":"")+track.title;
@@ -1442,6 +1515,11 @@ public class MainActivity extends Activity {
    for(PlayerService.Track t:source){total+=t.expectedMs;String haystack=(t.title+" "+t.artist).toLowerCase(Locale.ROOT);boolean match=true;for(String word:words)if(!haystack.contains(word)){match=false;break;}if(match)matches.add(t);}
    String durPart=total>0?" · 共 "+UiStyle.formatTotalDuration(total):"";
    count.setText(keyword.isEmpty()?matches.size()+" 首"+durPart+" · "+(favoritesOnly?"长按取消喜欢 · 右划下载":"按住 ☰ 排序 · 停在上下边缘连续滚动"):"找到 "+matches.size()+" / "+source.size()+" 首");
+   if(favoritesOnly && favPlayAllBtn[0]!=null && favShuffleBtn[0]!=null){
+    boolean has=!matches.isEmpty();
+    favPlayAllBtn[0].setText(keyword.isEmpty()?"播放全部":"播放结果 ("+matches.size()+")");
+    favPlayAllBtn[0].setAlpha(has?1f:0.45f);favShuffleBtn[0].setAlpha(has?1f:0.45f);
+   }
    empty.setText(source.isEmpty()?(favoritesOnly?"长按列表中的歌曲，加入我的喜欢":"播放列表还是空的"):"没有匹配歌曲，换个关键词试试");adapter.notifyDataSetChanged();
   };refilter[0]=filter;
   if(!favoritesOnly)list.enableReorder(matches,pulse.accent,(source,anchor,after)->{
@@ -1483,6 +1561,14 @@ public class MainActivity extends Activity {
   LinearLayout.LayoutParams gp=new LinearLayout.LayoutParams(-1,dp(40));gp.setMargins(dp(4),dp(4),dp(4),dp(4));box.addView(guessBtn,gp);
   Button extBtn=button("批量导入网易云 / QQ / 其他软件歌单",()->{if(dlgRef[0]!=null)dlgRef[0].dismiss();externalPlaylistDialog();});
   LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(-1,dp(40));ep.setMargins(dp(4),dp(2),dp(4),dp(6));box.addView(extBtn,ep);
+  if(lastSearchItems!=null && !lastSearchItems.isEmpty()){
+   Button prevSearchBtn=button("返回上次搜索："+lastSearchQuery+"（"+lastSearchItems.size()+" 首）",()->{
+    if(dlgRef[0]!=null)dlgRef[0].dismiss();
+    showSearchResultsDialog(lastSearchQuery,lastSearchMode,lastSearchItems,lastSearchYt,lastSearchBili,lastSearchNextBiliPage,lastSearchYtToken);
+   });
+   prevSearchBtn.setSingleLine(true);prevSearchBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+   LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(-1,dp(40));pp.setMargins(dp(4),0,dp(4),dp(6));box.addView(prevSearchBtn,pp);
+  }
   EditText e=styledInput("歌名或歌手（如 Justin Bieber / 素颜）");box.addView(e);
   final int[] mode={0};
   final String[] modeLabels={"音源：智能双源（油管 + B站）","音源：仅 YouTube（油管）","音源：仅 B站"};
@@ -1546,19 +1632,22 @@ public class MainActivity extends Activity {
  private void showSearchResultsDialog(final String q,final int mode,final ArrayList<PlayerService.Track> items,int initYt,int initBili,int nextBiliPageInit,String initYtToken){
   final int[] ytTotal={initYt},biliTotal={initBili},nextBiliPage={nextBiliPageInit};
   final String[] ytNextToken={initYtToken==null?"":initYtToken};
-  final boolean[] loadingMore={false};
+  final boolean[] loadingMore={false},playingFromThisSearch={false};
+  final AlertDialog[] dialogHolder=new AlertDialog[1];
+  lastSearchQuery=q;lastSearchMode=mode;lastSearchItems=items;
+  lastSearchYt=initYt;lastSearchBili=initBili;lastSearchNextBiliPage=nextBiliPageInit;lastSearchYtToken=ytNextToken[0];
   final Set<String> seenUrls=new HashSet<>();for(PlayerService.Track t:items)seenUrls.add(t.url);
 
   LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(12),dp(4),dp(12),dp(4));
   final TextView statView=text("",11,0xffaaaaaa);UiStyle.applyTabular(statView);statView.setPadding(dp(4),dp(2),dp(4),dp(6));box.addView(statView);
   Runnable syncStat=()->{
    String src=ytTotal[0]>0 && biliTotal[0]>0?("油管 "+ytTotal[0]+" / B站 "+biliTotal[0]):(ytTotal[0]>0?("油管 "+ytTotal[0]):("B站 "+biliTotal[0]));
-   statView.setText("已加载 "+items.size()+" 首（"+src+"） · 点击播放 · 长按加入喜欢");
+   statView.setText("已加载 "+items.size()+" 首（"+src+"） · 点击即播并连播列表 · 长按更多操作");
   };
   syncStat.run();
 
   ListView list=new ListView(this);styleListDivider(list);
-  int height=Math.max(dp(240),Math.min(dp(500),getResources().getDisplayMetrics().heightPixels*3/5));
+  int height=Math.max(dp(220),Math.min(dp(460),getResources().getDisplayMetrics().heightPixels*11/20));
   box.addView(list,new LinearLayout.LayoutParams(-1,height));
   final BaseAdapter adapter=new BaseAdapter(){
    public int getCount(){return items.size();}
@@ -1567,15 +1656,35 @@ public class MainActivity extends Activity {
    public View getView(int n,View reused,ViewGroup parent){
     TextView tv=reused instanceof TextView?(TextView)reused:new TextView(MainActivity.this);
     PlayerService.Track t=items.get(n);
+    boolean cur=isCurrentTrack(t);
     String tag=t.url.startsWith("yt:")?"[油管] ":"[B站] ";
     String dur=t.expectedMs>0?(" · "+clock(t.expectedMs)):"";
-    tv.setText(UiStyle.twoLineText((n+1)+". "+tag+t.title,t.artist+dur,Color.WHITE,UiStyle.TEXT_SUB));
+    tv.setText(UiStyle.twoLineText((cur?"▶  ":"")+(n+1)+". "+tag+t.title,t.artist+dur,Color.WHITE,UiStyle.TEXT_SUB));
     tv.setTextSize(13);tv.setLineSpacing(0,1.15f);tv.setPadding(dp(10),dp(9),dp(10),dp(9));
     UiStyle.applyTabular(tv);
     return tv;
    }
   };
   list.setAdapter(adapter);
+  LinearLayout actions=new LinearLayout(this);
+  LinearLayout.LayoutParams actLp=new LinearLayout.LayoutParams(-1,-2);actLp.topMargin=dp(6);
+  box.addView(actions,actLp);
+  Button playAllRes=button("连播全部结果",()->{
+   if(service==null || items.isEmpty())return;
+   if(service.playbackMode()==PlaybackOrder.ONE)service.setPlaybackMode(PlaybackOrder.LIST);
+   service.playPlaylist(items,0);save();playingFromThisSearch[0]=true;refresh();
+   toast("已连播全部 "+items.size()+" 首搜索结果");
+   if(dialogHolder[0]!=null)dialogHolder[0].dismiss();
+  });
+  Button appendAllRes=button("全部加入列表",()->{
+   if(service==null || items.isEmpty())return;
+   int added=service.addUnique(items);save();refresh();
+   toast(added>0?"已加入 "+added+" 首到播放列表":"搜索结果已在播放列表中");
+  });
+  LinearLayout.LayoutParams rb1=new LinearLayout.LayoutParams(0,dp(40),1);rb1.rightMargin=dp(4);
+  LinearLayout.LayoutParams rb2=new LinearLayout.LayoutParams(0,dp(40),1);rb2.leftMargin=dp(4);
+  actions.addView(playAllRes,rb1);actions.addView(appendAllRes,rb2);
+
   AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("搜索："+q).setView(box)
    .setPositiveButton("加载更多（+40条）",null)
    .setNegativeButton("关闭",null);
@@ -1583,14 +1692,23 @@ public class MainActivity extends Activity {
    builder.setNeutralButton("加「歌曲/原唱」精搜",(d,w)->search(q+" 歌曲 原唱",mode));
   }
   final AlertDialog dialog=builder.create();
+  dialogHolder[0]=dialog;
+  final Runnable liveSync=adapter::notifyDataSetChanged;
+  if(service!=null)service.addListener(liveSync);
+  dialog.setOnDismissListener(d->{if(service!=null)service.removeListener(liveSync);});
   list.setOnItemClickListener((a,v,n,k)->{
-   dialog.dismiss();
-   if(service!=null){service.add(Collections.singletonList(items.get(n)));save();service.play(service.tracks.size()-1);}
+   if(service==null || n<0 || n>=items.size())return;
+   service.playPlaylist(items,n);save();playingFromThisSearch[0]=true;refresh();adapter.notifyDataSetChanged();
   });
   list.setOnItemLongClickListener((a,v,n,k)->{
-   PlayerService.Track t=items.get(n);
-   if(service!=null && service.canFavorite(t))toggleLike(t);
-   else toast("可先点播放展开后再加入我的喜欢");
+   if(n<0 || n>=items.size())return true;
+   final PlayerService.Track t=items.get(n);
+   showStyled(new AlertDialog.Builder(this).setTitle(t.title).setItems(new String[]{"仅加入当前播放列表","加入我的喜欢","加入歌单"},(d,w)->{
+    if(service==null)return;
+    if(w==0){int added=service.addUnique(Collections.singletonList(t));save();toast(added>0?"已加入播放列表末尾":"这首歌已在播放列表中");}
+    else if(w==1){if(service.canFavorite(t))toggleLike(t);else toast("可先点播放展开后再加入我的喜欢");}
+    else{if(service.canFavorite(t))choosePlaylist(t);else toast("可先点播放展开后再加入歌单");}
+   }).setNegativeButton("取消",null).create());
    return true;
   });
   dialog.setOnShowListener(d->{
@@ -1623,13 +1741,16 @@ public class MainActivity extends Activity {
       loadingMore[0]=false;
       if(isFinishing() || isDestroyed() || !dialog.isShowing())return;
       int added=0,addYt=0,addBili=0,mx=Math.max(rYt.size(),rBili.size());
+      ArrayList<PlayerService.Track> newlyAdded=new ArrayList<>();
       for(int i=0;i<mx;i++){
-       if(i<rYt.size() && seenUrls.add(rYt.get(i).url)){items.add(rYt.get(i));added++;addYt++;}
-       if(i<rBili.size() && seenUrls.add(rBili.get(i).url)){items.add(rBili.get(i));added++;addBili++;}
+       if(i<rYt.size() && seenUrls.add(rYt.get(i).url)){items.add(rYt.get(i));newlyAdded.add(rYt.get(i));added++;addYt++;}
+       if(i<rBili.size() && seenUrls.add(rBili.get(i).url)){items.add(rBili.get(i));newlyAdded.add(rBili.get(i));added++;addBili++;}
       }
       ytTotal[0]+=addYt;biliTotal[0]+=addBili;
       if(mode==0 || mode==2)nextBiliPage[0]+=2;
       ytNextToken[0]=nextYtStr;
+      lastSearchYt=ytTotal[0];lastSearchBili=biliTotal[0];lastSearchNextBiliPage=nextBiliPage[0];lastSearchYtToken=ytNextToken[0];
+      if(playingFromThisSearch[0] && service!=null && !newlyAdded.isEmpty()){service.addUnique(newlyAdded);save();}
       adapter.notifyDataSetChanged();syncStat.run();
       moreBtn.setText(added>0?"加载更多（+40条）":"已无更多结果");
       if(added>0)toast("又加载了 "+added+" 条结果（共 "+items.size()+" 条）");

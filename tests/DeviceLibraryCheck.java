@@ -37,6 +37,9 @@ public final class DeviceLibraryCheck {
   JSONObject malformed=new JSONObject(full);malformed.getJSONArray("playlists").getJSONObject(0).getJSONArray("tracks").getJSONObject(0).put("url","file:///private/key");boolean bad=false;try{LibraryBackup.parse(malformed.toString());}catch(Exception e){bad=true;}check(bad,"playlist backup validates all sources before restore");
   Player player=new Player(context);Field favoriteField=PlayerService.class.getDeclaredField("favorites");favoriteField.setAccessible(true);favoriteField.set(player,new FavoriteStore(likesDisk));player.restoreLibrary(backup);player.restoreLibrary(backup);check(player.playlists().list().size()==1 && player.listeningHistory().get(0).plays==2,"service merge is repeat-safe");
   player.tracks.add(c);player.playPlaylist(Arrays.asList(a,b),1);check(player.tracks.size()==2 && player.current()==b && player.requested==1 && favorites.contains(a.url),"playlist playback follows clicked row without editing favorites");
+  check(player.addUnique(Arrays.asList(a,c,c))==1 && player.tracks.size()==3 && player.tracks.get(2)==c,"addUnique deduplicates existing and duplicate URLs while preserving order");
+  player.setPlaybackMode(PlaybackOrder.SHUFFLE);check(player.playbackMode()==PlaybackOrder.SHUFFLE,"setPlaybackMode switches directly to shuffle");
+  player.setPlaybackMode(99);check(player.playbackMode()==PlaybackOrder.LIST,"setPlaybackMode clamps invalid values to sequential list loop");
   restoredHistory.clear();check(restoredHistory.ranked(wall).isEmpty() && new ListeningHistory(historyDisk).ranked(wall).isEmpty(),"clear history persists");
  }
 }
