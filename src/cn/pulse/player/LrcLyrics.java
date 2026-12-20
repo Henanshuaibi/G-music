@@ -320,8 +320,13 @@ public final class LrcLyrics {
  private static void cacheLyric(Context context,String trackUrl,String raw){
   if(context==null || trackUrl==null || raw==null || raw.trim().isEmpty())return;
   SharedPreferences cp=context.getSharedPreferences("lyrics_cache",0);
-  if(cp.getAll().size()>250)cp.edit().clear().apply();
-  cp.edit().putString(CACHE_PREFIX+trackUrl,raw).apply();
+  Map<String,?> all=cp.getAll();
+  SharedPreferences.Editor ed=cp.edit();
+  if(all.size()>250){
+   int drop=all.size()/2;
+   for(String k:all.keySet()){if(drop--<=0)break;ed.remove(k);}
+  }
+  ed.putString(CACHE_PREFIX+trackUrl,raw).apply();
  }
 
  /** Interactive manual search across NetEase Cloud (China direct) + LRCLIB in parallel. */

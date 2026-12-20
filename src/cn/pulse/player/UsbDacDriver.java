@@ -192,9 +192,54 @@ public final class UsbDacDriver {
   public final UsbDevice device;public final AltProfile profile;public final int sampleRate,channels,encoding,frameBytes;
   public final String summary;
   private final UsbDeviceConnection conn;private final int fd;private long handle;private boolean closed;
-  Session(UsbDevice dev,UsbDeviceConnection conn,int fd,AltProfile prof,int rate,long handle,String summary){
+  private final int hwVolWIndex,hwMinQ8,hwMaxQ8,hwResQ8;
+  private final boolean hwVolSupported,hwVolMaster,hwHasMute;
+  private volatile boolean hwVolActive;
+  private volatile float lastSwGain=1f;
+  Session(UsbDevice dev,UsbDeviceConnection conn,int fd,AltProfile prof,int rate,long handle,String summary,FeatureVol fv){
    this.device=dev;this.conn=conn;this.fd=fd;this.profile=prof;this.sampleRate=rate;this.channels=prof.channels;
    this.encoding=prof.pcmEncoding();this.frameBytes=prof.channels*prof.subframeBytes;this.handle=handle;this.summary=summary;
+   this.hwVolSupported=fv!=null && fv.supported;
+   this.hwVolWIndex=fv==null?0:fv.wIndex;
+   this.hwVolMaster=fv==null || fv.master;
+   this.hwHasMute=fv!=null && fv.hasMute;
+   this.hwMinQ8=fv==null?0:fv.minQ8;
+   this.hwMaxQ8=fv==null?0:fv.maxQ8;
+   this.hwResQ8=fv==null?0:fv.resQ8;
+  }
+  public boolean hardwareVolumeSupported(){return hwVolSupported;}
+  public boolean hardwareVolumeActive(){return hwVolSupported && hwVolActive;}
+  public float softwareGain(){return lastSwGain;}
+  /** Applies target UAC volume percent via DAC chip Feature Unit hardware gain when enabled, returning residual PCM software gain (1.0f when fully handled in hardware). */
+  public synchronized float applyVolume(int percent,boolean useHwVol){
+   int p=Math.max(0,Math.min(100,percent));
+   if(closed || !hwVolSupported){
+    hwVolActive=false;
+    lastSwGain=UsbExclusive.uacGain(p);
+    return lastSwGain;
+   }
+   if(!useHwVol){
+    int unity=Math.min(0,hwMaxQ8);
+    writeFeatureVolume(conn,hwVolWIndex,hwVolMaster,unity);
+    if(hwHasMute)writeFeatureMute(conn,hwVolWIndex,false);
+    hwVolActive=false;
+    lastSwGain=UsbExclusive.uacGain(p);
+    return lastSwGain;
+   }
+   double targetDb=p<=0?-96.0:(p>=100?0.0:(p-100)*0.50);
+   float[] calc=computeHwAndSwGain(targetDb,hwMinQ8,hwMaxQ8,hwResQ8);
+   int q8=Math.round(calc[0]);
+   float sw=calc[1];
+   boolean ok=writeFeatureVolume(conn,hwVolWIndex,hwVolMaster,q8);
+   if(hwHasMute)writeFeatureMute(conn,hwVolWIndex,p<=0);
+   if(ok){
+    hwVolActive=true;
+    lastSwGain=sw;
+    return sw;
+   }
+   hwVolActive=false;
+   lastSwGain=UsbExclusive.uacGain(p);
+   return lastSwGain;
   }
   public synchronized boolean matches(int wantRate,int wantBits){
    if(closed || handle==0 || nativeStatus(handle)<0)return false;
@@ -215,6 +260,48 @@ public final class UsbDacDriver {
    if(releaseToAndroid)nativeRelease(fd,profile.acInterface,profile.asInterface);
    try{conn.close();}catch(Exception ignored){}
   }
+ }
+
+ static final class FeatureVol {
+  final boolean supported,master,hasMute;
+  final int wIndex,minQ8,maxQ8,resQ8;
+  FeatureVol(boolean supported,boolean master,boolean hasMute,int wIndex,int minQ8,int maxQ8,int resQ8){
+   this.supported=supported;this.master=master;this.hasMute=hasMute;
+   this.wIndex=wIndex;this.minQ8=minQ8;this.maxQ8=maxQ8;this.resQ8=resQ8;
+  }
+ }
+
+ /** Pure helper computing quantized DAC hardware Q8.8 dB target and residual linear PCM software gain (1.0f = full bit depth). */
+ static float[] computeHwAndSwGain(double targetDb,int minQ8,int maxQ8,int resQ8){
+  if(targetDb<=-95.5)return new float[]{minQ8,0f};
+  int capMaxQ8=Math.min(0,maxQ8);
+  if(capMaxQ8<=minQ8)return new float[]{capMaxQ8,(float)Math.max(0.0,Math.min(1.0,Math.pow(10.0,targetDb/20.0)))};
+  int wantQ8=(int)Math.round(targetDb*256.0);
+  int clamped=Math.max(minQ8,Math.min(capMaxQ8,wantQ8));
+  if(resQ8>1){
+   int steps=(clamped-minQ8+resQ8/2)/resQ8;
+   clamped=Math.max(minQ8,Math.min(capMaxQ8,minQ8+steps*resQ8));
+  }
+  double hwDb=clamped/256.0;
+  double remDb=targetDb-hwDb;
+  float swGain=remDb>=-0.05?1.0f:(float)Math.max(0.0,Math.min(1.0,Math.pow(10.0,remDb/20.0)));
+  return new float[]{clamped,swGain};
+ }
+
+ private static boolean writeFeatureMute(UsbDeviceConnection conn,int wIndex,boolean mute){
+  byte[] v={(byte)(mute?1:0)};
+  int r0=conn.controlTransfer(0x21,0x01,0x0100,wIndex,v,1,250);
+  int r1=conn.controlTransfer(0x21,0x01,0x0101,wIndex,v,1,150);
+  int r2=conn.controlTransfer(0x21,0x01,0x0102,wIndex,v,1,150);
+  return r0>=1 || (r1>=1 && r2>=1);
+ }
+
+ private static boolean writeFeatureVolume(UsbDeviceConnection conn,int wIndex,boolean master,int q8){
+  byte[] vol={(byte)(q8&255),(byte)((q8>>>8)&255)};
+  if(master)return conn.controlTransfer(0x21,0x01,0x0200,wIndex,vol,2,300)>=2;
+  int r1=conn.controlTransfer(0x21,0x01,0x0201,wIndex,vol,2,250);
+  int r2=conn.controlTransfer(0x21,0x01,0x0202,wIndex,vol,2,250);
+  return r1>=2 && r2>=2;
  }
 
  private static TreeSet<Integer> queryClockRatesUac2(UsbDeviceConnection conn,int acIf,int clockId){
@@ -267,33 +354,36 @@ public final class UsbDacDriver {
   return cids;
  }
 
- private static void unmuteAndUnityFeatureUnit(UsbDeviceConnection conn,ParsedDac dac){
-  if(dac.featureUnitId<0)return;
+ private static FeatureVol probeAndInitFeatureUnit(UsbDeviceConnection conn,ParsedDac dac){
+  if(dac.featureUnitId<0)return new FeatureVol(false,true,false,0,0,0,0);
   int wIndex=(dac.featureUnitId<<8)|dac.acInterface;
-  if(dac.featureHasMute){
-   byte[] unmute={0};
-   conn.controlTransfer(0x21,0x01,0x0100,wIndex,unmute,1,300);
-   conn.controlTransfer(0x21,0x01,0x0101,wIndex,unmute,1,200);
-   conn.controlTransfer(0x21,0x01,0x0102,wIndex,unmute,1,200);
-  }
-  if(dac.featureHasMasterVol){
+  if(dac.featureHasMute)writeFeatureMute(conn,wIndex,false);
+  int[] selectors=dac.featureHasMasterVol?new int[]{0x0200,0x0201}:new int[]{0x0201,0x0200};
+  for(int sel:selectors){
+   boolean master=(sel==0x0200);
    if(dac.uacVersion==2){
     byte[] range=new byte[16];
-    int n=conn.controlTransfer(0xa1,0x02,0x0200,wIndex,range,range.length,300);
+    int n=conn.controlTransfer(0xa1,0x02,sel,wIndex,range,range.length,300);
     if(n>=8){
-     short maxDb=(short)u16(range,4);short target=(short)Math.min(0,maxDb);
-     byte[] vol={(byte)(target&255),(byte)((target>>>8)&255)};
-     conn.controlTransfer(0x21,0x01,0x0200,wIndex,vol,2,300);
+     int minQ8=(short)u16(range,2),maxQ8=(short)u16(range,4),resQ8=u16(range,6);
+     if(maxQ8>minQ8 && (maxQ8-minQ8)>=256){
+      writeFeatureVolume(conn,wIndex,master,Math.min(0,maxQ8));
+      return new FeatureVol(true,master,dac.featureHasMute,wIndex,minQ8,maxQ8,resQ8);
+     }
     }
    }else{
-    byte[] maxBuf=new byte[2];
-    if(conn.controlTransfer(0xa1,0x83,0x0200,wIndex,maxBuf,2,300)==2){
-     short maxDb=(short)u16(maxBuf,0);short target=(short)Math.min(0,maxDb);
-     byte[] vol={(byte)(target&255),(byte)((target>>>8)&255)};
-     conn.controlTransfer(0x21,0x01,0x0200,wIndex,vol,2,300);
+    byte[] minB=new byte[2],maxB=new byte[2],resB=new byte[2];
+    if(conn.controlTransfer(0xa1,0x82,sel,wIndex,minB,2,250)==2 && conn.controlTransfer(0xa1,0x83,sel,wIndex,maxB,2,250)==2){
+     int minQ8=(short)u16(minB,0),maxQ8=(short)u16(maxB,0);
+     int resQ8=conn.controlTransfer(0xa1,0x84,sel,wIndex,resB,2,200)==2?u16(resB,0):0;
+     if(maxQ8>minQ8 && (maxQ8-minQ8)>=256){
+      writeFeatureVolume(conn,wIndex,master,Math.min(0,maxQ8));
+      return new FeatureVol(true,master,dac.featureHasMute,wIndex,minQ8,maxQ8,resQ8);
+     }
     }
    }
   }
+  return new FeatureVol(false,true,dac.featureHasMute,wIndex,0,0,0);
  }
 
  private static boolean programClockAndAlt(UsbDeviceConnection conn,int fd,ParsedDac dac,AltProfile p,int rate,Map<Integer,TreeSet<Integer>> clockCache){
@@ -382,7 +472,7 @@ public final class UsbDacDriver {
    }
    if(bestProf==null || bestRate<=0){if(statusOut!=null)statusOut[0]="USB 解码器没有匹配的采样率档位";return null;}
    if(!programClockAndAlt(conn,fd,dac,bestProf,bestRate,clockCache)){if(statusOut!=null)statusOut[0]="切换 USB 解码器采样率档位失败";return null;}
-   unmuteAndUnityFeatureUnit(conn,dac);
+   FeatureVol fv=probeAndInitFeatureUnit(conn,dac);
    int speed=nativeGetSpeed(fd);
    boolean highSpeed=speed>=3 || (speed==0 && bestProf.uacVersion==2);
    int uframes=1<<Math.max(0,Math.min(10,bestProf.bInterval-1));
@@ -391,9 +481,11 @@ public final class UsbDacDriver {
    long handle=nativeOpen(fd,bestProf.epOut,bestProf.epFeedbackIn,bestRate,frameBytes,bestProf.maxPacketBytes,pktsPerSec);
    if(handle==0){if(statusOut!=null)statusOut[0]="启动 USB 等时音频流失败";return null;}
    String summary="UAC "+bestProf.uacVersion+".0 硬件独占 · "+UsbExclusive.rateName(bestRate)+" / "+bestProf.bitResolution+"bit · "+productLabel(dev);
+   Session session=new Session(dev,conn,fd,bestProf,bestRate,handle,summary,fv);
+   session.applyVolume(UsbExclusive.uacVolume(context),UsbExclusive.uacHwVolume(context));
    if(statusOut!=null)statusOut[0]=summary;
    ok=true;
-   return new Session(dev,conn,fd,bestProf,bestRate,handle,summary);
+   return session;
   }finally{
    if(!ok){
     if(claimedAs>=0)nativeRelease(fd,claimedAc,claimedAs);
@@ -410,6 +502,9 @@ public final class UsbDacDriver {
   StringBuilder b=new StringBuilder();
   b.append("USB 硬件设备：").append(productLabel(d)).append(String.format(Locale.US," (%04x:%04x)",d.getVendorId(),d.getProductId())).append("\n");
   b.append("硬件独占状态：").append(active!=null && active.healthy()?("正在直驱 · "+active.summary):(perm?"已授权（UAC 硬件直驱就绪，完全绕过安卓系统）":"待授权（点下方按钮或开启独占后在系统弹窗点「确定」）")).append("\n");
+  if(active!=null && active.healthy()){
+   b.append("硬件音量直控：").append(active.hardwareVolumeActive()?"已启用（DAC 芯片级调音 · PCM 满幅零衰减）":(active.hardwareVolumeSupported()?"已关闭（当前使用 32bit 浮点软件控音）":"此小尾巴未开放 UAC 硬件音量，已自动使用浮点控音")).append("\n");
+  }
   if(active==null && perm){
    UsbDeviceConnection conn=usb.openDevice(d);
    if(conn!=null){

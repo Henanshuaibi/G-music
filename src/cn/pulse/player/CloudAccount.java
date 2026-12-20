@@ -1,5 +1,7 @@
 package cn.pulse.player;
 import android.content.*;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import java.io.*;
 import java.net.*;
@@ -22,6 +24,8 @@ import org.json.*;
 public final class CloudAccount {
  private static final String PREFS="cloud_account";
  private static final String MAGIC="GMENC1.";
+ private static final String LOCAL_ENC_PREFIX="ks1:";
+ private static final String KEYSTORE_ALIAS="gmusic_cred_v1";
  private static final String TEXTDB_GET="https://textdb.online/";
  private static final String TEXTDB_POST="https://api.textdb.online/update/";
 
@@ -61,31 +65,103 @@ public final class CloudAccount {
 
  public static boolean isLoggedIn(Context c){
   if(c==null)return false;
-  SharedPreferences p=c.getSharedPreferences(PREFS,0);
-  return !p.getString("user","").trim().isEmpty() && !p.getString("pass","").isEmpty();
+  return !username(c).isEmpty() && !password(c).isEmpty();
  }
  public static String username(Context c){return c==null?"":c.getSharedPreferences(PREFS,0).getString("user","").trim();}
- public static String password(Context c){return c==null?"":c.getSharedPreferences(PREFS,0).getString("pass","");}
+ public static String password(Context c){return readLocalSecret(c,"pass");}
  public static String webdavUrl(Context c){return c==null?"":c.getSharedPreferences(PREFS,0).getString("webdavUrl","").trim();}
  public static String webdavUser(Context c){return c==null?"":c.getSharedPreferences(PREFS,0).getString("webdavUser","").trim();}
- public static String webdavPass(Context c){return c==null?"":c.getSharedPreferences(PREFS,0).getString("webdavPass","");}
+ public static String webdavPass(Context c){return readLocalSecret(c,"webdavPass");}
  public static long lastSyncMs(Context c){return c==null?0L:c.getSharedPreferences(PREFS,0).getLong("lastSyncMs",0L);}
 
  public static void saveCredentials(Context c,String user,String pass,String davUrl,String davUser,String davPass){
   String u=user==null?"":user.trim();
   if(u.length()<2 || u.length()>40)throw new IllegalArgumentException("账号名称需为 2～40 个字符");
   if(pass==null || pass.length()<4)throw new IllegalArgumentException("密码至少需要 4 位");
+  String encPass=encryptLocalSecret(pass);
+  String encDavPass=(davPass==null || davPass.isEmpty())?"":encryptLocalSecret(davPass);
   c.getSharedPreferences(PREFS,0).edit()
-   .putString("user",u).putString("pass",pass)
+   .putString("user",u).putString("pass",encPass)
    .putString("webdavUrl",davUrl==null?"":davUrl.trim())
    .putString("webdavUser",davUser==null?"":davUser.trim())
-   .putString("webdavPass",davPass==null?"":davPass)
+   .putString("webdavPass",encDavPass)
    .apply();
  }
 
  public static void logout(Context c){
   if(c==null)return;
-  c.getSharedPreferences(PREFS,0).edit().remove("user").remove("pass").putLong("lastSyncMs",0L).putString("lastSummary","未登录").apply();
+  c.getSharedPreferences(PREFS,0).edit().remove("user").remove("pass").remove("lastTogetherCode").remove("togetherNick").remove("togetherDevId").putLong("lastSyncMs",0L).putString("lastSummary","未登录").apply();
+ }
+
+ private static String readLocalSecret(Context c,String key){
+  if(c==null)return "";
+  SharedPreferences p=c.getSharedPreferences(PREFS,0);
+  String raw=p.getString(key,"");
+  if(raw==null || raw.isEmpty())return "";
+  if(raw.startsWith(LOCAL_ENC_PREFIX))return decryptLocalSecret(raw);
+  // Transparently migrate legacy plaintext credential into Android Keystore ciphertext when available.
+  String migrated=encryptLocalSecret(raw);
+  if(migrated.startsWith(LOCAL_ENC_PREFIX))p.edit().putString(key,migrated).apply();
+  return raw;
+ }
+
+ private static SecretKey getOrCreateLocalKey()throws Exception{
+  KeyStore ks=KeyStore.getInstance("AndroidKeyStore");
+  ks.load(null);
+  if(ks.containsAlias(KEYSTORE_ALIAS)){
+   Key k=ks.getKey(KEYSTORE_ALIAS,null);
+   if(k instanceof SecretKey)return (SecretKey)k;
+  }
+  KeyGenerator kg=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore");
+  kg.init(new KeyGenParameterSpec.Builder(KEYSTORE_ALIAS,KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
+   .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+   .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+   .setKeySize(256)
+   .build());
+  return kg.generateKey();
+ }
+
+ static String encryptLocalSecret(String plain){
+  if(plain==null || plain.isEmpty())return "";
+  try{
+   return encryptLocalWithKey(getOrCreateLocalKey(),plain);
+  }catch(Throwable ignored){
+   return plain;
+  }
+ }
+
+ static String decryptLocalSecret(String stored){
+  if(stored==null || stored.isEmpty())return "";
+  if(!stored.startsWith(LOCAL_ENC_PREFIX))return stored;
+  try{
+   return decryptLocalWithKey(getOrCreateLocalKey(),stored);
+  }catch(Throwable ignored){
+   return "";
+  }
+ }
+
+ static String encryptLocalWithKey(SecretKey key,String plain)throws Exception{
+  Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+  cipher.init(Cipher.ENCRYPT_MODE,key);
+  byte[] iv=cipher.getIV();
+  byte[] ct=cipher.doFinal(plain.getBytes(StandardCharsets.UTF_8));
+  byte[] blob=new byte[1+iv.length+ct.length];
+  blob[0]=(byte)iv.length;
+  System.arraycopy(iv,0,blob,1,iv.length);
+  System.arraycopy(ct,0,blob,1+iv.length,ct.length);
+  return LOCAL_ENC_PREFIX+Base64.encodeToString(blob,Base64.NO_WRAP);
+ }
+
+ static String decryptLocalWithKey(SecretKey key,String stored)throws Exception{
+  if(stored==null || !stored.startsWith(LOCAL_ENC_PREFIX))return stored==null?"":stored;
+  byte[] blob=Base64.decode(stored.substring(LOCAL_ENC_PREFIX.length()),Base64.NO_WRAP);
+  if(blob.length<14)throw new GeneralSecurityException("truncated credential");
+  int ivLen=blob[0]&0xff;
+  if(ivLen<12 || 1+ivLen>=blob.length)throw new GeneralSecurityException("bad iv");
+  Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+  cipher.init(Cipher.DECRYPT_MODE,key,new GCMParameterSpec(128,blob,1,ivLen));
+  byte[] pt=cipher.doFinal(blob,1+ivLen,blob.length-1-ivLen);
+  return new String(pt,StandardCharsets.UTF_8);
  }
 
  public static String statusSummary(Context c){

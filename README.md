@@ -26,7 +26,7 @@
 | **外部歌单批量导入** | 一键粘贴**网易云歌单 / 网易云个人主页全部歌单 / QQ 音乐 / 酷我 / B站收藏夹**链接，或粘贴**汽水/酷狗/Apple Music/截屏提字**歌单文本，2 秒导入几百首歌；播放时按精确时长自动在油管 + B站双源匹配原版音轨并持久缓存，支持曲尾静默预匹配与一键换音源。 |
 | **双源找歌与无感切源** | 并发搜索 YouTube + B站（支持无限翻页与音乐优先排序），开不开 VPN 均可按时长/版本自动跨源回退播放同一首收藏；内置猜你喜欢私人电台与本地 FLAC/MP3/WAV 导入。 |
 | **歌词与后台保活** | 网易云公开词库（免 VPN 双语）+ LRCLIB 并行竞速，支持手动搜词换词、每曲 ±0.5s 微调与可锁定触摸穿透的桌面悬浮歌词；内置五重切后台保活机制与暂停原因诊断。 |
-| **多端同步与双人一起听** | 端到端 AES-256-GCM 加密的 LWW-CRDT 双向同步（支持 WebDAV）与 10 位高熵随机传歌/房间暗号，支持异地跨网秒级同频与心跳互动气泡。 |
+| **多端加密云同步** | 端到端 AES-256-GCM 加密的 LWW-CRDT 双向同步（支持 WebDAV，本地凭据 Keystore 加密存储）与 10 位高熵随机传歌暗号。 |
 
 ## 0.45 最新更新
 
@@ -63,7 +63,7 @@ cp build/G-music-0.45.apk ~/storage/downloads/
 ## 回归验证
 
 ```sh
-sh tests/check-045.sh
+sh tests/check.sh
 ```
 
 自动化脚本覆盖完整编译、DEX 打包、静态包合规检查（`tests/static-package-check.py`）以及 `DeviceSongIdentityCheck`、`DeviceLibraryCheck`、`DevicePlaybackRecoveryCheck`、`DeviceDataCheck`、`DeviceFavoritesCheck`、`DeviceQueueReorderCheck`、`DeviceVisualSettingsCheck`、`UsbExclusiveCheck` 等设备端单元测试。真机触屏手感、通知栏交互与外接 USB 解码器仍需安装 APK 后实测确认。

@@ -85,22 +85,15 @@ public class PlayerService extends Service {
   if(count>0){persistRemoved();persistQueue();update();}
   return count;
  }
- public void play(int n){autoRecoverCount=0;load(n,0);}
+ public void play(int n){consecutiveLoadErrors=0;autoRecoverCount=0;load(n,0);}
  private void load(int n,int position){
-  if(n<0 || n>=tracks.size())return;int knownDuration=n==index?savedDuration:0;resetPlayer();final int ticket=generation;index=n;savedPosition=Math.max(0,position);savedDuration=Math.max(knownDuration,Math.max(0,current().expectedMs));loading=true;playWhenReady=true;status="正在载入…";persistQueue();
+  if(n<0 || n>=tracks.size())return;int knownDuration=n==index?savedDuration:0;resetPlayer();final int ticket=generation;index=n;savedPosition=Math.max(0,position);savedDuration=Math.max(knownDuration,Math.max(0,current().expectedMs));loading=true;playWhenReady=true;status="正在载入…";bookmark(getSharedPreferences("MainActivity",0).edit()).apply();
   try{
    player=createPlayer(new AudioPlayer.Listener(){
     public void prepared(){if(ticket!=generation)return;onPrepared(ticket);}
     public void completed(){
      if(ticket==generation && ready && playWhenReady && !seeking){
-      autoRecoverCount=0;
-      ListenTogether.Session ts=togetherSession;
-      ListenTogether.RoomState latest=ts==null?null:ts.latest;
-      if(ts!=null && latest!=null && !ts.deviceId.equals(latest.actor) && !latest.onlinePartnerNames(ts.deviceId,System.currentTimeMillis()).isEmpty()){
-       final int waitGen=generation;status="等待同伴切下一首…";update();
-       main.postDelayed(()->{if(waitGen==generation && togetherSession==ts)autoNext();},2800L);
-       return;
-      }
+      autoRecoverCount=0;consecutiveLoadErrors=0;
       autoNext();
      }
     }
@@ -242,17 +235,10 @@ public class PlayerService extends Service {
  private void resetPlayer(){if(listening!=null)listening.end(SystemClock.elapsedRealtime(),System.currentTimeMillis());generation++;releaseAnalysis();mediaSource=null;sourceSpec=UsbExclusive.SourceSpec.UNKNOWN;engineNote="";usbBitPerfectActive=false;crossSourceFallback=false;ready=false;loading=false;seeking=false;playWhenReady=false;resumeFocus=false;savedPosition=0;savedDuration=0;if(player!=null){player.release();player=null;}}
  private void onPrepared(int ticket){
   if(!crossSourceFallback && current().expectedMs>0 && player.duration()+5000<current().expectedMs){loadError(ticket,"实际音源短于标注分集，已停止播放，请换一个结果");return;}
+  consecutiveLoadErrors=0;
   ready=true;loading=false;savedDuration=player.duration();
-  ListenTogether.Session ts=togetherSession;
-  if(ts!=null && ticket==remoteSyncedGeneration && ts.latest!=null){
-   ListenTogether.RoomState rs=ts.latest;
-   playWhenReady=rs.playing;
-   savedPosition=clampPosition(rs.expectedPosition(System.currentTimeMillis(),savedDuration));
-  }else{
-   savedPosition=clampPosition(savedPosition);
-  }
+  savedPosition=clampPosition(savedPosition);
   if(savedPosition>0)issueSeek();else startWhenReady();savePlayback();
-  if(ts!=null && ticket!=remoteSyncedGeneration)scheduleTogetherPush(120L);
  }
  private void setSource(int ticket,AudioPlayer target,String source,Map<String,String> headers){
   if(ticket!=generation)return;
@@ -280,6 +266,9 @@ public class PlayerService extends Service {
      }
     }finally{uacOpening=false;}
     final UsbDacDriver.Session chosenUac=uac;final UsbExclusive.Target chosenSys=sysTarget;final String chosenMsg=msg;
+    final float initUacGain=(chosenUac!=null && chosenUac.healthy())
+     ?chosenUac.applyVolume(UsbExclusive.uacVolume(this),UsbExclusive.uacHwVolume(this))
+     :UsbExclusive.uacGain(UsbExclusive.uacVolume(this));
     main.post(()->{
      if(ticket!=generation || player!=target){syncPowerLocks();return;}
      sourceSpec=spec;usbStatus=chosenMsg;
@@ -287,7 +276,7 @@ public class PlayerService extends Service {
      syncVolumeRouting();
      if(target instanceof HiResPlayer){
       HiResPlayer hp=(HiResPlayer)target;
-      hp.setUacGain(UsbExclusive.uacGain(UsbExclusive.uacVolume(this)));
+      hp.setUacGain(initUacGain);
       hp.setDspConfig(HiFiDsp.load(this));
       hp.setSleepGain(currentSleepGain);
       if(chosenUac!=null)hp.setUacSession(chosenUac);else hp.setUsbTarget(chosenSys);
@@ -307,14 +296,18 @@ public class PlayerService extends Service {
  private volatile UsbDacDriver.Session uacSession;
  private volatile boolean uacOpening;
  private AudioTrack uacKeepAliveTrack;
+ private volatile AudioTrack uacStreamKeepAliveTrack;
  private Thread uacKeepAliveThread;
  private volatile boolean uacKeepAliveRunning;
+ private int consecutiveLoadErrors;
  private VolumeProvider uacVolumeProvider;
  private String usbStatus="",engineNote="";
  private UsbExclusive.SourceSpec sourceSpec=UsbExclusive.SourceSpec.UNKNOWN;
  private boolean usbBitPerfectActive,hadUsbOutput;
  private final ExecutorService lyricsExec=Executors.newSingleThreadExecutor();
  private final ExecutorService coverExec=Executors.newSingleThreadExecutor();
+ private final ExecutorService uacVolExec=Executors.newSingleThreadExecutor();
+ private final java.util.concurrent.atomic.AtomicInteger pendingUacVol=new java.util.concurrent.atomic.AtomicInteger(-1);
  private FloatingLyrics.Controller floatingLyrics;
  private volatile CoverArt.Result currentCover;
  private volatile String coverTrackUrl="";
@@ -418,9 +411,37 @@ public class PlayerService extends Service {
  public void setUacVolume(int percent){
   int clamped=Math.max(0,Math.min(100,percent));
   UsbExclusive.setUacVolume(this,clamped);
-  if(player instanceof HiResPlayer)((HiResPlayer)player).setUacGain(UsbExclusive.uacGain(clamped));
   if(uacVolumeProvider!=null)uacVolumeProvider.setCurrentVolume((clamped+2)/4);
-  update();
+  applyCurrentUacVolume(clamped);
+ }
+ public void refreshUacVolume(){
+  applyCurrentUacVolume(UsbExclusive.uacVolume(this));
+ }
+ private void applyCurrentUacVolume(int percent){
+  final UsbDacDriver.Session uac=uacSession;
+  if(uac!=null && uac.healthy()){
+   final boolean useHw=UsbExclusive.uacHwVolume(this);
+   boolean schedule=pendingUacVol.getAndSet(percent)<0;
+   if(schedule){
+    uacVolExec.execute(()->{
+     int latest=pendingUacVol.getAndSet(-1);
+     while(latest>=0){
+      UsbDacDriver.Session curUac=uacSession;
+      final float sw=(curUac!=null && curUac.healthy())?curUac.applyVolume(latest,UsbExclusive.uacHwVolume(this)):UsbExclusive.uacGain(latest);
+      main.post(()->{
+       if(player instanceof HiResPlayer)((HiResPlayer)player).setUacGain(sw);
+       update();
+      });
+      latest=pendingUacVol.getAndSet(-1);
+     }
+    });
+   }
+   if(!useHw && player instanceof HiResPlayer)((HiResPlayer)player).setUacGain(UsbExclusive.uacGain(percent));
+   update();
+  }else{
+   if(player instanceof HiResPlayer)((HiResPlayer)player).setUacGain(UsbExclusive.uacGain(percent));
+   update();
+  }
  }
  public UsbDacDriver.Session activeUacSession(){return uacSession;}
 
@@ -578,7 +599,25 @@ public class PlayerService extends Service {
  private void openSource(int ticket,AudioPlayer target,String source,Map<String,String> headers){
   if(ticket!=generation)return;try{mediaSource=source;mediaHeaders=headers;target.source(this,source,headers);target.prepare();}catch(Exception e){loadError(ticket,"无法打开音频，请重新导入或检查链接");}
  }
- private void loadError(int ticket,String message){if(ticket!=generation)return;generation++;releaseAnalysis();ready=false;loading=false;seeking=false;playWhenReady=false;resumeFocus=false;mediaSource=null;if(player!=null){player.release();player=null;}status=message;savePlayback();update();}
+ boolean allowAutoSkip(){return audio!=null;}
+ private void loadError(int ticket,String message){
+  if(ticket!=generation)return;
+  boolean shouldSkip=allowAutoSkip() && playWhenReady && tracks.size()>1 && playbackMode!=PlaybackOrder.ONE && consecutiveLoadErrors<3;
+  generation++;releaseAnalysis();ready=false;loading=false;seeking=false;playWhenReady=false;resumeFocus=false;mediaSource=null;if(player!=null){player.release();player=null;}
+  if(shouldSkip){
+   consecutiveLoadErrors++;
+   final int nextIdx=PlaybackOrder.choose(tracks.size(),index,playbackMode,1,true,selectionRandom);
+   if(nextIdx>=0 && nextIdx!=index){
+    final int skipGen=generation;
+    status=message+"，即将自动跳下一首…";
+    savePlayback();update();
+    main.postDelayed(()->{if(skipGen==generation && nextIdx<tracks.size()){autoRecoverCount=0;load(nextIdx,0);}},1200L);
+    return;
+   }
+  }
+  consecutiveLoadErrors=0;
+  status=message;savePlayback();update();
+ }
  private void startWhenReady(){
   if(!ready || seeking)return;
   if(!playWhenReady){status="已暂停";update();return;}
@@ -636,7 +675,7 @@ public class PlayerService extends Service {
  public PlaylistStore playlists(){musicStores();return playlists;}
  public ArrayList<ListeningHistory.Entry> listeningHistory(){musicStores();sampleListening();return history.ranked(System.currentTimeMillis());}
  public void clearListeningHistory(){musicStores();listening.end(SystemClock.elapsedRealtime(),System.currentTimeMillis());history.clear();listening=new ListeningSession(history);sampleListening();}
- public void playPlaylist(List<Track> songs,int selected){if(songs.isEmpty() || selected<0 || selected>=songs.size())return;ArrayList<Track> copy=new ArrayList<>(songs);resetPlayer();tracks.clear();tracks.addAll(copy);index=-1;for(Track t:copy)removedFromQueue.remove(t.url);persistRemoved();play(selected);}
+ public void playPlaylist(List<Track> songs,int selected){if(songs.isEmpty() || selected<0 || selected>=songs.size())return;ArrayList<Track> copy=new ArrayList<>(songs);resetPlayer();tracks.clear();tracks.addAll(copy);index=-1;for(Track t:copy)removedFromQueue.remove(t.url);persistRemoved();persistQueue();play(selected);}
  public ArrayList<Track> favorites(){return favorites.list();}
  public boolean canFavorite(Track track){return track!=null && !track.url.startsWith("bili-link:") && (!track.url.startsWith("bili:") || track.url.contains("?cid="));}
  public Track duplicateFavorite(Track track){return track==null?null:SongIdentity.findDuplicate(track,favorites.list());}
@@ -646,280 +685,6 @@ public class PlayerService extends Service {
  private volatile boolean cloudSyncing;
  private long lastAutoSyncElapsed;
  private final Runnable debouncedCloudSync=()->syncCloudAccount(null);
- private volatile int togetherJoinGen;
- private volatile ListenTogether.Session togetherSession;
- private boolean applyingTogetherRemote;
- private int remoteSyncedGeneration=-1;
- private volatile boolean togetherPolling;
- private String lastTogetherNote="";
- private final Runnable togetherPushRun=this::pushTogetherNow;
- private final Runnable togetherPollRun=new Runnable(){
-  public void run(){
-   ListenTogether.Session s=togetherSession;
-   if(s==null)return;
-   pollTogetherOnce(s);
-   if(togetherSession==s)main.postDelayed(this,1800L);
-  }
- };
-
- public boolean togetherActive(){return togetherSession!=null;}
- public ListenTogether.Session activeTogetherSession(){return togetherSession;}
- public String lastTogetherNote(){return lastTogetherNote;}
- public String savedTogetherNick(){
-  String n=getSharedPreferences("cloud_account",0).getString("togetherNick","").trim();
-  if(!n.isEmpty())return n;
-  String u=CloudAccount.username(this);
-  return u.isEmpty()?"我":u;
- }
- private String ensureTogetherDeviceId(){
-  SharedPreferences p=getSharedPreferences("cloud_account",0);
-  String id=p.getString("togetherDevId","");
-  if(id.length()<6){id=UUID.randomUUID().toString().replace("-","").substring(0,10);p.edit().putString("togetherDevId",id).apply();}
-  return id;
- }
- public String togetherBannerText(){
-  ListenTogether.Session s=togetherSession;if(s==null)return "";
-  ListenTogether.RoomState st=s.latest;
-  List<String> partners=st==null?Collections.emptyList():st.onlinePartnerNames(s.deviceId,System.currentTimeMillis());
-  String who=partners.isEmpty()?"等待对方加入…":("正在与 "+partners.get(0)+" 一起听");
-  return "🎧 房间 "+s.roomCode+" · "+who+"（点此互动）";
- }
- public String togetherDetailStatus(){
-  ListenTogether.Session s=togetherSession;if(s==null)return "未开启";
-  ListenTogether.RoomState st=s.latest;
-  long now=System.currentTimeMillis();
-  List<String> partners=st==null?Collections.emptyList():st.onlinePartnerNames(s.deviceId,now);
-  StringBuilder b=new StringBuilder();
-  b.append("房间暗号：").append(s.roomCode).append("  ·  我的昵称：").append(s.nickname).append("\n");
-  b.append("同伴状态：").append(partners.isEmpty()?"等待对方输入相同房间号加入…":("已连接 · "+String.join("、",partners)+" 实时在线")).append("\n");
-  if(st!=null && st.track!=null)b.append("当前同步：").append(st.track.title).append("（由 ").append(st.actorNick).append(" 点播）\n");
-  if(!lastTogetherNote.isEmpty())b.append("最近互动：").append(lastTogetherNote).append("\n");
-  return b.toString().trim();
- }
- public void joinTogetherRoom(String rawCode,String rawNick,SyncCallback cb){
-  if(audio==null){if(cb!=null)cb.done(false,"播放器未就绪");return;}
-  final String trimmedCode=rawCode==null?"":rawCode.trim();
-  if(!trimmedCode.isEmpty() && (trimmedCode.length()<4 || trimmedCode.length()>24)){
-   if(cb!=null)cb.done(false,"房间暗号长度需为 4～24 位");
-   return;
-  }
-  final String devId=ensureTogetherDeviceId();
-  final int joinTicket=++togetherJoinGen;
-  leaveTogetherRoom(false);
-  final Track localCur=current();
-  final boolean localPlaying=playWhenReady;
-  final int localPos=position();
-  cloudExec.execute(()->{
-   final ListenTogether.Session sessionObj;
-   try{
-    sessionObj=new ListenTogether.Session(trimmedCode,devId,rawNick);
-   }catch(Exception e){
-    main.post(()->{if(cb!=null)cb.done(false,e.getMessage());});
-    return;
-   }
-   main.post(()->{
-    if(joinTicket!=togetherJoinGen || audio==null)return;
-    getSharedPreferences("cloud_account",0).edit().putString("togetherNick",sessionObj.nickname).putString("lastTogetherCode",sessionObj.roomCode).apply();
-    togetherSession=sessionObj;
-    ensureForeground();update();
-   });
-   try{
-    ListenTogether.RoomState existing=ListenTogether.fetchState(sessionObj);
-    long now=System.currentTimeMillis();
-    if(existing!=null && existing.track!=null){
-     Map<String,ListenTogether.Peer> peers=new HashMap<>(existing.peers);
-     peers.put(sessionObj.deviceId,new ListenTogether.Peer(sessionObj.deviceId,sessionObj.nickname,now));
-     ListenTogether.RoomState joined=new ListenTogether.RoomState(existing.seq,existing.actor,existing.actorNick,existing.track,existing.playing,existing.posMs,existing.wallMs,peers,existing.noteId,existing.noteFrom,existing.noteNick,existing.noteText);
-     ListenTogether.pushState(sessionObj,joined);
-     sessionObj.latest=joined;sessionObj.lastSeenSeq=joined.seq;sessionObj.lastSeenNoteId=joined.noteId;sessionObj.lastHeartbeatWriteMs=now;
-     main.post(()->{
-      if(joinTicket!=togetherJoinGen)return;
-      if(togetherSession!=sessionObj){togetherSession=sessionObj;ensureForeground();}
-      applyRemoteTogetherState(sessionObj,joined);
-      main.removeCallbacks(togetherPollRun);main.postDelayed(togetherPollRun,1800L);
-      update();
-      if(cb!=null)cb.done(true,"已加入房间 "+sessionObj.roomCode+"，已自动同步到对方正在听的歌！");
-     });
-    }else{
-     Map<String,ListenTogether.Peer> peers=existing==null?new HashMap<>():new HashMap<>(existing.peers);
-     peers.put(sessionObj.deviceId,new ListenTogether.Peer(sessionObj.deviceId,sessionObj.nickname,now));
-     Track shareTrack=(localCur!=null && !localCur.url.startsWith("bili-link:"))?localCur:null;
-     ListenTogether.RoomState init=new ListenTogether.RoomState(now,sessionObj.deviceId,sessionObj.nickname,shareTrack,localPlaying && shareTrack!=null,localPos,now,peers,0L,"","","");
-     ListenTogether.pushState(sessionObj,init);
-     sessionObj.latest=init;sessionObj.lastSeenSeq=init.seq;sessionObj.lastHeartbeatWriteMs=now;
-     main.post(()->{
-      if(joinTicket!=togetherJoinGen)return;
-      if(togetherSession!=sessionObj){togetherSession=sessionObj;ensureForeground();}
-      main.removeCallbacks(togetherPollRun);main.postDelayed(togetherPollRun,1800L);
-      update();
-      String warn=(localCur!=null && localCur.url.startsWith("content:"))?"（提示：当前为本机音频文件，播 B站/在线歌可双端直接同步）":"";
-      if(cb!=null)cb.done(true,"房间 "+sessionObj.roomCode+" 已开启！把房间号发给TA即可一起听"+warn);
-     });
-    }
-   }catch(Exception e){
-    final String err=e.getMessage()==null?"连接一起听房间失败，请检查网络":e.getMessage();
-    main.post(()->{if(joinTicket==togetherJoinGen && togetherSession==sessionObj){togetherSession=null;update();}if(cb!=null)cb.done(false,err);});
-   }
-  });
- }
- public void leaveTogetherRoom(boolean notifyToast){
-  togetherJoinGen++;
-  main.removeCallbacks(togetherPollRun);main.removeCallbacks(togetherPushRun);
-  togetherSession=null;remoteSyncedGeneration=-1;lastTogetherNote="";
-  update();
-  if(notifyToast && audio!=null)android.widget.Toast.makeText(this,"已退出一起听房间",android.widget.Toast.LENGTH_SHORT).show();
- }
- public void sendTogetherNote(String text,SyncCallback cb){
-  final ListenTogether.Session s=togetherSession;
-  if(s==null || text==null || text.trim().isEmpty())return;
-  final String clean=text.trim().length()>40?text.trim().substring(0,40):text.trim();
-  final Track localCur=current();final boolean localPlay=playWhenReady;final int localPos=position();
-  cloudExec.execute(()->{
-   try{
-    ListenTogether.RoomState base=ListenTogether.fetchState(s);
-    if(base==null)base=s.latest;
-    long now=System.currentTimeMillis();
-    Map<String,ListenTogether.Peer> peers=base==null?new HashMap<>():new HashMap<>(base.peers);
-    peers.put(s.deviceId,new ListenTogether.Peer(s.deviceId,s.nickname,now));
-    ListenTogether.RoomState next=base!=null
-     ?new ListenTogether.RoomState(base.seq,base.actor,base.actorNick,base.track,base.playing,base.posMs,base.wallMs,peers,now,s.deviceId,s.nickname,clean)
-     :new ListenTogether.RoomState(now,s.deviceId,s.nickname,localCur,localPlay,localPos,now,peers,now,s.deviceId,s.nickname,clean);
-    ListenTogether.pushState(s,next);
-    s.latest=next;s.lastSeenNoteId=now;s.lastHeartbeatWriteMs=now;
-    main.post(()->{
-     lastTogetherNote="我："+clean;update();
-     if(cb!=null)cb.done(true,"已发送给TA："+clean);
-    });
-   }catch(Exception e){
-    main.post(()->{if(cb!=null)cb.done(false,"发送失败，请检查网络");});
-   }
-  });
- }
- private void scheduleTogetherPush(long delayMs){
-  if(audio==null || togetherSession==null || applyingTogetherRemote)return;
-  main.removeCallbacks(togetherPushRun);
-  main.postDelayed(togetherPushRun,Math.max(40L,delayMs));
- }
- private void pushTogetherNow(){
-  final ListenTogether.Session s=togetherSession;
-  if(s==null || applyingTogetherRemote)return;
-  Track cur=current();
-  if(cur==null || cur.url.startsWith("bili-link:") || (cur.url.startsWith("bili:") && !cur.url.contains("?cid=") && loading))return;
-  final Track snapTrack=cur;
-  final boolean snapPlay=playWhenReady;
-  final int snapPos=position();
-  final long now=System.currentTimeMillis();
-  final long nextSeq=Math.max(now,s.lastSeenSeq+1L);
-  s.lastSeenSeq=nextSeq;
-  remoteSyncedGeneration=-1;
-  cloudExec.execute(()->{
-   try{
-    ListenTogether.RoomState prev=s.latest;
-    Map<String,ListenTogether.Peer> peers=prev==null?new HashMap<>():new HashMap<>(prev.peers);
-    peers.put(s.deviceId,new ListenTogether.Peer(s.deviceId,s.nickname,now));
-    long nId=prev==null?0L:prev.noteId;
-    String nFrom=prev==null?"":prev.noteFrom,nNick=prev==null?"":prev.noteNick,nTxt=prev==null?"":prev.noteText;
-    ListenTogether.RoomState state=new ListenTogether.RoomState(nextSeq,s.deviceId,s.nickname,snapTrack,snapPlay,snapPos,now,peers,nId,nFrom,nNick,nTxt);
-    ListenTogether.pushState(s,state);
-    s.latest=state;s.lastHeartbeatWriteMs=now;
-    main.post(this::update);
-   }catch(Exception ignored){}
-  });
- }
- private void pollTogetherOnce(final ListenTogether.Session s){
-  if(togetherPolling || togetherSession!=s)return;
-  togetherPolling=true;
-  cloudExec.execute(()->{
-   try{
-    final ListenTogether.RoomState remote=ListenTogether.fetchState(s);
-    long now=System.currentTimeMillis();
-    if(remote!=null){
-     ListenTogether.Peer me=remote.peers.get(s.deviceId);
-     if((me==null || now-me.seenMs>25000L) && now-s.lastHeartbeatWriteMs>22000L){
-      Map<String,ListenTogether.Peer> peers=new HashMap<>(remote.peers);
-      peers.put(s.deviceId,new ListenTogether.Peer(s.deviceId,s.nickname,now));
-      ListenTogether.RoomState hb=new ListenTogether.RoomState(remote.seq,remote.actor,remote.actorNick,remote.track,remote.playing,remote.posMs,remote.wallMs,peers,remote.noteId,remote.noteFrom,remote.noteNick,remote.noteText);
-      try{ListenTogether.pushState(s,hb);s.lastHeartbeatWriteMs=now;s.latest=hb;}catch(Exception ignored){s.latest=remote;}
-     }else{
-      s.latest=remote;
-     }
-     main.post(()->{
-      if(togetherSession!=s)return;
-      onTogetherPolled(s,s.latest);
-     });
-    }
-   }catch(Exception ignored){}
-   finally{togetherPolling=false;}
-  });
- }
- private void onTogetherPolled(ListenTogether.Session s,ListenTogether.RoomState rs){
-  if(rs==null || togetherSession!=s)return;
-  if(rs.noteId>s.lastSeenNoteId){
-   s.lastSeenNoteId=rs.noteId;
-   if(!s.deviceId.equals(rs.noteFrom) && !rs.noteText.isEmpty()){
-    lastTogetherNote=rs.noteNick+"："+rs.noteText;
-    android.widget.Toast.makeText(this,"💌 "+rs.noteNick+"："+rs.noteText,android.widget.Toast.LENGTH_LONG).show();
-   }
-  }
-  if(rs.seq>s.lastSeenSeq){
-   s.lastSeenSeq=rs.seq;
-   if(!s.deviceId.equals(rs.actor))applyRemoteTogetherState(s,rs);
-  }else if(rs.playing && ready && playing() && !seeking && rs.track!=null && current()!=null && urlsMatch(rs.track,current())){
-   int target=rs.expectedPosition(System.currentTimeMillis(),duration());
-   if(Math.abs(position()-target)>2400){
-    applyingTogetherRemote=true;
-    try{seek(target);}finally{applyingTogetherRemote=false;}
-   }
-  }
-  update();
- }
- private boolean urlsMatch(Track a,Track b){
-  if(a==null || b==null)return false;
-  if(a.url.equals(b.url))return true;
-  return SongIdentity.findDuplicate(a,Collections.singletonList(b))!=null;
- }
- private Track resolvePlayableRemoteTrack(Track incoming){
-  if(incoming==null)return null;
-  if(!incoming.url.startsWith("content:"))return incoming;
-  try(ParcelFileDescriptor pfd=getContentResolver().openFileDescriptor(Uri.parse(incoming.url),"r")){if(pfd!=null)return incoming;}catch(Exception ignored){}
-  ArrayList<Track> pool=new ArrayList<>(tracks);pool.addAll(favorites.list());
-  for(PlaylistStore.Playlist p:playlists().list())pool.addAll(p.tracks);
-  Track dup=SongIdentity.findDuplicate(incoming,pool);
-  return dup!=null && !dup.url.equals(incoming.url)?dup:null;
- }
- private void applyRemoteTogetherState(ListenTogether.Session s,ListenTogether.RoomState rs){
-  if(rs==null || rs.track==null)return;
-  applyingTogetherRemote=true;
-  try{
-   Track targetTrack=resolvePlayableRemoteTrack(rs.track);
-   if(targetTrack==null){
-    if(playWhenReady)pause();
-    status="同伴正在播本机私有文件：《"+rs.track.title+"》";
-    update();return;
-   }
-   int expectedPos=rs.expectedPosition(System.currentTimeMillis(),targetTrack.expectedMs);
-   Track cur=current();
-   if(cur==null || !cur.url.equals(targetTrack.url)){
-    int idx=-1;
-    for(int i=0;i<tracks.size();i++)if(tracks.get(i).url.equals(targetTrack.url)){idx=i;break;}
-    if(idx<0){tracks.add(targetTrack);persistQueue();idx=tracks.size()-1;}
-    load(idx,expectedPos);
-    playWhenReady=rs.playing;
-    remoteSyncedGeneration=generation;
-    update();
-   }else{
-    if(rs.playing && !playWhenReady){
-     if(!ready && !loading){load(index,expectedPos);remoteSyncedGeneration=generation;}
-     else{playWhenReady=true;if(Math.abs(position()-expectedPos)>1500)seek(expectedPos);startWhenReady();}
-    }else if(!rs.playing && playWhenReady){
-     pause();
-     if(Math.abs(position()-expectedPos)>1500)seek(expectedPos);
-    }else if(Math.abs(position()-expectedPos)>1800){
-     seek(expectedPos);
-    }
-   }
-  }finally{applyingTogetherRemote=false;}
- }
 
  public void scheduleCloudSync(){
   if(audio==null || !CloudAccount.isLoggedIn(this))return;
@@ -1037,22 +802,19 @@ public class PlayerService extends Service {
   resumeFocus=false;
   if(sleepDeadlineElapsed<=0 && currentSleepGain<0.999f)applySleepGain(1f);
   if(current()==null){if(!tracks.isEmpty())play(0);return;}
-  if(!ready && !loading){load(index,savedPosition);return;}
+  if(!ready && !loading){consecutiveLoadErrors=0;load(index,savedPosition);return;}
   playWhenReady=true;if(loading || seeking){status="正在载入…";ensureForeground();update();}else startWhenReady();
-  if(!applyingTogetherRemote){remoteSyncedGeneration=-1;scheduleTogetherPush(80L);}
  }
  public void pause(){
   String reason=pendingPauseReason;pendingPauseReason="";
   if(audio!=null)recordPause(reason.isEmpty()?"手动暂停":reason);
   playWhenReady=false;resumeFocus=false;if(playing())player.pause();status="已暂停";savePlayback();update();
-  if(!applyingTogetherRemote){remoteSyncedGeneration=-1;scheduleTogetherPush(80L);}
  }
- public void next(int step){remoteSyncedGeneration=-1;int n=PlaybackOrder.choose(tracks.size(),index,playbackMode,step,false,selectionRandom);if(n>=0)play(n);}
+ public void next(int step){int n=PlaybackOrder.choose(tracks.size(),index,playbackMode,step,false,selectionRandom);if(n>=0)play(n);}
  private int clampPosition(int p){int length=duration();return Math.max(0,length>0?Math.min(p,length):p);}
  private void issueSeek(){seeking=true;seekTarget=savedPosition;player.seek(seekTarget);}
  public void seek(int p){
   if(current()==null)return;savedPosition=clampPosition(p);if(ready && !seeking)issueSeek();savePlayback();update();
-  if(!applyingTogetherRemote){remoteSyncedGeneration=-1;scheduleTogetherPush(150L);}
  }
  private void notificationFavorite(String source){Track track=current();if(track==null || source==null || !track.url.equals(source)){update();return;}if(!canFavorite(track)){android.widget.Toast.makeText(this,"歌曲载入后可喜欢",android.widget.Toast.LENGTH_SHORT).show();return;}if(!isFavorite(track) && duplicateFavorite(track)!=null){android.widget.Toast.makeText(this,"已有相似收藏，可在我的喜欢中检查重复",android.widget.Toast.LENGTH_LONG).show();return;}boolean added=toggleFavorite(track);android.widget.Toast.makeText(this,added?"已加入我的喜欢":"已取消喜欢",android.widget.Toast.LENGTH_SHORT).show();}
  private PendingIntent favoriteAction(){Track track=current();String source=track==null?"":track.url;Intent intent=new Intent(this,PlayerService.class).setAction("favorite").setData(Uri.parse("gmusic://favorite/"+Uri.encode(source))).putExtra("source",source);return PendingIntent.getService(this,4,intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);}
@@ -1115,7 +877,7 @@ public class PlayerService extends Service {
   final AudioTrack st=createKeepAliveTrack(this,true);
   if(st==null){uacKeepAliveNote="UAC 保活音轨初始化失败";return;}
   final short[] pcm=buildKeepAlivePcm(9600);
-  uacKeepAliveTrack=st;uacKeepAliveRunning=true;
+  uacStreamKeepAliveTrack=st;uacKeepAliveRunning=true;
   uacKeepAliveNote="UAC 48kHz 流式防冻结守护中";
   Thread th=new Thread(()->{
    try{
@@ -1129,10 +891,17 @@ public class PlayerService extends Service {
     try{st.pause();}catch(Throwable ignored){}
     try{st.flush();}catch(Throwable ignored){}
     try{st.release();}catch(Throwable ignored){}
-    if(uacKeepAliveTrack==st)uacKeepAliveTrack=null;
+    if(uacStreamKeepAliveTrack==st)uacStreamKeepAliveTrack=null;
    }
   },"pulse-uac-keepalive");
   th.setDaemon(true);uacKeepAliveThread=th;th.start();
+ }
+ private void stopStreamKeepAlive(){
+  uacKeepAliveRunning=false;
+  AudioTrack st=uacStreamKeepAliveTrack;
+  if(st!=null){try{st.stop();}catch(Throwable ignored){}}
+  Thread th=uacKeepAliveThread;uacKeepAliveThread=null;
+  if(th!=null)th.interrupt();
  }
  private void syncUacKeepAlive(){
   if(audio==null)return;
@@ -1150,23 +919,20 @@ public class PlayerService extends Service {
      startStreamKeepAlive();
     }
    }else{
-    if(uacKeepAliveRunning){uacKeepAliveRunning=false;if(uacKeepAliveThread!=null)uacKeepAliveThread.interrupt();uacKeepAliveThread=null;}
+    if(uacKeepAliveRunning)stopStreamKeepAlive();
     else if(uacKeepAliveTrack!=null && uacKeepAliveTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)uacKeepAliveTrack.pause();
     uacKeepAliveNote="";
    }
   }catch(Throwable t){uacKeepAliveNote="UAC 保活异常";}
  }
  private void releaseUacKeepAlive(){
-  uacKeepAliveRunning=false;
-  Thread th=uacKeepAliveThread;uacKeepAliveThread=null;
-  if(th!=null)th.interrupt();
+  stopStreamKeepAlive();
   AudioTrack t=uacKeepAliveTrack;uacKeepAliveTrack=null;
   if(t!=null){try{t.pause();}catch(Throwable ignored){}try{t.flush();}catch(Throwable ignored){}try{t.release();}catch(Throwable ignored){}}
  }
  void syncPowerLocks(){
-  boolean inTogether=togetherSession!=null;
-  boolean keepCpu=(playWhenReady && (loading || ready)) || inTogether;
-  Track cur=current();boolean isNet=inTogether || (keepCpu && ((mediaSource!=null && mediaSource.startsWith("https://"))||(cur!=null && (cur.url.startsWith("https://")||cur.url.startsWith("bili:")||cur.url.startsWith("bili-link:")||cur.url.startsWith("yt:")||cur.url.startsWith("auto:")))));
+  boolean keepCpu=playWhenReady && (loading || ready);
+  Track cur=current();boolean isNet=keepCpu && ((mediaSource!=null && mediaSource.startsWith("https://"))||(cur!=null && (cur.url.startsWith("https://")||cur.url.startsWith("bili:")||cur.url.startsWith("bili-link:")||cur.url.startsWith("yt:")||cur.url.startsWith("auto:"))));
   try{if(cpuWakeLock!=null){if(keepCpu){if(!cpuWakeLock.isHeld())cpuWakeLock.acquire();}else if(cpuWakeLock.isHeld())cpuWakeLock.release();}}catch(RuntimeException ignored){}
   try{if(netWifiLock!=null){if(isNet){if(!netWifiLock.isHeld())netWifiLock.acquire();}else if(netWifiLock.isHeld())netWifiLock.release();}}catch(RuntimeException ignored){}
   syncUacKeepAlive();
@@ -1204,5 +970,5 @@ public class PlayerService extends Service {
   if(foreground)((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(1,notification());
  }
  public void onTaskRemoved(Intent root){savePlayback();super.onTaskRemoved(root);}
- public void onDestroy(){savePlayback();main.removeCallbacks(checkpoint);main.removeCallbacks(sleepTick);main.removeCallbacks(debouncedCloudSync);main.removeCallbacks(togetherPollRun);main.removeCallbacks(togetherPushRun);togetherSession=null;listeners.clear();analysisOwners.clear();releaseAnalysis();if(floatingLyrics!=null)floatingLyrics.detach();generation++;resolver.shutdownNow();lyricsExec.shutdownNow();coverExec.shutdownNow();cloudExec.shutdownNow();closeUacSession(true);releasePowerLocks();if(audio!=null){audio.unregisterAudioDeviceCallback(usbDeviceCallback);UsbExclusive.clear(audio);audio.abandonAudioFocusRequest(focus);}try{unregisterReceiver(usbReceiver);}catch(Exception ignored){}unregisterReceiver(noisy);if(player!=null)player.release();session.release();super.onDestroy();}
+ public void onDestroy(){savePlayback();main.removeCallbacks(checkpoint);main.removeCallbacks(sleepTick);main.removeCallbacks(debouncedCloudSync);listeners.clear();analysisOwners.clear();releaseAnalysis();if(floatingLyrics!=null)floatingLyrics.detach();generation++;resolver.shutdownNow();lyricsExec.shutdownNow();coverExec.shutdownNow();cloudExec.shutdownNow();uacVolExec.shutdownNow();closeUacSession(true);releasePowerLocks();if(audio!=null){audio.unregisterAudioDeviceCallback(usbDeviceCallback);UsbExclusive.clear(audio);audio.abandonAudioFocusRequest(focus);}try{unregisterReceiver(usbReceiver);}catch(Exception ignored){}unregisterReceiver(noisy);if(player!=null)player.release();session.release();super.onDestroy();}
 }

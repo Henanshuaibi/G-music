@@ -32,8 +32,8 @@ final class PlaylistImportUi {
 
   TextView guide=new TextView(activity);
   guide.setText(
-   "① 网易云 / QQ音乐 / 酷我 / B站收藏夹：点歌单「分享 → 复制链接」直接粘贴（支持一次导入几百首；复制网易云个人主页链接可一次勾全选导入全部歌单）\n"
-   +"② 汽水音乐 / 酷狗 / Apple Music / 私密歌单：每行一首「歌名 - 歌手」或截屏后用相册长按提取文字，整段粘贴即可批量导入！"
+   "① 直连解析：网易云（含个人主页全选）/ QQ 音乐 / 波点音乐 / 酷我 / 酷狗（概念版链接、分享页或酷狗码）/ 汽水音乐 / 咪咕 / B站收藏夹，点「分享 → 复制链接」直接粘贴即可\n"
+   +"② 万能文本：酷狗私密歌单 / Apple Music / Spotify 等，截屏后用相册长按提取文字，或每行一首「歌名 - 歌手」整段粘贴也能批量导入"
   );
   guide.setTextSize(11.5f);guide.setTextColor(0xffd4d4dc);guide.setLineSpacing(0,1.25f);
   guide.setBackground(UiStyle.roundedStrokeBg(activity,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,10));

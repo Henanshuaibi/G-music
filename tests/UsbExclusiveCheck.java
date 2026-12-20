@@ -310,24 +310,6 @@ public final class UsbExclusiveCheck {
   CloudAccount.Snapshot resyncedPhone=CloudAccount.mergeSnapshots(phoneSnap,cloudFromPhone);
   expect(resyncedPhone.favoritesOldestFirst.size()==2,"idempotent self-merge");
 
-  // ListenTogether E2E room state encode/encrypt/decrypt, buffering latency wall-clock compensation, and partner online presence
-  ListenTogether.Session ltA=new ListenTogether.Session("5201314","dev_boy","阿帅");
-  ListenTogether.Session ltB=new ListenTogether.Session("5201314","dev_girl","宝宝");
-  expect(ltA.slotKey.equals(ltB.slotKey),"same room code derives identical encrypted room slot");
-  Map<String,ListenTogether.Peer> ltPeers=new HashMap<>();
-  ltPeers.put("dev_boy",new ListenTogether.Peer("dev_boy","阿帅",100000L));
-  ltPeers.put("dev_girl",new ListenTogether.Peer("dev_girl","宝宝",102000L));
-  ltPeers.put("dev_old",new ListenTogether.Peer("dev_old","过期",10000L));
-  ListenTogether.RoomState rsOrig=new ListenTogether.RoomState(99L,"dev_boy","阿帅",tA,true,15200,100000L,ltPeers,88L,"dev_girl","宝宝","❤️ 好喜欢这首歌！");
-  String ltCipher=CloudAccount.encryptPayload(ListenTogether.encodeState(rsOrig),ltA.aesKey);
-  ListenTogether.RoomState rsDec=ListenTogether.decodeState(CloudAccount.decryptPayload(ltCipher,ltB.aesKey));
-  expect(rsDec!=null && rsDec.seq==99L && "阿帅".equals(rsDec.actorNick) && rsDec.playing && rsDec.track!=null && tA.url.equals(rsDec.track.url),"ListenTogether E2E room state roundtrip");
-  expect(rsDec.expectedPosition(102400L,240000)==17600,"ListenTogether extrapolates +2400ms buffering/network elapsed time while playing");
-  ListenTogether.RoomState rsPaused=new ListenTogether.RoomState(100L,"dev_girl","宝宝",tA,false,30000,100000L,ltPeers,0L,"","","");
-  expect(rsPaused.expectedPosition(109000L,240000)==30000,"ListenTogether paused state holds exact paused timestamp");
-  List<String> partnersForBoy=rsDec.onlinePartnerNames("dev_boy",110000L);
-  expect(partnersForBoy.size()==1 && "宝宝".equals(partnersForBoy.get(0)),"ListenTogether partner presence filters self and stale peers");
-
   // YtClient URL extraction, search/player JSON parsing, audio stream selection, LibraryBackup yt: validation & cross-source fallback ranking
   expect("tQ0yjYUFKAE".equals(YtClient.extractVideoId("https://www.youtube.com/watch?v=tQ0yjYUFKAE&list=RD")),"YT watch URL extract");
   expect("tQ0yjYUFKAE".equals(YtClient.extractVideoId("https://youtu.be/tQ0yjYUFKAE?si=abc")),"YT short URL extract");
@@ -374,10 +356,9 @@ public final class UsbExclusiveCheck {
   double dsPeak=0;for(int i=120;i<dsLen-120;i++)dsPeak=Math.max(dsPeak,Math.abs(dsOut[i]));
   expect(dsLen>=1020*2 && dsLen<=1026*2 && dsPeak>0.56 && dsPeak<0.64,"8-tap Blackman-Sinc LUT downsamples 96k -> 48k accurately: "+dsLen+" peak="+dsPeak);
 
-  // 0.43 High-entropy auto-generated room/share codes and weak public-code detector
-  ListenTogether.Session autoRoom=new ListenTogether.Session("","dev_a","测试");
+  // 0.43 High-entropy auto-generated share codes and weak public-code detector
   String code1=CloudAccount.generateSecureCode(10),code2=CloudAccount.generateSecureCode(10);
-  expect(autoRoom.roomCode.length()==10 && code1.length()==10 && !code1.equals(code2),"auto-generated room/share codes are 10-char high-entropy alphanumeric");
+  expect(code1.length()==10 && code2.length()==10 && !code1.equals(code2),"auto-generated share codes are 10-char high-entropy alphanumeric");
   expect(CloudAccount.isWeakPublicCode("5201314") && CloudAccount.isWeakPublicCode("123456") && !CloudAccount.isWeakPublicCode(code1),"weak public-code detector flags short/digit codes and accepts 10-char alphanumeric");
 
   float[] airLo=new float[len],airHi=new float[len];
@@ -527,6 +508,73 @@ public final class UsbExclusiveCheck {
   CloudAccount.pruneTombstones(tombAll,2,false);
   expect(tombAll.size()==2 && !tombAll.containsKey("oldPos") && tombAll.containsKey("midPos") && tombAll.containsKey("newPos"),"pruneTombstones negativeOnly=false drops oldest positive");
 
-  System.out.println("PASS: External Playlist Importer, Dual-Source YtClient/BiliClient fallback, ListenTogether E2E, CloudAccount CRDT, Bluetooth Auto-DSP, IE 200 PEQ, LRC Lyrics, UAC JNI, 96k/24b");
+  // 0.48 Wired Hi-Fi DSP (BS2B crossfeed, Analog Warmth + DC blocker, Channel Balance), USB HW Volume math, 16-tap Sinc, Multi-platform PlaylistImporter, and Keystore codec
+  HiFiDsp.Processor v48Dsp=new HiFiDsp.Processor();
+  float[] cfIn=new float[4096];
+  for(int f=0;f<2048;f++){cfIn[f*2]=(float)(0.5*Math.sin(2.0*Math.PI*300.0*f/48000.0));cfIn[f*2+1]=0f;}
+  float[] cfBypass=cfIn.clone();
+  v48Dsp.process(cfBypass,0,cfBypass.length,2,48000,new HiFiDsp.Config(0,0,0,0,0,false,0,0,0));
+  expect(Arrays.equals(cfIn,cfBypass),"0.48 DSP bypass stays 100% bit-identical");
+  float[] cfWet=cfIn.clone();
+  v48Dsp.reset();
+  v48Dsp.process(cfWet,0,cfWet.length,2,48000,new HiFiDsp.Config(0,0,0,0,0,false,1,0,0));
+  double rightLeak=0;for(int f=512;f<2048;f++)rightLeak+=Math.abs(cfWet[f*2+1]);
+  expect(rightLeak/1536.0>0.03,"BS2B crossfeed feeds acoustic low-freq energy into opposite ear");
+
+  float[] warmBuf=new float[9600];
+  for(int f=0;f<4800;f++){float s=(float)(0.5*Math.sin(2.0*Math.PI*1000.0*f/48000.0));warmBuf[f*2]=s;warmBuf[f*2+1]=s;}
+  v48Dsp.reset();
+  v48Dsp.process(warmBuf,0,warmBuf.length,2,48000,new HiFiDsp.Config(0,0,0,0,0,false,0,2,0));
+  double warmMean=0,warmPeak=0;for(int f=2400;f<4800;f++){warmMean+=warmBuf[f*2];warmPeak=Math.max(warmPeak,Math.abs(warmBuf[f*2]));}
+  expect(Math.abs(warmMean/2400.0)<0.005 && warmPeak>0.45 && warmPeak<0.65,"Analog warmth keeps DC offset near zero and headroom clean");
+
+  float[] balBuf=new float[400];
+  for(int f=0;f<200;f++){balBuf[f*2]=0.5f;balBuf[f*2+1]=0.5f;}
+  v48Dsp.reset();
+  v48Dsp.process(balBuf,0,balBuf.length,2,48000,new HiFiDsp.Config(0,0,0,0,0,false,0,0,-5));
+  expect(Math.abs(balBuf[100]-0.5f)<1e-4f && Math.abs(balBuf[101]-(float)(0.5*Math.pow(10.0,-1.0/20.0)))<1e-3f,"Channel balance -5 steps attenuates right by 1.0 dB without touching left");
+  expect("居中（0.0 dB）".equals(HiFiDsp.balanceLabel(0)) && HiFiDsp.balanceLabel(-3).contains("偏左") && HiFiDsp.balanceLabel(4).contains("偏右"),"balanceLabel formats left/center/right cleanly");
+
+  float[] hwInRange=UsbDacDriver.computeHwAndSwGain(-20.0,-60*256,0,256);
+  expect(Math.round(hwInRange[0])==-20*256 && Math.abs(hwInRange[1]-1.0f)<1e-5f,"USB HW volume keeps PCM at 1.0 unity inside DAC range");
+  float[] hwBelowMin=UsbDacDriver.computeHwAndSwGain(-70.0,-60*256,0,256);
+  expect(Math.round(hwBelowMin[0])==-60*256 && Math.abs(hwBelowMin[1]-(float)Math.pow(10.0,-10.0/20.0))<1e-3f,"USB HW volume applies residual software attenuation only below DAC floor");
+  float[] hwMute=UsbDacDriver.computeHwAndSwGain(-96.0,-60*256,0,256);
+  expect(hwMute[1]==0f,"USB HW volume mutes cleanly at 0%");
+
+  float[] rs16Hist=new float[16];double[] rs16Phase={0.0};float[] rs16In=new float[512];float[] rs16Out=new float[1024];
+  for(int f=0;f<256;f++){float s=(float)(0.4*Math.sin(2.0*Math.PI*1000.0*f/44100.0));rs16In[f*2]=s;rs16In[f*2+1]=s;}
+  int rs16Got=HiResPlayer.resampleIfNeeded(rs16In,rs16In.length,2,44100,48000,rs16Phase,rs16Hist,rs16Out);
+  expect(rs16Got>500,"16-tap Blackman-Harris Sinc resampler upsamples 44.1k->48k cleanly");
+
+  expect("https://qishui.douyin.com/s/iXHhmCAW/".equals(PlaylistImporter.extractFirstUrl("分享歌单https://qishui.douyin.com/s/iXHhmCAW/复制链接打开")),"extractFirstUrl strips glued Chinese text");
+  expect("https://c6.y.qq.com/base/fcgi-bin/u?__=abc123".equals(PlaylistImporter.extractFirstUrl("QQ歌单 c6.y.qq.com/base/fcgi-bin/u?__=abc123 快来听")),"extractFirstUrl upgrades bare shortlink domains");
+  String[] bdParsed=PlaylistImporter.extractBodianIdAndSource("https://h5app.kuwo.cn/m/bodian/collection.html?uid=1&playlistId=1082685104&source=4");
+  expect(bdParsed!=null && "1082685104".equals(bdParsed[0]) && "4".equals(bdParsed[1]),"Bodian URL extracts playlistId and source");
+  ArrayList<PlayerService.Track> bdOut=new ArrayList<>();Map<String,String> bdCov=new HashMap<>();
+  PlaylistImporter.parseBodianSongList(new org.json.JSONArray("[{\"id\":685475329,\"name\":\"M-power\",\"artists\":[{\"name\":\"Toy王奕\"},{\"name\":\"TizzyT\"}],\"duration\":162,\"albumPic\":\"https://img4.kuwo.cn/a.webp\"}]"),bdOut,bdCov,new HashSet<>());
+  expect(bdOut.size()==1 && "auto:bd:685475329".equals(bdOut.get(0).url) && "Toy王奕 / TizzyT".equals(bdOut.get(0).artist) && bdOut.get(0).expectedMs==162000 && bdCov.containsKey("auto:bd:685475329"),"Bodian song parser extracts tracks and covers");
+  ArrayList<PlayerService.Track> kgOut=new ArrayList<>();Map<String,String> kgCov=new HashMap<>();
+  PlaylistImporter.parseKugouSongList(new org.json.JSONArray("[{\"hash\":\"ABC123\",\"filename\":\"周杰伦 - 晴天.flac\",\"duration\":269,\"trans_param\":{\"union_cover\":\"http://imge.kugou.com/stdmusic/{size}/a.jpg\"}}]"),kgOut,kgCov,new HashSet<>());
+  expect(kgOut.size()==1 && "auto:kg:ABC123".equals(kgOut.get(0).url) && "晴天".equals(kgOut.get(0).title) && "周杰伦".equals(kgOut.get(0).artist) && kgCov.get("auto:kg:ABC123").contains("/400/"),"Kugou song parser cleans filename extension and {size} cover");
+  Map<String,String> kgSignParams=new HashMap<>();kgSignParams.put("b","2");kgSignParams.put("a","1");
+  expect(PlaylistImporter.signKugouWeb(kgSignParams).matches("[0-9a-f]{32}"),"Kugou web MD5 signature format valid");
+  String balanced=PlaylistImporter.extractBalancedJsonAfter("var x=1;window.$output={\"info\":{\"name\":\"a};b\"}};var y=2;","window.$output");
+  expect("{\"info\":{\"name\":\"a};b\"}}".equals(balanced),"extractBalancedJsonAfter handles embedded braces inside JSON strings");
+  ArrayList<PlayerService.Track> qsOut=new ArrayList<>();Map<String,String> qsCov=new HashMap<>();
+  PlaylistImporter.parseQishuiMedias(new org.json.JSONArray("[{\"entity\":{\"track_wrapper\":{\"track\":{\"id\":\"7001\",\"name\":\"反方向的钟\",\"duration\":258000,\"artists\":[{\"name\":\"周杰伦\"}],\"album\":{\"url_cover\":{\"url\":\"https://p3.douyinpic.com/a.jpg\"}}}}}}]"),qsOut,qsCov,new HashSet<>());
+  expect(qsOut.size()==1 && "auto:qs:7001".equals(qsOut.get(0).url) && qsCov.get("auto:qs:7001").startsWith("https://"),"Qishui track parser extracts metadata and cover");
+  ArrayList<PlayerService.Track> mgOut=new ArrayList<>();Map<String,String> mgCov=new HashMap<>();
+  PlaylistImporter.parseMiguSongList(new org.json.JSONArray("[{\"songId\":\"3865641\",\"songName\":\"同桌的你\",\"duration\":219,\"singerList\":[{\"name\":\"刘若英\"}]}]"),mgOut,mgCov,new HashSet<>());
+  expect(mgOut.size()==1 && "auto:mg:3865641".equals(mgOut.get(0).url) && "刘若英".equals(mgOut.get(0).artist),"Migu song parser extracts tracks");
+  expect(LibraryBackup.validSource("auto:bd:685475329") && LibraryBackup.validSource("auto:kg:ABC123") && LibraryBackup.validSource("auto:qs:v_12345") && LibraryBackup.validSource("auto:mg:3865641"),"LibraryBackup accepts all new platform auto: sources");
+  PlaylistImporter.ImportedPlaylist hyphImp=PlaylistImporter.parseTextPlaylist("Love-Story\n晴天-周杰伦\n","测试");
+  expect(hyphImp.tracks.size()==2 && "Love-Story".equals(hyphImp.tracks.get(0).title) && "晴天".equals(hyphImp.tracks.get(1).title) && "周杰伦".equals(hyphImp.tracks.get(1).artist),"parseTextPlaylist preserves ASCII hyphenated titles while splitting CJK Artist-Title");
+
+  javax.crypto.SecretKey testLocalKey=new javax.crypto.spec.SecretKeySpec(new byte[32],"AES");
+  String encLocal=CloudAccount.encryptLocalWithKey(testLocalKey,"my-secret-pass-48");
+  expect(encLocal.startsWith("ks1:") && !encLocal.contains("my-secret") && "my-secret-pass-48".equals(CloudAccount.decryptLocalWithKey(testLocalKey,encLocal)),"CloudAccount local AES-GCM credential encryption round-trip");
+
+  System.out.println("PASS: Multi-Platform Playlist Importer (NE/QQ/Bodian/Kuwo/Kugou/Qishui/Migu), Dual-Source fallback, CloudAccount CRDT+Keystore, Wired Hi-Fi DSP (BS2B/Warmth/Balance/16-Tap Sinc), USB HW Volume, LRC Lyrics, UAC JNI");
  }
 }

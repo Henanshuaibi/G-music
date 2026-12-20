@@ -133,7 +133,7 @@ public final class MusicRecommendations {
   if(seeds==null || seeds.isEmpty())return out;
   int seedCount=Math.min(4,seeds.size());
   int start=(Math.max(0,batch)*seedCount)%seeds.size();
-  final ArrayList<ArrayList<PlayerService.Track>> buckets=new ArrayList<>();
+  final ArrayList<List<PlayerService.Track>> buckets=new ArrayList<>();
   final ArrayList<Seed> chosenSeeds=new ArrayList<>();
   final Thread[] workers=new Thread[seedCount];
   final int[] okCount={0};
@@ -143,27 +143,35 @@ public final class MusicRecommendations {
   for(int n=0;n<seedCount;n++){
    final Seed seed=seeds.get((start+n)%seeds.size());
    chosenSeeds.add(seed);
-   final ArrayList<PlayerService.Track> bucket=new ArrayList<>();
+   final List<PlayerService.Track> bucket=Collections.synchronizedList(new ArrayList<>());
    buckets.add(bucket);
    final int page=1+(Math.max(0,batch)%3);
    workers[n]=new Thread(()->{
     if(canceled.get())return;
-    final ArrayList<PlayerService.Track> ytRes=new ArrayList<>(),biliRes=new ArrayList<>();
+    final List<PlayerService.Track> ytRes=Collections.synchronizedList(new ArrayList<>()),biliRes=Collections.synchronizedList(new ArrayList<>());
     Thread tYt=new Thread(()->{try{ytRes.addAll(YtClient.search(seed.query,10,4500));}catch(Exception ignored){}},"pulse-rec-yt");
     Thread tBili=new Thread(()->{try{biliRes.addAll(BiliClient.search(seed.query,page,14,5500));}catch(Exception ex){synchronized(lock){lastErr[0]=ex;}}},"pulse-rec-bili");
     tYt.start();tBili.start();
     try{tYt.join(5500L);}catch(InterruptedException ignored){}
     try{tBili.join(6500L);}catch(InterruptedException ignored){}
-    int mx=Math.max(ytRes.size(),biliRes.size());
+    ArrayList<PlayerService.Track> ytSnap,biliSnap;
+    synchronized(ytRes){ytSnap=new ArrayList<>(ytRes);}
+    synchronized(biliRes){biliSnap=new ArrayList<>(biliRes);}
+    int mx=Math.max(ytSnap.size(),biliSnap.size());
     for(int i=0;i<mx;i++){
-     if(i<ytRes.size())bucket.add(ytRes.get(i));
-     if(i<biliRes.size())bucket.add(biliRes.get(i));
+     if(i<ytSnap.size())bucket.add(ytSnap.get(i));
+     if(i<biliSnap.size())bucket.add(biliSnap.get(i));
     }
     if(!bucket.isEmpty()){synchronized(lock){okCount[0]++;}}
    },"pulse-rec-seed-"+n);
    workers[n].start();
   }
   for(Thread w:workers){try{w.join(7500L);}catch(InterruptedException ignored){}}
+
+  ArrayList<ArrayList<PlayerService.Track>> snappedBuckets=new ArrayList<>(seedCount);
+  for(List<PlayerService.Track> raw:buckets){
+   synchronized(raw){snappedBuckets.add(new ArrayList<>(raw));}
+  }
 
   // Round-robin interleave across seeds so every taste dimension appears right at the top.
   int[] cursors=new int[seedCount];
@@ -173,7 +181,7 @@ public final class MusicRecommendations {
    progressed=false;
    for(int n=0;n<seedCount && out.size()<24;n++){
     if(taken[n]>=7)continue;
-    ArrayList<PlayerService.Track> b=buckets.get(n);
+    ArrayList<PlayerService.Track> b=snappedBuckets.get(n);
     while(cursors[n]<b.size()){
      PlayerService.Track cand=b.get(cursors[n]++);
      if(eligible(cand,known,blocked,out)){

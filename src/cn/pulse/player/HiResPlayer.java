@@ -222,7 +222,7 @@ final class HiResPlayer implements AudioPlayer {
  private static float clampErr(float e){return e>2.5f?2.5f:e<-2.5f?-2.5f:e;}
  private static int xorshift(int x){x^=x<<13;x^=x>>>17;x^=x<<5;return x;}
 
- private static final int RS_HALF=4,RS_TAPS=8,RS_PHASES=512;
+ private static final int RS_HALF=8,RS_TAPS=16,RS_PHASES=512;
  private static final class SincTable {
   final double cutoff;
   final float[] weights;
@@ -242,7 +242,8 @@ final class HiResPlayer implements AudioPlayer {
     double x=k-frac;
     double sinc=Math.abs(x)<1e-7?1.0:Math.sin(Math.PI*cutoff*x)/(Math.PI*cutoff*x);
     double u=(x+RS_HALF)/(2.0*RS_HALF);
-    double win=(u<=0.0 || u>=1.0)?0.0:(0.42-0.5*Math.cos(2.0*Math.PI*u)+0.08*Math.cos(4.0*Math.PI*u));
+    // 4-term Blackman-Harris window (~-92 dB stopband sidelobes for clean ultrasonic rejection)
+    double win=(u<=0.0 || u>=1.0)?0.0:(0.35875-0.48829*Math.cos(2.0*Math.PI*u)+0.14128*Math.cos(4.0*Math.PI*u)-0.01168*Math.cos(6.0*Math.PI*u));
     double coeff=sinc*win;
     w[k+RS_HALF-1]=coeff;wSum+=coeff;
    }
@@ -256,7 +257,7 @@ final class HiResPlayer implements AudioPlayer {
  }
 
  /**
-  * 8-tap Blackman-windowed Sinc mastering resampler backed by a 512-phase linear-interpolated LUT
+  * 16-tap Blackman-Harris windowed Sinc mastering resampler backed by a 512-phase linear-interpolated LUT
   * (zero per-sample heap allocation or trig calls on the realtime audio thread);
   * 100% bypassed when inRate == outRate.
   */
@@ -369,10 +370,10 @@ final class HiResPlayer implements AudioPlayer {
    }
 
    boolean lossless16=spec.lossless && spec.bitDepth==16;
-   String note=useUac?(uac.profile.bitResolution+"bit 原生 USB 直驱"+(inRate==outSampleRate?" · 零重采样":" · 8-Tap Sinc 重采样")):UsbExclusive.encodingName(outEnc)+(outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16?" · 二阶噪形抖动":"");
+   String note=useUac?(uac.profile.bitResolution+"bit 原生 USB 直驱"+(inRate==outSampleRate?" · 零重采样":" · 16-Tap Sinc 重采样")):UsbExclusive.encodingName(outEnc)+(outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16?" · 二阶噪形抖动":"");
    if(specCallback!=null){final UsbExclusive.SourceSpec s=spec;final String n=note;main.post(()->{if(!released)specCallback.onSpec(s,n);});}
 
-   double[] rsPhase={0.0};float[] rsPrev=new float[Math.max(2,outCh)*4];float[] nsState=new float[Math.max(2,outCh)*2];
+   double[] rsPhase={0.0};float[] rsPrev=new float[Math.max(2,outCh)*RS_HALF];float[] nsState=new float[Math.max(2,outCh)*2];
    float[] pending;int floatOff=0,floatLim;
    if(useUac && inRate!=outSampleRate && decLim>0){
     int est=(int)((long)decLim*outSampleRate/inRate)+outCh*16;

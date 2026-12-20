@@ -28,9 +28,10 @@ public final class DevicePlaybackRecoveryCheck {
   public boolean playing(){return active;}public int position(){return pos;}public int duration(){return len;}public int session(){return 1;}
  }
  static final class Player extends PlayerService {
-  Engine engine;int creations;boolean focusGranted=true;
+  Engine engine;int creations;boolean focusGranted=true,autoSkipEnabled=false;
   Player(Store store){attachBaseContext(store);}
   AudioPlayer createPlayer(AudioPlayer.Listener l){creations++;return engine=new Engine(l);}
+  boolean allowAutoSkip(){return autoSkipEnabled;}
   void ensureForeground(){}boolean requestFocus(){return focusGranted;}void stopPlaybackService(){}void update(){}
  }
  static PlayerService.Track track(String title,String url){return new PlayerService.Track(title,"artist",url,180000);}
@@ -68,5 +69,10 @@ public final class DevicePlaybackRecoveryCheck {
   check(sleeper.sleepTimerActive() && sleeper.sleepTimerSummary().contains("播完当前"),"stopAfterCurrent timer active");
   sleeper.engine.listener.completed();
   check(!sleeper.sleepTimerActive() && !sleeper.playRequested() && sleeper.index==0,"stopAfterCurrent stops on completion without advancing to next song");
+
+  // Auto-skip broken track when allowAutoSkip() is enabled
+  Store skipStore=new Store();Player skipper=player(skipStore);skipper.autoSkipEnabled=true;
+  skipper.play(0);Engine broken=skipper.engine;broken.listener.failed();
+  check(skipper.status.contains("即将自动跳下一首"),"loadError schedules auto-skip to next track when playlist has more songs");
  }
 }

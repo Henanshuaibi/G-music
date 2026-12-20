@@ -18,7 +18,7 @@ import android.widget.TextView;
 
 /**
  * 分组暗黑毛玻璃「更多」底部面板：
- * 将原先 14 项平铺 AlertDialog 收拢为「声音与播放 / 视觉与歌词 / 一起听与云同步 / 曲库与数据」四组双列卡片。
+ * 将原先 14 项平铺 AlertDialog 收拢为「声音与播放 / 视觉与歌词 / 曲库与云同步」三组双列卡片。
  */
 final class MoreMenuSheet {
  static final class Item {

@@ -12,19 +12,33 @@ import org.json.*;
 
 /**
  * 外部音乐软件歌单批量导入 + 按需双源智能匹配引擎：
- * 1. 支持一键导入：网易云音乐歌单/个人主页全部公开歌单、QQ 音乐歌单、B站公开收藏夹、酷我歌单；
- * 2. 支持万能文本批量导入：适配酷狗 / 汽水音乐 / Apple Music / Spotify / 相册截屏提字等任意软件；
- * 3. 导入时秒级拉取元数据与高清封面（不触发 B站/油管限流），播放时按需并行双源（油管 + B站）精准匹配原版音轨并持久缓存，支持下一首提前静默预解析与手动一键换音源。
+ * 1. 支持一键链接直连导入：网易云音乐（含个人主页多歌单）、QQ 音乐、波点音乐、酷我音乐、酷狗音乐（概念版/分享页/专题/酷狗码）、汽水音乐、咪咕音乐、B站公开收藏夹；
+ * 2. 支持万能文本批量导入：适配 Apple Music / Spotify / 私密歌单 / 相册截屏提字等任意来源；
+ * 3. 导入时秒级拉取元数据与高清封面，播放时按需并行双源（油管 + B站）精准匹配原版音轨并持久缓存，支持下一首提前静默预解析与手动一键换音源。
  */
 public final class PlaylistImporter {
  private static final String CACHE_PREFS="auto_sources";
  private static final int MAX_IMPORT_TRACKS=3000;
- private static final Pattern URL_RE=Pattern.compile("https?://[^\\s<>\"'，。！？）】\\]]+");
- private static final Pattern NE_PLAYLIST_RE=Pattern.compile("(?:music\\.163\\.com/(?:#/|m/)?playlist\\?(?:[^#\\s]*&)?id=|music\\.163\\.com/playlist/)(\\d+)");
- private static final Pattern NE_USER_RE=Pattern.compile("music\\.163\\.com/(?:#/|m/)?user/home\\?(?:[^#\\s]*&)?id=(\\d+)");
- private static final Pattern QQ_PLAYLIST_RE=Pattern.compile("(?:y\\.qq\\.com/n/ryqq/playlist/|taoge\\.html\\?(?:[^#\\s]*&)?id=|disstid=)(\\d+)");
- private static final Pattern KUWO_PLAYLIST_RE=Pattern.compile("kuwo\\.cn/(?:newh5app/)?playlist_detail/(\\d+)");
- private static final Pattern BILI_FAV_RE=Pattern.compile("(?:favlist\\?(?:[^#\\s]*&)?fid=|medialist/detail/ml)(\\d+)");
+ private static final String MOBILE_UA="Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1";
+ private static final String KUGOU_WEB_KEY="NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
+
+ private static final Pattern URL_RE=Pattern.compile("https?://[^\\s\\u4e00-\\u9fa5\\u3000-\\u303f\\uff00-\\uffef\"'<>`()\\[\\]{}]+",Pattern.CASE_INSENSITIVE);
+ private static final Pattern BARE_URL_RE=Pattern.compile("(?i)(?:^|[^A-Za-z0-9._-])((?:163cn\\.tv|y\\.music\\.163\\.com|music\\.163\\.com|c\\d?\\.y\\.qq\\.com|i\\.y\\.qq\\.com|y\\.qq\\.com|t\\d?\\.kugou\\.com|kg3\\.cn|m\\.kugou\\.com|m3ws\\.kugou\\.com|www\\.kugou\\.com|t\\.kuwo\\.cn|h5app\\.kuwo\\.cn|m\\.kuwo\\.cn|www\\.kuwo\\.cn|bd\\.kuwo\\.cn|bodian\\.kuwo\\.cn|bodian-oia\\.kuwo\\.cn|qishui\\.douyin\\.com|music\\.douyin\\.com|qishui\\.com|b23\\.tv|music\\.migu\\.cn|c\\.migu\\.cn)/[^\\s\\u4e00-\\u9fa5\\u3000-\\u303f\\uff00-\\uffef\"'<>`()\\[\\]{}]+)");
+
+ private static final Pattern NE_PLAYLIST_RE=Pattern.compile("(?:music\\.163\\.com/(?:#/|m/)?playlist\\?(?:[^#\\s]*&)?id=|music\\.163\\.com/playlist/)(\\d+)",Pattern.CASE_INSENSITIVE);
+ private static final Pattern NE_USER_RE=Pattern.compile("music\\.163\\.com/(?:#/|m/)?user/home\\?(?:[^#\\s]*&)?id=(\\d+)",Pattern.CASE_INSENSITIVE);
+ private static final Pattern QQ_PLAYLIST_RE=Pattern.compile("(?:y\\.qq\\.com/n/(?:ryqq(?:_v\\d+)?|yqq)/(?:playlist|playsquare)/|y\\.qq\\.com/[^\\s]*?(?:taoge|playlist)[^\\s]*?[?&#](?:id|disstid|dissid|tid|playlist_id)=|[?&#](?:disstid|dissid)=)(\\d{5,18})",Pattern.CASE_INSENSITIVE);
+ private static final Pattern BODIAN_HOST_RE=Pattern.compile("(?:h5app\\.kuwo\\.cn/m/(?:uat_)?bodian|bodian(?:-oia)?\\.kuwo\\.cn|bd\\.kuwo\\.cn)",Pattern.CASE_INSENSITIVE);
+ private static final Pattern KUWO_PLAYLIST_RE=Pattern.compile("kuwo\\.cn/(?:[^\\s?#]*/)?(?:playlist_detail|playlist)/(\\d{4,18})|kuwo\\.cn/[^\\s]*?[?&#](?:playlistId|pid|id)=(\\d{4,18})",Pattern.CASE_INSENSITIVE);
+ private static final Pattern KUGOU_COLLECTION_RE=Pattern.compile("(?:[?&#]global_specialid=|\\b)(collection_\\d+_\\d+_\\d+_\\d+)\\b",Pattern.CASE_INSENSITIVE);
+ private static final Pattern KUGOU_GCID_RE=Pattern.compile("(?:songlist/|src_cid=|gid=)?(gcid_[A-Za-z0-9]{6,32})",Pattern.CASE_INSENSITIVE);
+ private static final Pattern KUGOU_RAW_CID_RE=Pattern.compile("[?&#]src_cid=([A-Za-z0-9]{10,24})",Pattern.CASE_INSENSITIVE);
+ private static final Pattern KUGOU_SPECIAL_RE=Pattern.compile("(?:special/single/|plist/list/|specialid=)(\\d{4,15})",Pattern.CASE_INSENSITIVE);
+ private static final Pattern KUGOU_CHAIN_RE=Pattern.compile("[?&#]chain=([A-Za-z0-9_-]{4,64})",Pattern.CASE_INSENSITIVE);
+ private static final Pattern KUGOU_CODE_RE=Pattern.compile("(?:酷狗码|歌单码)[^0-9]{0,8}(\\d{6,10})|酷狗[^\\n]{0,28}?(\\d{7,10})");
+ private static final Pattern QISHUI_PLAYLIST_RE=Pattern.compile("(?:qishui|music\\.douyin\\.com/qishui)[^\\s]*?(?:[?&#](?:playlist_id|playlistId|id)=|/(?:share/)?playlist/)(\\d{6,22})",Pattern.CASE_INSENSITIVE);
+ private static final Pattern MIGU_PLAYLIST_RE=Pattern.compile("migu\\.cn/(?:[^\\s]*?/playlist/|[^\\s]*?[?&#](?:playlistId|id)=)(\\d{5,18})",Pattern.CASE_INSENSITIVE);
+ private static final Pattern BILI_FAV_RE=Pattern.compile("(?:favlist\\?(?:[^#\\s]*&)?fid=|medialist/detail/ml|[?&#]media_id=)(\\d+)",Pattern.CASE_INSENSITIVE);
 
  public interface Progress {void onProgress(String status);}
 
@@ -75,8 +89,13 @@ public final class PlaylistImporter {
  public static void putCachedSource(Context c,String autoUrl,String resolvedUrl){
   if(c==null || !isAutoSource(autoUrl) || resolvedUrl==null || resolvedUrl.isEmpty())return;
   SharedPreferences p=c.getSharedPreferences(CACHE_PREFS,0);
-  if(p.getAll().size()>1500)p.edit().clear().apply();
-  p.edit().putString(autoUrl,resolvedUrl).apply();
+  Map<String,?> all=p.getAll();
+  SharedPreferences.Editor ed=p.edit();
+  if(all.size()>1500){
+   int drop=all.size()/2;
+   for(String k:all.keySet()){if(drop--<=0)break;ed.remove(k);}
+  }
+  ed.putString(autoUrl,resolvedUrl).apply();
  }
 
  public static void clearCachedSource(Context c,String autoUrl){
@@ -89,35 +108,81 @@ public final class PlaylistImporter {
  public static String extractFirstUrl(String raw){
   if(raw==null)return null;
   Matcher m=URL_RE.matcher(raw);
-  return m.find()?m.group():null;
+  if(m.find())return cleanExtractedUrl(m.group());
+  Matcher bare=BARE_URL_RE.matcher(raw);
+  if(bare.find())return "https://"+cleanExtractedUrl(bare.group(1));
+  return null;
  }
 
- /** Resolves short-link redirects (163cn.tv, c.y.qq.com, c6.y.qq.com, b23.tv, etc.) over HTTPS. */
+ private static String cleanExtractedUrl(String u){
+  return u==null?null:u.replaceAll("[.,;:!?@]+$","");
+ }
+
+ private static boolean isRecognizedTargetUrl(String cur){
+  if(cur==null || cur.isEmpty())return false;
+  if(NE_PLAYLIST_RE.matcher(cur).find() || NE_USER_RE.matcher(cur).find()
+   || QQ_PLAYLIST_RE.matcher(cur).find()
+   || KUWO_PLAYLIST_RE.matcher(cur).find()
+   || KUGOU_COLLECTION_RE.matcher(cur).find()
+   || KUGOU_GCID_RE.matcher(cur).find()
+   || KUGOU_RAW_CID_RE.matcher(cur).find()
+   || KUGOU_SPECIAL_RE.matcher(cur).find()
+   || KUGOU_CHAIN_RE.matcher(cur).find()
+   || QISHUI_PLAYLIST_RE.matcher(cur).find()
+   || MIGU_PLAYLIST_RE.matcher(cur).find()
+   || BILI_FAV_RE.matcher(cur).find())return true;
+  String low=cur.toLowerCase(Locale.ROOT);
+  return low.contains("zlist.html");
+ }
+
+ /** Resolves short-link redirects (163cn.tv, c6.y.qq.com, t1.kugou.com, kg3.cn, t.kuwo.cn, qishui.douyin.com/s/, b23.tv, c.migu.cn) over HTTPS. */
  public static String resolveRedirectUrl(String rawUrl){
   if(rawUrl==null || rawUrl.trim().isEmpty())return "";
   String cur=upgradeHttps(rawUrl.trim());
-  for(int step=0;step<6;step++){
-   if(NE_PLAYLIST_RE.matcher(cur).find() || NE_USER_RE.matcher(cur).find()
-    || QQ_PLAYLIST_RE.matcher(cur).find() || KUWO_PLAYLIST_RE.matcher(cur).find()
-    || BILI_FAV_RE.matcher(cur).find())return cur;
+  for(int step=0;step<8;step++){
+   if(isRecognizedTargetUrl(cur))return cur;
    HttpURLConnection c=null;
    try{
     URL u=new URL(cur);
     if(!"https".equalsIgnoreCase(u.getProtocol()))break;
     c=(HttpURLConnection)u.openConnection();
     c.setInstanceFollowRedirects(false);
-    c.setConnectTimeout(6500);c.setReadTimeout(6500);
-    c.setRequestProperty("User-Agent",BiliClient.CHROME_UA);
+    c.setConnectTimeout(7500);c.setReadTimeout(7500);
+    c.setRequestProperty("User-Agent",MOBILE_UA);
     int code=c.getResponseCode();
     if(code>=300 && code<400){
      String loc=c.getHeaderField("Location");
      if(loc==null || loc.trim().isEmpty())break;
-     cur=upgradeHttps(new URL(u,loc.trim()).toString());
+     String next=upgradeHttps(new URL(u,loc.trim()).toString());
+     if(next.equals(cur))break;
+     cur=next;
+    }else if(code==200){
+     String html=readUtf8Limited(c.getInputStream(),40000);
+     String jump=extractHtmlRedirectTarget(cur,html);
+     if(jump==null || jump.equals(cur))break;
+     cur=upgradeHttps(jump);
     }else break;
    }catch(Exception ignored){break;}
    finally{if(c!=null)c.disconnect();}
   }
   return cur;
+ }
+
+ private static String extractHtmlRedirectTarget(String baseUrl,String html){
+  if(html==null || html.isEmpty())return null;
+  Matcher m=Pattern.compile("(?i)content=[\"']\\d+\\s*;\\s*url=([^\"'\\s>]+)[\"']").matcher(html);
+  if(m.find())return resolveRelative(baseUrl,m.group(1));
+  m=Pattern.compile("(?i)(?:window\\.)?location(?:\\.href|\\.replace)?\\s*(?:=|\\()\\s*[\"'](https?://[^\"'\\s]+)[\"']").matcher(html);
+  if(m.find())return m.group(1);
+  m=KUGOU_COLLECTION_RE.matcher(html);
+  if(m.find())return "https://m.kugou.com/songlist/?global_specialid="+m.group(1);
+  m=KUGOU_GCID_RE.matcher(html);
+  if(m.find())return "https://m.kugou.com/songlist/"+m.group(1)+"/";
+  return null;
+ }
+
+ private static String resolveRelative(String baseUrl,String rel){
+  try{return new URL(new URL(baseUrl),rel.trim()).toString();}catch(Exception e){return null;}
  }
 
  static String upgradeHttps(String url){
@@ -140,7 +205,7 @@ public final class PlaylistImporter {
  }
 
  public static ArrayList<NeteaseProfilePlaylist> fetchNeteaseUserPlaylists(long uid)throws Exception{
-  String json=httpGet("https://music.163.com/api/user/playlist?uid="+uid+"&limit=50","https://music.163.com/",9000);
+  String json=httpGet("https://music.163.com/api/user/playlist?uid="+uid+"&limit=100","https://music.163.com/",10000);
   return parseNeteaseUserPlaylistsJson(json);
  }
 
@@ -161,14 +226,14 @@ public final class PlaylistImporter {
   return out;
  }
 
- /** Smart unified entry: auto-detects NetEase / QQ / KuWo / Bilibili favlist URL or multi-line text song list. */
+ /** Smart unified entry: auto-detects NetEase / QQ / Bodian / KuWo / Kugou / Qishui / Migu / Bilibili favlist URL, Kugou code, or multi-line text song list. */
  public static ImportedPlaylist importFromInput(String rawInput,String customName,Progress progress)throws Exception{
   if(rawInput==null || rawInput.trim().isEmpty())throw new IllegalArgumentException("请粘贴歌单分享链接，或每行一首的歌单文字");
   String trimmed=rawInput.trim();
   String url=extractFirstUrl(trimmed);
   int nonEmptyLines=countNonEmptyLines(trimmed);
 
-  if(url!=null && nonEmptyLines<=4){
+  if(url!=null && nonEmptyLines<=12){
    if(progress!=null)progress.onProgress("正在解析分享链接…");
    String finalUrl=resolveRedirectUrl(url);
    Matcher m;
@@ -178,21 +243,58 @@ public final class PlaylistImporter {
    if((m=QQ_PLAYLIST_RE.matcher(finalUrl)).find()){
     return fetchQqPlaylist(m.group(1),customName,progress);
    }
+   if(BODIAN_HOST_RE.matcher(finalUrl).find()){
+    String[] bodian=extractBodianIdAndSource(finalUrl);
+    if(bodian!=null)return fetchBodianPlaylist(bodian[0],bodian[1],customName,progress);
+   }
    if((m=KUWO_PLAYLIST_RE.matcher(finalUrl)).find()){
-    return fetchKuwoPlaylist(m.group(1),customName,progress);
+    String pid=m.group(1)!=null?m.group(1):m.group(2);
+    String src=extractQueryParam(finalUrl,"source");
+    if(finalUrl.toLowerCase(Locale.ROOT).contains("bodian") || !src.isEmpty()){
+     return fetchBodianPlaylist(pid,src,customName,progress);
+    }
+    return fetchKuwoPlaylist(pid,customName,progress);
+   }
+   String low=finalUrl.toLowerCase(Locale.ROOT);
+   if(low.contains("kugou.com") || low.contains("kg3.cn") || KUGOU_COLLECTION_RE.matcher(finalUrl).find() || KUGOU_GCID_RE.matcher(finalUrl).find()){
+    return fetchKugouFromUrl(finalUrl,customName,progress);
+   }
+   if((m=QISHUI_PLAYLIST_RE.matcher(finalUrl)).find()){
+    return fetchQishuiPlaylist(m.group(1),customName,progress);
+   }
+   if((m=MIGU_PLAYLIST_RE.matcher(finalUrl)).find()){
+    return fetchMiguPlaylist(m.group(1),customName,progress);
    }
    if((m=BILI_FAV_RE.matcher(finalUrl)).find()){
     return fetchBiliFavlist(m.group(1),customName,progress);
    }
-   String low=finalUrl.toLowerCase(Locale.ROOT);
-   if(low.contains("kugou.com") || low.contains("douyin.com") || low.contains("spotify.com") || low.contains("music.apple.com")){
-    throw new IOException("该平台对歌单接口加密（暂不支持直连链接）。\n小技巧：把该歌单截屏后，用手机相册长按「提取文字」复制全部歌名，直接粘贴到这里即可一键批量导入！");
-   }
    if(NE_USER_RE.matcher(finalUrl).find()){
-    throw new IOException("检测到网易云个人主页链接，请使用上方的多歌单选择导入");
+    throw new IOException("检测到网易云个人主页链接，请直接粘入主页链接后在弹窗中勾选导入");
    }
-   if(nonEmptyLines==1){
-    throw new IOException("暂未识别出网易云 / QQ音乐 / 酷我 / B站收藏夹歌单链接。\n如果是其他软件，直接复制或截屏提取「歌名 - 歌手」列表粘贴进来也能批量导入！");
+   if(low.contains("spotify.com") || low.contains("music.apple.com")){
+    throw new IOException("海外平台链接暂不支持直连拉取。\n小技巧：把歌单截屏后，用手机相册长按「提取文字」复制全部歌名，直接粘贴到这里即可一键批量导入！");
+   }
+   if(low.contains("qishui") || low.contains("douyin.com")){
+    throw new IOException("未能从该汽水/抖音链接中解析出歌单 ID（可能为单曲链接或短链已过期），请在汽水音乐歌单页点「分享 → 复制链接」后重试。");
+   }
+   if(low.contains("kuwo.cn") || low.contains("bodian")){
+    throw new IOException("未能从该波点/酷我链接中识别出歌单编号，请确认复制的是「歌单」分享链接（非单曲或用户主页）。");
+   }
+   if(nonEmptyLines<=2){
+    throw new IOException("暂未识别出支持的平台歌单链接（当前支持网易云 / QQ / 波点 / 酷我 / 酷狗 / 汽水 / 咪咕 / B站收藏夹）。\n其他软件可复制或截屏提取「歌名 - 歌手」列表粘贴进来批量导入！");
+   }
+  }
+
+  // Raw Kugou collection_ / gcid_ token or Kugou share code without URL
+  if(nonEmptyLines<=4){
+   Matcher cm=KUGOU_COLLECTION_RE.matcher(trimmed);
+   if(cm.find())return fetchKugouCollection(cm.group(1),0,customName,progress);
+   Matcher gm=KUGOU_GCID_RE.matcher(trimmed);
+   if(gm.find())return fetchKugouSonglistH5(gm.group(1),customName,progress);
+   Matcher kgCode=KUGOU_CODE_RE.matcher(trimmed);
+   if(kgCode.find()){
+    String code=kgCode.group(1)!=null?kgCode.group(1):kgCode.group(2);
+    if(code!=null && !code.isEmpty())return fetchKugouCode(code,customName,progress);
    }
   }
 
@@ -205,9 +307,27 @@ public final class PlaylistImporter {
  public static ImportedPlaylist fetchNeteasePlaylist(long playlistId,String customName,Progress progress)throws Exception{
   if(playlistId<=0)throw new IOException("网易云歌单编号无效");
   if(progress!=null)progress.onProgress("正在读取网易云歌单目录…");
-  String detailRaw=httpGet("https://music.163.com/api/v6/playlist/detail?id="+playlistId+"&n=1000","https://music.163.com/",10000);
-  JSONObject root=new JSONObject(detailRaw);
-  JSONObject pl=root.optJSONObject("playlist");
+  JSONObject pl=null;
+  String form="id="+playlistId+"&n=100000&s=8";
+  String[] postUrls={
+   "https://music.163.com/api/v6/playlist/detail",
+   "https://interface.music.163.com/api/v6/playlist/detail",
+   "https://music.163.com/api/v3/playlist/detail"
+  };
+  for(String endpoint:postUrls){
+   try{
+    String raw=httpPostForm(endpoint,form,"https://music.163.com/",10000);
+    JSONObject root=new JSONObject(raw);
+    if(root.optInt("code",0)==200 && root.optJSONObject("playlist")!=null){
+     pl=root.optJSONObject("playlist");break;
+    }
+   }catch(Exception ignored){}
+  }
+  if(pl==null){
+   String detailRaw=httpGet("https://music.163.com/api/v6/playlist/detail?id="+playlistId+"&n=1000","https://music.163.com/",10000);
+   JSONObject root=new JSONObject(detailRaw);
+   pl=root.optJSONObject("playlist");
+  }
   if(pl==null)throw new IOException("未能读取该网易云歌单（可能已设为隐私或已删除）");
   String plName=(customName!=null && !customName.trim().isEmpty())?customName.trim():pl.optString("name","网易云歌单").trim();
 
@@ -228,7 +348,7 @@ public final class PlaylistImporter {
   ArrayList<Long> missing=new ArrayList<>();
   for(Long id:orderedIds)if(!byId.containsKey(id))missing.add(id);
 
-  final int batchSize=200;
+  final int batchSize=300;
   for(int start=0;start<missing.size();start+=batchSize){
    int end=Math.min(missing.size(),start+batchSize);
    if(progress!=null)progress.onProgress("正在拉取网易云歌单详情 "+(Math.min(orderedIds.size(),byId.size()+end-start))+" / "+orderedIds.size()+" 首…");
@@ -240,7 +360,7 @@ public final class PlaylistImporter {
    cJson.append(']');
    String body="c="+URLEncoder.encode(cJson.toString(),"UTF-8");
    try{
-    String songRaw=httpPostForm("https://music.163.com/api/v3/song/detail",body,"https://music.163.com/",10000);
+    String songRaw=httpPostForm("https://music.163.com/api/v3/song/detail",body,"https://music.163.com/",12000);
     JSONObject songObj=new JSONObject(songRaw);
     collectNeteaseSongs(songObj.optJSONArray("songs"),byId,covers);
    }catch(Exception ignored){
@@ -289,30 +409,46 @@ public final class PlaylistImporter {
   if(progress!=null)progress.onProgress("正在读取 QQ 音乐歌单…");
   ArrayList<PlayerService.Track> out=new ArrayList<>();
   Map<String,String> covers=new HashMap<>();
+  Set<String> seen=new HashSet<>();
   String plName="";
   try{
-   String raw=httpGet("https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&disstid="+disstid+"&format=json","https://y.qq.com/",10000);
+   Map<String,String> h=new HashMap<>();
+   h.put("User-Agent",BiliClient.CHROME_UA);
+   h.put("Origin","https://y.qq.com");
+   h.put("Referer","https://y.qq.com/n/ryqq/playlist/"+disstid);
+   String raw=stripJsonp(httpGetWithHeaders("https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid="+disstid+"&loginUin=0&hostUin=0&format=json&platform=yqq.json&needNewCode=0",h,10000));
    JSONObject root=new JSONObject(raw);
    JSONArray cds=root.optJSONArray("cdlist");
    if(cds!=null && cds.length()>0){
     JSONObject cd=cds.getJSONObject(0);
     plName=cd.optString("dissname","").trim();
-    parseQqSongList(cd.optJSONArray("songlist"),out,covers);
+    parseQqSongList(cd.optJSONArray("songlist"),out,covers,seen);
    }
   }catch(Exception ignored){}
 
+  // Fallback & large-playlist pagination via u.y.qq.com/cgi-bin/musicu.fcg
   if(out.isEmpty()){
    try{
     long did=Long.parseLong(disstid);
-    JSONObject param=new JSONObject().put("disstid",did).put("userinfo",1).put("tag",1).put("is_pc",1).put("song_begin",0).put("song_num",500).put("onlysonglist",0);
-    JSONObject payload=new JSONObject().put("req_0",new JSONObject().put("module","music.srfDissInfo.aiDissInfo").put("method","uniform_get_Dissinfo").put("param",param));
-    String raw=httpPostJson("https://u.y.qq.com/cgi-bin/musicu.fcg",payload.toString(),"https://y.qq.com/",10000);
-    JSONObject data=new JSONObject(raw).optJSONObject("req_0");
-    JSONObject d=data==null?null:data.optJSONObject("data");
-    if(d!=null){
+    int begin=0;
+    final int pageSize=500;
+    for(int p=0;p<6 && out.size()<MAX_IMPORT_TRACKS;p++){
+     if(p>0 && progress!=null)progress.onProgress("正在读取 QQ 音乐歌单（已读取 "+out.size()+" 首）…");
+     JSONObject param=new JSONObject().put("disstid",did).put("userinfo",1).put("tag",1).put("is_pc",1).put("song_begin",begin).put("song_num",pageSize).put("onlysonglist",p>0?1:0);
+     JSONObject payload=new JSONObject().put("req_0",new JSONObject().put("module","music.srfDissInfo.aiDissInfo").put("method","uniform_get_Dissinfo").put("param",param));
+     String raw=httpPostJson("https://u.y.qq.com/cgi-bin/musicu.fcg",payload.toString(),"https://y.qq.com/",10000);
+     JSONObject data=new JSONObject(raw).optJSONObject("req_0");
+     JSONObject d=data==null?null:data.optJSONObject("data");
+     if(d==null)break;
      JSONObject dir=d.optJSONObject("dirinfo");
      if(dir!=null && plName.isEmpty())plName=dir.optString("title","").trim();
-     parseQqSongList(d.optJSONArray("songlist"),out,covers);
+     JSONArray list=d.optJSONArray("songlist");
+     if(list==null || list.length()==0)break;
+     int before=out.size();
+     parseQqSongList(list,out,covers,seen);
+     int total=d.optInt("total_song_num",0);
+     begin+=list.length();
+     if(out.size()==before || list.length()<pageSize || (total>0 && begin>=total))break;
     }
    }catch(Exception ignored){}
   }
@@ -322,8 +458,11 @@ public final class PlaylistImporter {
  }
 
  static void parseQqSongList(JSONArray list,ArrayList<PlayerService.Track> out,Map<String,String> covers){
+  parseQqSongList(list,out,covers,new HashSet<>());
+ }
+
+ private static void parseQqSongList(JSONArray list,ArrayList<PlayerService.Track> out,Map<String,String> covers,Set<String> seen){
   if(list==null)return;
-  Set<String> seen=new HashSet<>();
   for(int i=0;i<list.length() && out.size()<MAX_IMPORT_TRACKS;i++){
    JSONObject s=list.optJSONObject(i);if(s==null)continue;
    String name=s.optString("songname",s.optString("title",s.optString("name",""))).trim();
@@ -343,30 +482,653 @@ public final class PlaylistImporter {
   }
  }
 
+ // ---- Bodian Music (波点音乐) Playlist ----
+
+ static String[] extractBodianIdAndSource(String url){
+  if(url==null || url.isEmpty())return null;
+  String pid=extractQueryParam(url,"playlistId");
+  if(pid.isEmpty())pid=extractQueryParam(url,"pid");
+  if(pid.isEmpty())pid=extractQueryParam(url,"id");
+  if(pid.isEmpty()){
+   Matcher m=Pattern.compile("/(?:playlist_detail|playlist|collection)/(\\d{4,18})",Pattern.CASE_INSENSITIVE).matcher(url);
+   if(m.find())pid=m.group(1);
+  }
+  if(!pid.matches("\\d{4,18}"))return null;
+  String source=extractQueryParam(url,"source");
+  return new String[]{pid,source};
+ }
+
+ public static ImportedPlaylist fetchBodianPlaylist(String pid,String sourceHint,String customName,Progress progress)throws Exception{
+  if(pid==null || !pid.matches("\\d+"))throw new IOException("波点音乐歌单编号无效");
+  if(progress!=null)progress.onProgress("正在读取波点音乐歌单…");
+
+  LinkedHashSet<String> sources=new LinkedHashSet<>();
+  if(sourceHint!=null && sourceHint.matches("\\d+"))sources.add(sourceHint);
+  sources.add("5");sources.add("4");sources.add("3");sources.add("1");sources.add("2");
+
+  Map<String,String> hdrs=new HashMap<>();
+  hdrs.put("User-Agent",MOBILE_UA);
+  hdrs.put("plat","h5");
+  hdrs.put("Referer","https://h5app.kuwo.cn/");
+
+  ArrayList<PlayerService.Track> out=new ArrayList<>();
+  Map<String,String> covers=new HashMap<>();
+  Set<String> seen=new HashSet<>();
+  String plName="";
+
+  for(String src:sources){
+   try{
+    String firstRaw=httpGetWithHeaders("https://bd-api.kuwo.cn/api/service/playlist/"+pid+"/musicList?source="+src+"&pn=1&rn=100",hdrs,10000);
+    JSONObject first=new JSONObject(firstRaw);
+    if(first.optInt("code",-1)!=200)continue;
+    JSONObject data=first.optJSONObject("data");
+    JSONArray list=data==null?null:data.optJSONArray("list");
+    if(list==null || list.length()==0)continue;
+
+    // Found the right source: also fetch playlist title
+    try{
+     String infoRaw=httpGetWithHeaders("https://bd-api.kuwo.cn/api/service/playlist/info/"+pid+"?source="+src,hdrs,6000);
+     JSONObject infoData=new JSONObject(infoRaw).optJSONObject("data");
+     if(infoData!=null)plName=infoData.optString("name",infoData.optString("title","")).trim();
+    }catch(Exception ignored){}
+
+    parseBodianSongList(list,out,covers,seen);
+    int total=data.optInt("total",0);
+    for(int pn=2;pn<=30 && out.size()<MAX_IMPORT_TRACKS;pn++){
+     if(total>0 && out.size()>=total)break;
+     if(list.length()<100)break;
+     if(progress!=null)progress.onProgress("正在读取波点歌单第 "+pn+" 页（已读取 "+out.size()+" 首）…");
+     String raw=httpGetWithHeaders("https://bd-api.kuwo.cn/api/service/playlist/"+pid+"/musicList?source="+src+"&pn="+pn+"&rn=100",hdrs,10000);
+     JSONObject d=new JSONObject(raw).optJSONObject("data");
+     list=d==null?null:d.optJSONArray("list");
+     if(list==null || list.length()==0)break;
+     int before=out.size();
+     parseBodianSongList(list,out,covers,seen);
+     if(out.size()==before)break;
+    }
+    if(!out.isEmpty())break;
+   }catch(Exception ignored){}
+  }
+
+  if(!out.isEmpty()){
+   String finalName=(customName!=null && !customName.trim().isEmpty())?customName.trim():(plName.isEmpty()?"波点音乐歌单":plName);
+   return new ImportedPlaylist(finalName,"波点音乐",out,covers);
+  }
+  // Fallback to Kuwo playlist API (Bodian shares Kuwo's backend catalog)
+  try{
+   ImportedPlaylist kw=fetchKuwoPlaylist(pid,customName,progress);
+   return new ImportedPlaylist(kw.name,"波点音乐",kw.tracks,kw.coverUrls);
+  }catch(Exception ignored){}
+  throw new IOException("未读取到该波点音乐歌单歌曲（请确认歌单已公开，而非私密歌单）");
+ }
+
+ static void parseBodianSongList(JSONArray list,ArrayList<PlayerService.Track> out,Map<String,String> covers,Set<String> seen){
+  if(list==null)return;
+  for(int i=0;i<list.length() && out.size()<MAX_IMPORT_TRACKS;i++){
+   JSONObject m=list.optJSONObject(i);if(m==null)continue;
+   String name=unescapeHtml(m.optString("name",m.optString("songName",""))).trim();
+   if(name.isEmpty())continue;
+   String artist=joinNames(m.optJSONArray("artists"),"name");
+   if(artist.isEmpty())artist=unescapeHtml(m.optString("artist","")).replace("&"," / ").trim();
+   int dur=Math.max(0,m.optInt("duration",0))*1000;
+   String id=String.valueOf(m.optLong("id",m.optLong("rid",i+1)));
+   String url="auto:bd:"+id;
+   if(!seen.add(url))continue;
+   out.add(new PlayerService.Track(name,artist.isEmpty()?"波点音乐":artist,url,dur));
+   String pic=CoverArt.normalizeImageUrl(m.optString("albumPic",m.optString("pic","")));
+   if(!pic.isEmpty())covers.put(url,pic);
+  }
+ }
+
  // ---- KuWo Playlist ----
 
  public static ImportedPlaylist fetchKuwoPlaylist(String pid,String customName,Progress progress)throws Exception{
+  if(pid==null || !pid.matches("\\d+"))throw new IOException("酷我歌单编号无效");
   if(progress!=null)progress.onProgress("正在读取酷我歌单…");
-  String raw=httpGet("https://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid="+pid+"&pn=0&rn=1000&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1","https://www.kuwo.cn/",10000);
-  JSONObject root=new JSONObject(raw);
-  String plName=(customName!=null && !customName.trim().isEmpty())?customName.trim():root.optString("title","酷我歌单").trim();
-  JSONArray list=root.optJSONArray("musiclist");
   ArrayList<PlayerService.Track> out=new ArrayList<>();
+  Map<String,String> covers=new HashMap<>();
   Set<String> seen=new HashSet<>();
-  if(list!=null){
-   for(int i=0;i<list.length() && out.size()<MAX_IMPORT_TRACKS;i++){
-    JSONObject m=list.optJSONObject(i);if(m==null)continue;
-    String name=m.optString("name","").trim();if(name.isEmpty())continue;
-    String artist=m.optString("artist","酷我").trim();
-    int dur=Math.max(0,m.optInt("duration",0))*1000;
-    String id=m.optString("id",String.valueOf(i+1)).replaceAll("[^0-9A-Za-z_-]","");
-    if(id.isEmpty())id=String.valueOf(i+1);
-    String url="auto:kw:"+id;
-    if(seen.add(url))out.add(new PlayerService.Track(name,artist,url,dur));
+  String plName="";
+
+  // Primary: m.kuwo.cn/newh5app/wapi (no CSRF token required, returns full list + covers)
+  try{
+   Map<String,String> h=new HashMap<>();
+   h.put("User-Agent",MOBILE_UA);
+   h.put("Referer","https://m.kuwo.cn/newh5app/playlist_detail/"+pid);
+   for(int pn=1;pn<=30 && out.size()<MAX_IMPORT_TRACKS;pn++){
+    if(pn>1 && progress!=null)progress.onProgress("正在读取酷我歌单第 "+pn+" 页（已读取 "+out.size()+" 首）…");
+    String raw=httpGetWithHeaders("https://m.kuwo.cn/newh5app/wapi/api/www/playlist/playListInfo?pid="+pid+"&pn="+pn+"&rn=100",h,10000);
+    JSONObject root=new JSONObject(raw);
+    if(root.optInt("code",-1)!=200)break;
+    JSONObject data=root.optJSONObject("data");if(data==null)break;
+    if(plName.isEmpty())plName=unescapeHtml(data.optString("name",data.optString("title",""))).trim();
+    JSONArray list=data.optJSONArray("musicList");
+    if(list==null || list.length()==0)break;
+    int before=out.size();
+    for(int i=0;i<list.length() && out.size()<MAX_IMPORT_TRACKS;i++){
+     JSONObject m=list.optJSONObject(i);if(m==null)continue;
+     String name=unescapeHtml(m.optString("name","")).trim();if(name.isEmpty())continue;
+     String artist=unescapeHtml(m.optString("artist","酷我")).replace("&"," / ").trim();
+     int dur=Math.max(0,m.optInt("duration",0))*1000;
+     String id=String.valueOf(m.optLong("rid",m.optLong("id",i+1)));
+     String url="auto:kw:"+id;
+     if(!seen.add(url))continue;
+     out.add(new PlayerService.Track(name,artist.isEmpty()?"酷我":artist,url,dur));
+     String pic=CoverArt.normalizeImageUrl(m.optString("albumpic",m.optString("pic","")));
+     if(!pic.isEmpty())covers.put(url,pic);
+    }
+    int total=data.optInt("total",0);
+    if(out.size()==before || list.length()<100 || (total>0 && out.size()>=total))break;
+   }
+  }catch(Exception ignored){}
+
+  // Fallback: nplserver.kuwo.cn/pl.svc WITH required vipver & newver params
+  if(out.isEmpty()){
+   try{
+    for(int pn=0;pn<10 && out.size()<MAX_IMPORT_TRACKS;pn++){
+     String raw=httpGet("https://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid="+pid+"&pn="+pn+"&rn=300&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1","https://www.kuwo.cn/",10000);
+     JSONObject root=new JSONObject(raw);
+     if(plName.isEmpty())plName=unescapeHtml(root.optString("title","")).trim();
+     JSONArray list=root.optJSONArray("musiclist");
+     if(list==null || list.length()==0)break;
+     int before=out.size();
+     for(int i=0;i<list.length() && out.size()<MAX_IMPORT_TRACKS;i++){
+      JSONObject m=list.optJSONObject(i);if(m==null)continue;
+      String name=unescapeHtml(m.optString("name","")).trim();if(name.isEmpty())continue;
+      String artist=unescapeHtml(m.optString("artist","酷我")).replace("&"," / ").trim();
+      int dur=Math.max(0,m.optInt("duration",0))*1000;
+      String id=m.optString("id",String.valueOf(i+1)).replaceAll("[^0-9A-Za-z_-]","");
+      if(id.isEmpty())id=String.valueOf(i+1);
+      String url="auto:kw:"+id;
+      if(seen.add(url))out.add(new PlayerService.Track(name,artist.isEmpty()?"酷我":artist,url,dur));
+     }
+     int total=root.optInt("total",0);
+     if(out.size()==before || list.length()<300 || (total>0 && out.size()>=total))break;
+    }
+   }catch(Exception ignored){}
+  }
+
+  if(out.isEmpty())throw new IOException("未读取到该酷我歌单歌曲（可能已失效或未公开）");
+  String finalName=(customName!=null && !customName.trim().isEmpty())?customName.trim():(plName.isEmpty()?"酷我歌单":plName);
+  return new ImportedPlaylist(finalName,"酷我音乐",out,covers);
+ }
+
+ // ---- Kugou Music (酷狗音乐 / 酷狗概念版) Playlist ----
+
+ public static ImportedPlaylist fetchKugouFromUrl(String url,String customName,Progress progress)throws Exception{
+  Matcher m;
+  if((m=KUGOU_COLLECTION_RE.matcher(url)).find()){
+   int spId=(int)parseLongSafe(extractQueryParam(url,"specialid"),0L);
+   return fetchKugouCollection(m.group(1),spId,customName,progress);
+  }
+  if((m=KUGOU_GCID_RE.matcher(url)).find()){
+   return fetchKugouSonglistH5(m.group(1),customName,progress);
+  }
+  if((m=KUGOU_RAW_CID_RE.matcher(url)).find()){
+   String cid=m.group(1);
+   return fetchKugouSonglistH5(cid.startsWith("gcid_")?cid:("gcid_"+cid),customName,progress);
+  }
+  if((m=KUGOU_SPECIAL_RE.matcher(url)).find()){
+   return fetchKugouSpecial(m.group(1),customName,progress);
+  }
+  if((m=KUGOU_CHAIN_RE.matcher(url)).find()){
+   return fetchKugouChain(m.group(1),customName,progress);
+  }
+  if(url.toLowerCase(Locale.ROOT).contains("zlist.html")){
+   return fetchKugouZlist(url,customName,progress);
+  }
+  // Last attempt: fetch the H5 page itself to see if it embeds window.$output or collection_ / gcid_
+  try{
+   Map<String,String> h=new HashMap<>();
+   h.put("User-Agent",MOBILE_UA);
+   String html=httpGetWithHeaders(upgradeHttps(url),h,10000);
+   if((m=KUGOU_COLLECTION_RE.matcher(html)).find())return fetchKugouCollection(m.group(1),0,customName,progress);
+   if((m=KUGOU_GCID_RE.matcher(html)).find())return fetchKugouSonglistH5(m.group(1),customName,progress);
+   ImportedPlaylist parsed=parseKugouOutputHtml(html,customName,progress);
+   if(parsed!=null)return parsed;
+  }catch(Exception ignored){}
+  throw new IOException("该酷狗链接为个人登录态加密歌单（无公开标识）。\n解决方法：\n① 用「酷狗概念版」打开歌单点分享复制链接（含 collection_ / gcid_ 即可免登全量导入）；\n② 或在酷狗里把歌单设为公开后复制「酷狗码」粘贴到这里；\n③ 或截屏用相册长按提取文字整段粘贴。");
+ }
+
+ static String signKugouWeb(Map<String,String> params){
+  ArrayList<String> keys=new ArrayList<>(params.keySet());
+  Collections.sort(keys);
+  StringBuilder sb=new StringBuilder(KUGOU_WEB_KEY);
+  for(String k:keys)sb.append(k).append('=').append(params.get(k));
+  sb.append(KUGOU_WEB_KEY);
+  return md5Hex(sb.toString());
+ }
+
+ private static String buildSignedQuery(Map<String,String> params)throws UnsupportedEncodingException{
+  String sig=signKugouWeb(params);
+  StringBuilder qs=new StringBuilder();
+  for(Map.Entry<String,String> e:params.entrySet()){
+   if(qs.length()>0)qs.append('&');
+   qs.append(URLEncoder.encode(e.getKey(),"UTF-8")).append('=').append(URLEncoder.encode(e.getValue(),"UTF-8"));
+  }
+  qs.append("&signature=").append(sig);
+  return qs.toString();
+ }
+
+ public static ImportedPlaylist fetchKugouCollection(String collectionId,int specialId,String customName,Progress progress)throws Exception{
+  if(progress!=null)progress.onProgress("正在读取酷狗集合歌单…");
+  String plName="";
+  Map<String,String> hdrs=new HashMap<>();
+  hdrs.put("User-Agent",MOBILE_UA);
+  hdrs.put("Referer","https://activity.kugou.com/");
+
+  try{
+   String nowMs=String.valueOf(System.currentTimeMillis());
+   Map<String,String> ip=new LinkedHashMap<>();
+   ip.put("srcappid","2919");ip.put("clientver","20000");ip.put("clienttime",nowMs);
+   ip.put("mid",nowMs);ip.put("uuid",nowMs);ip.put("dfid","-");
+   ip.put("specialid",String.valueOf(specialId));ip.put("global_specialid",collectionId);ip.put("sign","h5");
+   String raw=httpGetWithHeaders("https://mobiles.kugou.com/v5/special/info_v2?"+buildSignedQuery(ip),hdrs,8000);
+   JSONObject d=new JSONObject(raw).optJSONObject("data");
+   if(d!=null)plName=d.optString("specialname","").trim();
+  }catch(Exception ignored){}
+
+  ArrayList<PlayerService.Track> out=new ArrayList<>();
+  Map<String,String> covers=new HashMap<>();
+  Set<String> seen=new HashSet<>();
+  final int pageSize=100;
+  for(int page=1;page<=30 && out.size()<MAX_IMPORT_TRACKS;page++){
+   if(page>1 && progress!=null)progress.onProgress("正在读取酷狗歌单第 "+page+" 页（已读取 "+out.size()+" 首）…");
+   String nowMs=String.valueOf(System.currentTimeMillis());
+   Map<String,String> p=new LinkedHashMap<>();
+   p.put("srcappid","2919");p.put("clientver","20000");p.put("clienttime",nowMs);
+   p.put("mid",nowMs);p.put("uuid",nowMs);p.put("dfid","-");
+   p.put("uid","0");p.put("appid","1058");p.put("token","");
+   p.put("type","0");p.put("module","playlist");
+   p.put("page",String.valueOf(page));p.put("pagesize",String.valueOf(pageSize));
+   p.put("global_collection_id",collectionId);
+   try{
+    String raw=httpGetWithHeaders("https://pubsongscdn.kugou.com/v2/get_other_list_file?"+buildSignedQuery(p),hdrs,12000);
+    JSONObject root=new JSONObject(raw);
+    if(root.optInt("status",0)!=1)break;
+    JSONObject data=root.optJSONObject("data");if(data==null)break;
+    JSONArray batch=data.optJSONArray("info");
+    if(batch==null || batch.length()==0)break;
+    int before=out.size();
+    parseKugouSongList(batch,out,covers,seen);
+    int total=data.optInt("count",0);
+    if(out.size()==before || batch.length()<pageSize || (total>0 && out.size()>=total))break;
+   }catch(Exception e){
+    if(out.isEmpty())break;
+    break;
    }
   }
-  if(out.isEmpty())throw new IOException("未读取到该酷我歌单歌曲（可能已失效或未公开）");
-  return new ImportedPlaylist(plName,"酷我音乐",out,Collections.emptyMap());
+
+  // Secondary endpoint: mobiles.kugou.com/api/v5/special/song_v2
+  if(out.isEmpty()){
+   Map<String,String> h2=new HashMap<>();
+   h2.put("User-Agent",MOBILE_UA);h2.put("Referer","https://m3ws.kugou.com/share/index.php");
+   for(int page=1;page<=10 && out.size()<MAX_IMPORT_TRACKS;page++){
+    String nowMs=String.valueOf(System.currentTimeMillis());
+    h2.put("mid",nowMs);h2.put("dfid","-");h2.put("clienttime",nowMs);
+    Map<String,String> p=new LinkedHashMap<>();
+    p.put("appid","1058");p.put("global_specialid",collectionId);p.put("specialid",String.valueOf(specialId));
+    p.put("plat","0");p.put("version","8000");p.put("page",String.valueOf(page));p.put("pagesize","300");
+    p.put("srcappid","2919");p.put("clientver","20000");p.put("clienttime",nowMs);
+    p.put("mid",nowMs);p.put("uuid",nowMs);p.put("dfid","-");
+    try{
+     String raw=httpGetWithHeaders("https://mobiles.kugou.com/api/v5/special/song_v2?"+buildSignedQuery(p),h2,12000);
+     JSONObject data=new JSONObject(raw).optJSONObject("data");
+     JSONArray batch=data==null?null:data.optJSONArray("info");
+     if(batch==null || batch.length()==0)break;
+     int before=out.size();
+     parseKugouSongList(batch,out,covers,seen);
+     if(out.size()==before || batch.length()<300)break;
+    }catch(Exception ignored){break;}
+   }
+  }
+
+  if(out.isEmpty())throw new IOException("未读取到该酷狗歌单歌曲（可能已设为私密或失效）");
+  String finalName=(customName!=null && !customName.trim().isEmpty())?customName.trim():(plName.isEmpty()?"酷狗歌单":plName);
+  return new ImportedPlaylist(finalName,"酷狗音乐",out,covers);
+ }
+
+ public static ImportedPlaylist fetchKugouSonglistH5(String gcid,String customName,Progress progress)throws Exception{
+  if(progress!=null)progress.onProgress("正在解析酷狗分享页…");
+  Map<String,String> hdrs=new HashMap<>();
+  hdrs.put("User-Agent",MOBILE_UA);
+  hdrs.put("Accept","text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+  String html=httpGetWithHeaders("https://m.kugou.com/songlist/"+gcid+"/",hdrs,12000);
+  ImportedPlaylist res=parseKugouOutputHtml(html,customName,progress);
+  if(res!=null)return res;
+  throw new IOException("酷狗分享页未返回公开歌曲列表（可能已设为私密）");
+ }
+
+ private static ImportedPlaylist parseKugouOutputHtml(String html,String customName,Progress progress)throws Exception{
+  String jsonStr=extractBalancedJsonAfter(html,"window.$output");
+  if(jsonStr==null)return null;
+  JSONObject output=new JSONObject(jsonStr);
+  JSONObject info=output.optJSONObject("info");
+  JSONObject listInfo=info==null?null:info.optJSONObject("listinfo");
+  JSONArray songs=info==null?null:info.optJSONArray("songs");
+
+  String encodeGic=output.optString("encode_gic","").trim();
+  if(encodeGic.isEmpty() && listInfo!=null)encodeGic=listInfo.optString("global_collection_id","").trim();
+  int totalCount=listInfo==null?0:listInfo.optInt("count",0);
+  if(encodeGic.startsWith("collection_") && (songs==null || songs.length()<totalCount || songs.length()==0)){
+   try{return fetchKugouCollection(encodeGic,0,customName,progress);}catch(Exception ignored){}
+  }
+
+  ArrayList<PlayerService.Track> out=new ArrayList<>();
+  Map<String,String> covers=new HashMap<>();
+  parseKugouSongList(songs,out,covers,new HashSet<>());
+  if(out.isEmpty())return null;
+  String plName=listInfo==null?"":listInfo.optString("name","").trim();
+  String finalName=(customName!=null && !customName.trim().isEmpty())?customName.trim():(plName.isEmpty()?"酷狗歌单":plName);
+  return new ImportedPlaylist(finalName,"酷狗音乐",out,covers);
+ }
+
+ public static ImportedPlaylist fetchKugouSpecial(String specialId,String customName,Progress progress)throws Exception{
+  if(progress!=null)progress.onProgress("正在读取酷狗专题歌单…");
+  Map<String,String> hdrs=new HashMap<>();
+  hdrs.put("User-Agent",MOBILE_UA);
+  hdrs.put("Referer","https://m.kugou.com/");
+  String plName="";
+  try{
+   String infoRaw=httpGetWithHeaders("https://mobiles.kugou.com/api/v3/special/info?specialid="+specialId,hdrs,8000);
+   JSONObject d=new JSONObject(infoRaw).optJSONObject("data");
+   if(d!=null)plName=d.optString("specialname","").trim();
+  }catch(Exception ignored){}
+
+  ArrayList<PlayerService.Track> out=new ArrayList<>();
+  Map<String,String> covers=new HashMap<>();
+  Set<String> seen=new HashSet<>();
+  for(int page=1;page<=15 && out.size()<MAX_IMPORT_TRACKS;page++){
+   if(page>1 && progress!=null)progress.onProgress("正在读取酷狗专题第 "+page+" 页（已读取 "+out.size()+" 首）…");
+   try{
+    String raw=httpGetWithHeaders("https://mobiles.kugou.com/api/v3/special/song?specialid="+specialId+"&page="+page+"&pagesize=300&version=9108&area_code=1",hdrs,12000);
+    JSONObject data=new JSONObject(raw).optJSONObject("data");
+    JSONArray batch=data==null?null:data.optJSONArray("info");
+    if(batch==null || batch.length()==0)break;
+    int before=out.size();
+    parseKugouSongList(batch,out,covers,seen);
+    int total=data.optInt("total",0);
+    if(out.size()==before || batch.length()<300 || (total>0 && out.size()>=total))break;
+   }catch(Exception ignored){break;}
+  }
+
+  if(out.isEmpty()){
+   try{
+    String raw=httpGetWithHeaders("https://m.kugou.com/plist/list/"+specialId+"?json=true&page=1",hdrs,10000);
+    JSONObject root=new JSONObject(raw);
+    JSONObject infoObj=root.optJSONObject("info");
+    JSONObject infoList=infoObj==null?null:infoObj.optJSONObject("list");
+    if(infoList!=null && plName.isEmpty())plName=infoList.optString("specialname","").trim();
+    JSONObject listWrap=root.optJSONObject("list");
+    JSONObject inner=listWrap==null?null:listWrap.optJSONObject("list");
+    parseKugouSongList(inner==null?null:inner.optJSONArray("info"),out,covers,seen);
+   }catch(Exception ignored){}
+  }
+
+  if(out.isEmpty())throw new IOException("未读取到该酷狗专题歌单歌曲");
+  String finalName=(customName!=null && !customName.trim().isEmpty())?customName.trim():(plName.isEmpty()?"酷狗歌单":plName);
+  return new ImportedPlaylist(finalName,"酷狗音乐",out,covers);
+ }
+
+ private static ImportedPlaylist fetchKugouChain(String chain,String customName,Progress progress)throws Exception{
+  if(progress!=null)progress.onProgress("正在解析酷狗分享链…");
+  Map<String,String> h=new HashMap<>();h.put("User-Agent",MOBILE_UA);
+  String raw=httpGetWithHeaders("https://m.kugou.com/schain/transfer?pagesize=10000&chain="+URLEncoder.encode(chain,"UTF-8")+"&su=1&page=1&n=0.7928855356604456",h,12000);
+  JSONObject root=new JSONObject(raw);
+  String gcid=root.optString("global_collection_id",root.optString("encode_gic","")).trim();
+  if(gcid.startsWith("collection_"))return fetchKugouCollection(gcid,0,customName,progress);
+  JSONObject info=root.optJSONObject("info");
+  if(info!=null){
+   String ig=info.optString("global_collection_id","").trim();
+   if(ig.startsWith("collection_"))return fetchKugouCollection(ig,0,customName,progress);
+  }
+  ArrayList<PlayerService.Track> out=new ArrayList<>();
+  Map<String,String> covers=new HashMap<>();
+  parseKugouSongList(root.optJSONArray("list"),out,covers,new HashSet<>());
+  if(out.isEmpty())throw new IOException("该酷狗分享链接已失效或受登录限制");
+  String plName=info==null?"":info.optString("name","").trim();
+  String finalName=(customName!=null && !customName.trim().isEmpty())?customName.trim():(plName.isEmpty()?"酷狗歌单":plName);
+  return new ImportedPlaylist(finalName,"酷狗音乐",out,covers);
+ }
+
+ private static ImportedPlaylist fetchKugouZlist(String url,String customName,Progress progress)throws Exception{
+  if(progress!=null)progress.onProgress("正在读取酷狗分享歌单…");
+  String query=url.contains("?")?url.substring(url.indexOf('?')+1):"";
+  query=query.replaceAll("(?i)(?:^|&)pagesize=\\d+","").replaceAll("(?i)(?:^|&)page=\\d+","").replaceFirst("^&","");
+  Map<String,String> h=new HashMap<>();h.put("User-Agent",MOBILE_UA);h.put("Referer","https://m3ws.kugou.com/");
+  ArrayList<PlayerService.Track> out=new ArrayList<>();
+  Map<String,String> covers=new HashMap<>();
+  Set<String> seen=new HashSet<>();
+  for(int page=1;page<=10 && out.size()<MAX_IMPORT_TRACKS;page++){
+   String api="https://m3ws.kugou.com/zlist/list?"+query+(query.isEmpty()?"":"&")+"pagesize=300&page="+page;
+   String raw=httpGetWithHeaders(api,h,10000);
+   JSONObject root=new JSONObject(raw);
+   JSONObject listObj=root.optJSONObject("list");
+   JSONArray batch=listObj==null?null:listObj.optJSONArray("info");
+   if(batch==null || batch.length()==0)break;
+   int before=out.size();
+   parseKugouSongList(batch,out,covers,seen);
+   if(out.size()==before || batch.length()<300)break;
+  }
+  if(out.isEmpty())throw new IOException("未读取到该酷狗分享歌单歌曲");
+  String finalName=(customName!=null && !customName.trim().isEmpty())?customName.trim():"酷狗歌单";
+  return new ImportedPlaylist(finalName,"酷狗音乐",out,covers);
+ }
+
+ public static ImportedPlaylist fetchKugouCode(String code,String customName,Progress progress)throws Exception{
+  if(progress!=null)progress.onProgress("正在解析酷狗码 "+code+"…");
+  JSONObject payload=new JSONObject()
+   .put("appid",1001).put("clientver",9020)
+   .put("mid","21511157a05844bd085308bc76ef3343")
+   .put("clienttime",640612895)
+   .put("key","36164c4015e704673c588ee202b9ecb8")
+   .put("data",code);
+  Map<String,String> hdrs=new HashMap<>();
+  hdrs.put("KG-RC","1");
+  hdrs.put("KG-THash","network_super_call.cpp:3676261689:379");
+  hdrs.put("User-Agent","");
+  hdrs.put("Content-Type","application/json; charset=UTF-8");
+  String raw=httpPostWithHeaders("https://t.kugou.com/command/",payload.toString(),hdrs,10000);
+  JSONObject root=new JSONObject(raw);
+  JSONObject data=root.optJSONObject("data");
+  JSONObject info=data==null?null:data.optJSONObject("info");
+  if(info!=null){
+   String gcid=info.optString("global_collection_id","").trim();
+   if(gcid.startsWith("collection_"))return fetchKugouCollection(gcid,0,customName,progress);
+  }
+  ArrayList<PlayerService.Track> out=new ArrayList<>();
+  Map<String,String> covers=new HashMap<>();
+  parseKugouSongList(data==null?null:data.optJSONArray("list"),out,covers,new HashSet<>());
+  if(out.isEmpty())throw new IOException("未能读取该酷狗码对应的歌单（可能已过期或设为私密）");
+  String plName=info==null?"":info.optString("name","").trim();
+  String finalName=(customName!=null && !customName.trim().isEmpty())?customName.trim():(plName.isEmpty()?"酷狗歌单":plName);
+  return new ImportedPlaylist(finalName,"酷狗音乐",out,covers);
+ }
+
+ static void parseKugouSongList(JSONArray list,ArrayList<PlayerService.Track> out,Map<String,String> covers,Set<String> seen){
+  if(list==null)return;
+  for(int i=0;i<list.length() && out.size()<MAX_IMPORT_TRACKS;i++){
+   JSONObject s=list.optJSONObject(i);if(s==null)continue;
+   String rawName=s.optString("name",s.optString("songname",s.optString("filename",""))).replaceAll("(?i)\\.(mp3|flac|wav|m4a|aac|ogg|ape)$","").trim();
+   if(rawName.isEmpty())continue;
+   String artist=joinNames(s.optJSONArray("singerinfo"),"name");
+   if(artist.isEmpty())artist=s.optString("singername","").trim();
+   String title=rawName;
+   if(rawName.contains(" - ")){
+    String[] parts=rawName.split("\\s+-\\s+",2);
+    if(artist.isEmpty()){artist=parts[0].trim();title=parts[1].trim();}
+    else title=parts[1].trim();
+   }
+   if(title.isEmpty())title=rawName;
+   int dur=s.optInt("duration",0);
+   if(dur<=0)dur=s.optInt("timelen",0);
+   int durMs=dur>10000?dur:(dur*1000);
+   String hash=s.optString("hash",s.optString("audio_id","")).trim();
+   String idPart=!hash.isEmpty()?hash:sha256Short(title+"|"+artist,16);
+   String url="auto:kg:"+idPart;
+   if(!seen.add(url))continue;
+   out.add(new PlayerService.Track(title,artist.isEmpty()?"酷狗音乐":artist,url,Math.max(0,durMs)));
+   String cov=s.optString("cover",s.optString("img",""));
+   if(cov.isEmpty() && s.optJSONObject("trans_param")!=null)cov=s.optJSONObject("trans_param").optString("union_cover","");
+   if(!cov.isEmpty()){
+    cov=CoverArt.normalizeImageUrl(cov.replace("{size}","400"));
+    if(!cov.isEmpty())covers.put(url,cov);
+   }
+  }
+ }
+
+ // ---- Qishui / Douyin Music (汽水音乐) Playlist ----
+
+ public static ImportedPlaylist fetchQishuiPlaylist(String playlistId,String customName,Progress progress)throws Exception{
+  if(playlistId==null || !playlistId.matches("\\d+"))throw new IOException("汽水音乐歌单编号无效");
+  if(progress!=null)progress.onProgress("正在读取汽水音乐歌单…");
+  ArrayList<PlayerService.Track> out=new ArrayList<>();
+  Map<String,String> covers=new HashMap<>();
+  Set<String> seen=new HashSet<>();
+  String plName="",cursor="0";
+  Map<String,String> hdrs=new HashMap<>();
+  hdrs.put("User-Agent",MOBILE_UA);
+  hdrs.put("Content-Type","application/json; charset=UTF-8");
+
+  for(int page=0;page<20 && out.size()<MAX_IMPORT_TRACKS;page++){
+   if(page>0 && progress!=null)progress.onProgress("正在读取汽水歌单第 "+(page+1)+" 页（已读取 "+out.size()+" 首）…");
+   JSONObject payload=new JSONObject().put("playlist_id",playlistId).put("cursor",cursor).put("count",200);
+   String raw=httpPostWithHeaders("https://beta-luna.douyin.com/luna/playlist/detail",payload.toString(),hdrs,12000);
+   JSONObject root=new JSONObject(raw);
+   JSONObject meta=root.optJSONObject("playlist");
+   if(meta!=null && plName.isEmpty())plName=meta.optString("title",meta.optString("name","")).trim();
+   JSONArray medias=root.optJSONArray("media_resources");
+   if(medias==null || medias.length()==0)break;
+   int before=out.size();
+   parseQishuiMedias(medias,out,covers,seen);
+   boolean hasMore=root.optBoolean("has_more",false);
+   String nextCursor=root.optString("next_cursor","").trim();
+   if(!hasMore || nextCursor.isEmpty() || nextCursor.equals(cursor) || out.size()==before)break;
+   cursor=nextCursor;
+  }
+
+  if(out.isEmpty())throw new IOException("未读取到该汽水音乐歌单歌曲（可能已设为私密或歌单不存在）");
+  String finalName=(customName!=null && !customName.trim().isEmpty())?customName.trim():(plName.isEmpty()?"汽水音乐歌单":plName);
+  return new ImportedPlaylist(finalName,"汽水音乐",out,covers);
+ }
+
+ static void parseQishuiMedias(JSONArray medias,ArrayList<PlayerService.Track> out,Map<String,String> covers,Set<String> seen){
+  if(medias==null)return;
+  for(int i=0;i<medias.length() && out.size()<MAX_IMPORT_TRACKS;i++){
+   JSONObject m=medias.optJSONObject(i);if(m==null)continue;
+   JSONObject entity=m.optJSONObject("entity");
+   JSONObject tw=entity==null?null:entity.optJSONObject("track_wrapper");
+   JSONObject tr=tw!=null?tw.optJSONObject("track"):(entity!=null?entity.optJSONObject("track"):m.optJSONObject("track"));
+   if(tr!=null){
+    String name=tr.optString("name",tr.optString("title","")).trim();
+    if(name.isEmpty())continue;
+    String artist=joinQishuiArtists(tr.optJSONArray("artists"));
+    int dur=(int)Math.max(0L,tr.optLong("duration",tr.optLong("duration_ms",0L)));
+    String tid=tr.optString("id",String.valueOf(i+1)).trim();
+    String url="auto:qs:"+tid;
+    if(!seen.add(url))continue;
+    out.add(new PlayerService.Track(name,artist.isEmpty()?"汽水音乐":artist,url,dur));
+    JSONObject al=tr.optJSONObject("album");
+    String cov=extractQishuiCover(al==null?null:al.optJSONObject("url_cover"));
+    if(cov.isEmpty())cov=extractQishuiCover(tr.optJSONObject("url_cover"));
+    if(!cov.isEmpty())covers.put(url,cov);
+   }else if(entity!=null){
+    JSONObject vw=entity.optJSONObject("video_wrapper");
+    JSONObject v=vw!=null?vw.optJSONObject("video"):entity.optJSONObject("video");
+    if(v==null)continue;
+    String name=v.optString("title",v.optString("name","")).replaceAll("(?:\\s*#[^\\s#]+)+$","").trim();
+    if(name.isEmpty())continue;
+    String artist=joinQishuiArtists(v.optJSONArray("artists"));
+    String vid=v.optString("video_id",v.optString("id",String.valueOf(i+1))).trim();
+    String url="auto:qs:v_"+vid;
+    if(!seen.add(url))continue;
+    out.add(new PlayerService.Track(name,artist.isEmpty()?"汽水音乐":artist,url,0));
+   }
+  }
+ }
+
+ private static String joinQishuiArtists(JSONArray arr){
+  if(arr==null || arr.length()==0)return "";
+  StringBuilder b=new StringBuilder();
+  for(int i=0;i<arr.length() && i<4;i++){
+   JSONObject o=arr.optJSONObject(i);if(o==null)continue;
+   String n=o.optString("name",o.optString("artist_name",o.optString("simple_display_name",""))).trim();
+   if(n.isEmpty() && o.optJSONObject("user")!=null)n=o.optJSONObject("user").optString("nickname","").trim();
+   if(!n.isEmpty()){if(b.length()>0)b.append(" / ");b.append(n);}
+  }
+  return b.toString();
+ }
+
+ private static String extractQishuiCover(JSONObject cover){
+  if(cover==null)return "";
+  String direct=cover.optString("url","").trim();
+  if(!direct.isEmpty())return CoverArt.normalizeImageUrl(direct);
+  JSONArray urls=cover.optJSONArray("urls");
+  String prefix=(urls!=null && urls.length()>0)?urls.optString(0,""):"";
+  String uri=cover.optString("uri","");
+  if(prefix.isEmpty() && uri.isEmpty())return "";
+  String base=prefix+uri;
+  String tpl=cover.optString("template_prefix","");
+  return CoverArt.normalizeImageUrl(tpl.isEmpty()?base:(base+"~"+tpl+"-crop-center:500:500.jpg"));
+ }
+
+ // ---- Migu Music (咪咕音乐) Playlist ----
+
+ public static ImportedPlaylist fetchMiguPlaylist(String pid,String customName,Progress progress)throws Exception{
+  if(pid==null || !pid.matches("\\d+"))throw new IOException("咪咕音乐歌单编号无效");
+  if(progress!=null)progress.onProgress("正在读取咪咕音乐歌单…");
+  Map<String,String> h=new HashMap<>();
+  h.put("User-Agent",MOBILE_UA);
+  h.put("Referer","https://m.music.migu.cn/");
+  String plName="";
+  try{
+   String metaRaw=httpGetWithHeaders("https://c.musicapp.migu.cn/MIGUM3.0/resource/playlist/v2.0?playlistId="+pid,h,8000);
+   JSONObject d=new JSONObject(metaRaw).optJSONObject("data");
+   if(d!=null)plName=d.optString("title","").trim();
+  }catch(Exception ignored){}
+
+  ArrayList<PlayerService.Track> out=new ArrayList<>();
+  Map<String,String> covers=new HashMap<>();
+  Set<String> seen=new HashSet<>();
+  for(int page=1;page<=40 && out.size()<MAX_IMPORT_TRACKS;page++){
+   if(page>1 && progress!=null)progress.onProgress("正在读取咪咕歌单第 "+page+" 页（已读取 "+out.size()+" 首）…");
+   String raw=httpGetWithHeaders("https://app.c.nf.migu.cn/MIGUM3.0/resource/playlist/song/v2.0?pageNo="+page+"&pageSize=50&playlistId="+pid,h,10000);
+   JSONObject root=new JSONObject(raw);
+   if(!"000000".equals(root.optString("code","")))break;
+   JSONObject data=root.optJSONObject("data");
+   JSONArray list=data==null?null:data.optJSONArray("songList");
+   if(list==null || list.length()==0)break;
+   int before=out.size();
+   parseMiguSongList(list,out,covers,seen);
+   int total=data.optInt("totalCount",0);
+   if(out.size()==before || list.length()<50 || (total>0 && out.size()>=total))break;
+  }
+  if(out.isEmpty())throw new IOException("未读取到该咪咕歌单歌曲（可能已失效或未公开）");
+  String finalName=(customName!=null && !customName.trim().isEmpty())?customName.trim():(plName.isEmpty()?"咪咕歌单":plName);
+  return new ImportedPlaylist(finalName,"咪咕音乐",out,covers);
+ }
+
+ static void parseMiguSongList(JSONArray list,ArrayList<PlayerService.Track> out,Map<String,String> covers,Set<String> seen){
+  if(list==null)return;
+  for(int i=0;i<list.length() && out.size()<MAX_IMPORT_TRACKS;i++){
+   JSONObject s=list.optJSONObject(i);if(s==null)continue;
+   String name=s.optString("songName",s.optString("name","")).trim();
+   if(name.isEmpty())continue;
+   String artist=joinNames(s.optJSONArray("singerList"),"name");
+   if(artist.isEmpty())artist=s.optString("singer","").trim();
+   int dur=Math.max(0,s.optInt("duration",0))*1000;
+   String id=s.optString("songId",s.optString("contentId",String.valueOf(i+1))).trim();
+   String url="auto:mg:"+id;
+   if(!seen.add(url))continue;
+   out.add(new PlayerService.Track(name,artist.isEmpty()?"咪咕音乐":artist,url,dur));
+   JSONArray imgs=s.optJSONArray("imgItems");
+   if(imgs==null)imgs=s.optJSONArray("albumImgs");
+   if(imgs!=null && imgs.length()>0){
+    JSONObject im=imgs.optJSONObject(0);
+    String pic=im==null?"":CoverArt.normalizeImageUrl(im.optString("img",""));
+    if(!pic.isEmpty())covers.put(url,pic);
+   }
+  }
  }
 
  // ---- Bilibili Public Favorites Folder ----
@@ -422,13 +1184,11 @@ public final class PlaylistImporter {
    String s=raw.trim();
    if(s.isEmpty() || s.length()>180)continue;
    if(s.startsWith("http://") || s.startsWith("https://"))continue;
-   // Strip common numbering / bullets: "1. ", "03、", "(12) ", "【05】", "#3 ", "• "
    s=s.replaceFirst("^(?:\\d{1,4}[\\.、\\):：\\-\\s]+|\\(\\d{1,4}\\)\\s*|【\\d{1,4}】\\s*|#\\d{1,4}\\s+|[•·♪♫▶►\\*]\\s*)","").trim();
    if(s.length()<2)continue;
    if(isNoiseLine(s))continue;
 
    String title=s,artist="";
-   // Format: 《歌名》歌手  or  歌手《歌名》
    Matcher book=Pattern.compile("^(.*?)《([^》]{1,80})》(.*)$").matcher(s);
    if(book.matches()){
     title=book.group(2).trim();
@@ -436,14 +1196,13 @@ public final class PlaylistImporter {
     String right=book.group(3).trim().replaceAll("^[\\-—–/·:：]+","").trim();
     artist=!left.isEmpty()?left:right;
    }else{
-    // Format: A - B  /  A — B  /  A \t B  /  A / B
     String[] parts=null;
     if(s.contains("\t"))parts=s.split("\\t+",2);
     else if(s.contains(" - "))parts=s.split("\\s+-\\s+",2);
     else if(s.contains(" — "))parts=s.split("\\s+—\\s+",2);
     else if(s.contains(" – "))parts=s.split("\\s+–\\s+",2);
     else if(s.contains(" / "))parts=s.split("\\s+/\\s+",2);
-    else if(s.matches("^.{1,60}-.{1,40}$") && !s.matches("^[0-9-]+$"))parts=s.split("-",2);
+    else if(s.matches("^.{1,60}-.{1,40}$") && !s.matches("^[0-9-]+$") && s.matches(".*[^\\x00-\\x7F].*"))parts=s.split("-",2);
     if(parts!=null && parts.length==2){
      String p0=parts[0].trim(),p1=parts[1].trim();
      if(!p0.isEmpty() && !p1.isEmpty()){
@@ -451,7 +1210,6 @@ public final class PlaylistImporter {
      }
     }
    }
-   // Strip trailing quality badges like "VIP", "SQ", "Hi-Res", "无损"
    title=title.replaceAll("(?i)\\s+(?:VIP|SQ|HQ|Hi-Res|无损|标准|杜比|原唱)$","").trim();
    artist=artist.replaceAll("(?i)\\s+(?:VIP|SQ|HQ|Hi-Res|无损|标准|杜比|原唱)$","").trim();
    if(title.isEmpty() || isNoiseLine(title))continue;
@@ -479,17 +1237,20 @@ public final class PlaylistImporter {
  public static ArrayList<PlayerService.Track> searchCandidatesForTrack(final PlayerService.Track track){
   final String q=buildMatchQuery(track);
   if(q.isEmpty())return new ArrayList<>();
-  final ArrayList<PlayerService.Track> biliList=new ArrayList<>(),ytList=new ArrayList<>();
+  final List<PlayerService.Track> biliList=Collections.synchronizedList(new ArrayList<>()),ytList=Collections.synchronizedList(new ArrayList<>());
   Thread tBili=new Thread(()->{try{biliList.addAll(BiliClient.search(q,1,12,5500));}catch(Exception ignored){}},"pulse-auto-bili");
   Thread tYt=new Thread(()->{try{ytList.addAll(YtClient.search(q,10,4500));}catch(Exception ignored){}},"pulse-auto-yt");
   tBili.start();tYt.start();
   try{tBili.join(6200L);}catch(InterruptedException ignored){}
   try{tYt.join(5200L);}catch(InterruptedException ignored){}
 
+  ArrayList<PlayerService.Track> biliSnap,ytSnap;
+  synchronized(biliList){biliSnap=new ArrayList<>(biliList);}
+  synchronized(ytList){ytSnap=new ArrayList<>(ytList);}
   ArrayList<PlayerService.Track> combined=new ArrayList<>();
   Set<String> seen=new HashSet<>();
-  for(PlayerService.Track t:biliList)if(t!=null && seen.add(t.url))combined.add(t);
-  for(PlayerService.Track t:ytList)if(t!=null && seen.add(t.url))combined.add(t);
+  for(PlayerService.Track t:biliSnap)if(t!=null && seen.add(t.url))combined.add(t);
+  for(PlayerService.Track t:ytSnap)if(t!=null && seen.add(t.url))combined.add(t);
   Collections.sort(combined,(a,b)->Integer.compare(scoreAutoCandidate(b,track),scoreAutoCandidate(a,track)));
   return combined;
  }
@@ -498,7 +1259,7 @@ public final class PlaylistImporter {
   if(track==null)return "";
   String title=track.title==null?"":track.title.trim();
   String artist=track.artist==null?"":track.artist.trim();
-  if(artist.equals("网易云") || artist.equals("QQ音乐") || artist.equals("酷我") || artist.equals("歌单导入") || artist.equals("本地音乐"))artist="";
+  if(artist.equals("网易云") || artist.equals("QQ音乐") || artist.equals("酷我") || artist.equals("波点音乐") || artist.equals("酷狗音乐") || artist.equals("汽水音乐") || artist.equals("咪咕音乐") || artist.equals("歌单导入") || artist.equals("本地音乐"))artist="";
   artist=artist.replaceFirst("^(?:B站|YouTube)\\s*·\\s*","").trim();
   if(artist.contains(" / "))artist=artist.substring(0,artist.indexOf(" / ")).trim();
   if(!artist.isEmpty() && !SongIdentity.normalized(title).contains(SongIdentity.normalized(artist))){
@@ -534,7 +1295,7 @@ public final class PlaylistImporter {
   String normCand=SongIdentity.normalized(ct+" "+(cand.artist==null?"":cand.artist));
   String normTitle=SongIdentity.normalized(targetTitle);
   if(!normTitle.isEmpty() && normCand.contains(normTitle))score+=650;
-  String cleanArtist=target==null||target.artist==null?"":target.artist.replaceAll("^(?:网易云|QQ音乐|酷我|歌单导入)$","");
+  String cleanArtist=target==null||target.artist==null?"":target.artist.replaceAll("^(?:网易云|QQ音乐|酷我|波点音乐|酷狗音乐|汽水音乐|咪咕音乐|歌单导入)$","");
   String firstArtist=cleanArtist.contains(" / ")?cleanArtist.substring(0,cleanArtist.indexOf(" / ")):cleanArtist;
   String normArtist=SongIdentity.normalized(firstArtist);
   if(normArtist.length()>=2 && normCand.contains(normArtist))score+=420;
@@ -575,7 +1336,16 @@ public final class PlaylistImporter {
   if(!getCachedSource(ctx,track.url).isEmpty())return;
   try{
    ArrayList<PlayerService.Track> cands=searchCandidatesForTrack(track);
-   if(!cands.isEmpty())putCachedSource(ctx,track.url,cands.get(0).url);
+   int tried=0;
+   for(PlayerService.Track c:cands){
+    if(tried>=3)break;
+    tried++;
+    try{
+     ResolvedMedia rm=openPlayableUrl(c.url);
+     putCachedSource(ctx,track.url,rm.resolvedUrl);
+     return;
+    }catch(Exception ignored){}
+   }
   }catch(Exception ignored){}
  }
 
@@ -593,6 +1363,51 @@ public final class PlaylistImporter {
  }
 
  // ---- HTTP & Utility Helpers ----
+
+ static String extractBalancedJsonAfter(String text,String marker){
+  if(text==null || marker==null)return null;
+  int p=text.indexOf(marker);
+  if(p<0)return null;
+  int start=text.indexOf('{',p+marker.length());
+  if(start<0)return null;
+  int depth=0;boolean inStr=false,esc=false;
+  for(int i=start;i<text.length();i++){
+   char ch=text.charAt(i);
+   if(inStr){
+    if(esc)esc=false;
+    else if(ch=='\\')esc=true;
+    else if(ch=='"')inStr=false;
+   }else{
+    if(ch=='"')inStr=true;
+    else if(ch=='{')depth++;
+    else if(ch=='}'){
+     depth--;
+     if(depth==0)return text.substring(start,i+1);
+    }
+   }
+  }
+  return null;
+ }
+
+ private static String extractQueryParam(String url,String key){
+  if(url==null || key==null)return "";
+  Matcher m=Pattern.compile("(?i)[?&#]"+Pattern.quote(key)+"=([^&#\\s]+)").matcher(url);
+  return m.find()?m.group(1).trim():"";
+ }
+
+ private static String stripJsonp(String raw){
+  if(raw==null)return "";
+  String s=raw.trim();
+  if(s.startsWith("{") || s.startsWith("["))return s;
+  int a=s.indexOf('('),b=s.lastIndexOf(')');
+  if(a>=0 && b>a)return s.substring(a+1,b).trim();
+  return s;
+ }
+
+ private static String unescapeHtml(String s){
+  if(s==null || s.isEmpty())return "";
+  return s.replace("&amp;","&").replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"").replace("&#39;","'").replace("&apos;","'").replace("&nbsp;"," ");
+ }
 
  private static String joinNames(JSONArray arr,String field){
   if(arr==null || arr.length()==0)return "";
@@ -620,6 +1435,15 @@ public final class PlaylistImporter {
    for(byte b:d)sb.append(String.format(Locale.ROOT,"%02x",b&255));
    return sb.substring(0,Math.min(hexLen,sb.length()));
   }catch(Exception e){return String.valueOf(Math.abs(s.hashCode()));}
+ }
+
+ private static String md5Hex(String s){
+  try{
+   byte[] d=MessageDigest.getInstance("MD5").digest(s.getBytes(StandardCharsets.UTF_8));
+   StringBuilder sb=new StringBuilder(d.length*2);
+   for(byte b:d)sb.append(String.format(Locale.ROOT,"%02x",b&255));
+   return sb.toString();
+  }catch(Exception e){return "";}
  }
 
  private static String httpGet(String url,String referer,int timeoutMs)throws IOException{
@@ -650,15 +1474,21 @@ public final class PlaylistImporter {
  }
 
  private static String httpPost(String url,String body,String contentType,String referer,int timeoutMs)throws IOException{
+  Map<String,String> h=new HashMap<>();
+  h.put("User-Agent",BiliClient.CHROME_UA);
+  h.put("Content-Type",contentType);
+  if(referer!=null)h.put("Referer",referer);
+  return httpPostWithHeaders(url,body,h,timeoutMs);
+ }
+
+ private static String httpPostWithHeaders(String url,String body,Map<String,String> headers,int timeoutMs)throws IOException{
   HttpURLConnection c=null;
   try{
    byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
    c=(HttpURLConnection)new URL(url).openConnection();
    c.setRequestMethod("POST");c.setDoOutput(true);
    c.setConnectTimeout(timeoutMs);c.setReadTimeout(timeoutMs);
-   c.setRequestProperty("User-Agent",BiliClient.CHROME_UA);
-   c.setRequestProperty("Content-Type",contentType);
-   if(referer!=null)c.setRequestProperty("Referer",referer);
+   for(Map.Entry<String,String> e:headers.entrySet())c.setRequestProperty(e.getKey(),e.getValue());
    try(OutputStream os=c.getOutputStream()){os.write(bytes);}
    int code=c.getResponseCode();
    if(code<200 || code>=300)throw new IOException("HTTP "+code);
@@ -667,11 +1497,16 @@ public final class PlaylistImporter {
  }
 
  private static String readUtf8(InputStream in)throws IOException{
+  return readUtf8Limited(in,10*1024*1024);
+ }
+
+ private static String readUtf8Limited(InputStream in,int maxBytes)throws IOException{
   ByteArrayOutputStream out=new ByteArrayOutputStream();
   byte[] buf=new byte[8192];int n;
   while((n=in.read(buf))!=-1){
-   out.write(buf,0,n);
-   if(out.size()>10*1024*1024)throw new IOException("歌单响应过大");
+   int take=Math.min(n,maxBytes-out.size());
+   if(take>0)out.write(buf,0,take);
+   if(out.size()>=maxBytes)break;
   }
   return out.toString("UTF-8");
  }
