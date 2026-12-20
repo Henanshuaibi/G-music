@@ -269,13 +269,14 @@ public final class UsbExclusive {
   boolean btNow=(uacSession==null || !uacSession.healthy()) && hasBluetoothOutput(audio);
   String btLabel=btNow?bluetoothName(audio):"";
   b.append("【当前音源】").append(currentSpec==null?SourceSpec.UNKNOWN.detail():currentSpec.detail()).append("\n");
+  b.append("【B站无损】").append(BiliClient.hasUserSessdata(context)?"已填 SESSDATA（优先直拉 24bit/96kHz Hi-Res FLAC）":"游客模式（多为 128–204k AAC；下方填 SESSDATA 可解锁真无损）").append("\n");
   if(telemetry!=null && !telemetry.isEmpty())b.append("【实时监测】").append(telemetry).append("\n");
   b.append("【解码引擎】").append(uacSession!=null && uacSession.healthy()?"UAC 原生硬件等时直驱 + 64bit 双精度管线":(hires?"Hi-Res 32bit 浮点直出 + 64bit 管线":"系统 MediaPlayer 兼容引擎"));
   if(engineDetail!=null && !engineDetail.isEmpty())b.append("（").append(engineDetail).append("）");
   b.append("\n");
   int osMode=oversampleMode(context),fltMode=filterMode(context);
   b.append("【升频滤波】").append(osMode==OVERSAMPLE_OFF?"关闭（原生采样率 Bit-Perfect）":((osMode==OVERSAMPLE_4X?"4x":"2x")+" 整数倍升频 · "+FILTER_NAMES[fltMode])).append("\n");
-  b.append("【母带调音】").append(btNow && btEnhance(context) && dsp.eqPreset==0?("蓝牙智能增强已激活（"+btLabel+"）"+(dsp.shortTag().isEmpty()?"":" + "+dsp.shortTag())):(HiFiDsp.PROFILE_NAMES[HiFiDsp.activeProfile(context)]+" · "+(dsp.isBitPerfectBypass()?"纯 Bit-Perfect 源码直通":dsp.shortTag()))).append("\n");
+  b.append("【声学引擎】").append(btNow && btEnhance(context) && dsp.eqPreset==0 && dsp.convolver==0?("蓝牙智能增强已激活（"+btLabel+"）"+(dsp.shortTag().isEmpty()?"":" + "+dsp.shortTag())):(HiFiDsp.PROFILE_NAMES[HiFiDsp.activeProfile(context)]+" · "+(dsp.isBitPerfectBypass()?"纯 Bit-Perfect 源码直通":dsp.shortTag()))).append("\n");
   if(btNow)b.append("【蓝牙链路】已连接 ").append(btLabel).append(" · 750ms 抗抖动浮点缓冲 + 防编码破音保护\n");
   b.append("【后台保活】").append(bgOk?"电池无限制已放行":"受系统省电限制（请点上方按钮放行）").append(" · ").append(keepFocus?"防抢焦点已开启":"跟随系统焦点");
   if(keepAliveNote!=null && !keepAliveNote.isEmpty())b.append(" · ").append(keepAliveNote);

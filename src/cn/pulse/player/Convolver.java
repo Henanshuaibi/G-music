@@ -1,0 +1,601 @@
+package cn.pulse.player;
+import android.content.*;
+import android.net.Uri;
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.*;
+
+/**
+ * Real-Time Uniformly Partitioned FFT Stereo Convolution Engine (UPOLA).
+ * Supports both diagonal stereo FIR (Target-IEM minimum-phase morphing, tube console, custom .irs/.wav)
+ * and full 2x2 true-stereo binaural acoustic matrix convolution (Studio Monitors HRTF, Concert Hall 3D).
+ */
+public final class Convolver {
+ public static final int PRESET_OFF=0;
+ public static final int PRESET_STUDIO=1;
+ public static final int PRESET_HALL=2;
+ public static final int PRESET_IE200_FLAGSHIP=3;
+ public static final int PRESET_MERMAID_FLAGSHIP=4;
+ public static final int PRESET_TUBE_CONSOLE=5;
+ public static final int PRESET_CUSTOM_IRS=6;
+
+ public static final String[] PRESET_NAMES={
+  "关闭（原生无卷积）",
+  "录音棚近场音箱外化（真 HRTF 推离颅外 · 面前听音箱）",
+  "维也纳级 3D 音乐厅（宏大纵深 · 演唱会 / 大编排神器）",
+  "IE 200 → 旗舰 IE 900 声底变形（1024阶最小相位 FIR）",
+  "TRN 美人鱼 → 旗舰高解析声底变形（1024阶最小相位 FIR）",
+  "甲类胆机 + 模拟母带台声底（厚润丝滑 · 强人声氛围）",
+  "自定义外部脉冲（.irs / .wav · 兼容蝰蛇 / JamesDSP）"
+ };
+ public static final String[] PRESET_SHORT={
+  "关","录音棚音箱","音乐厅3D","IE900声底","美人鱼旗舰","甲类胆机","自定义IRS"
+ };
+
+ public static final int BLOCK=1024;
+ static final int FFT_N=2048;
+ static final int MAX_PARTS=16; // up to 16384 taps (~341ms @ 48kHz)
+ private static final String CUSTOM_IRS_FILE="custom_convolver.irs";
+
+ private static final int[] BIT_REV=new int[FFT_N];
+ private static final double[] COS_TBL=new double[FFT_N/2];
+ private static final double[] SIN_TBL=new double[FFT_N/2];
+ static {
+  int bits=Integer.numberOfTrailingZeros(FFT_N);
+  for(int i=0;i<FFT_N;i++)BIT_REV[i]=Integer.reverse(i)>>>(32-bits);
+  for(int i=0;i<FFT_N/2;i++){
+   double a=-2.0*Math.PI*i/FFT_N;
+   COS_TBL[i]=Math.cos(a);SIN_TBL[i]=Math.sin(a);
+  }
+ }
+
+ public static final class Impulse {
+  public final double[] ll,lr,rl,rr;
+  public final boolean trueStereo;
+  public final int length;
+  public Impulse(double[] ll,double[] rr){
+   this.ll=ll;this.rr=rr;this.lr=null;this.rl=null;this.trueStereo=false;
+   this.length=Math.min(MAX_PARTS*BLOCK,Math.max(ll.length,rr.length));
+  }
+  public Impulse(double[] ll,double[] lr,double[] rl,double[] rr){
+   this.ll=ll;this.lr=lr;this.rl=rl;this.rr=rr;this.trueStereo=true;
+   this.length=Math.min(MAX_PARTS*BLOCK,Math.max(Math.max(ll.length,rr.length),Math.max(lr.length,rl.length)));
+  }
+ }
+
+ // External .irs / .wav persistence
+ private static volatile byte[] customIrBytes;
+ private static volatile String customIrName="";
+ private static volatile int customIrVersion=0;
+
+ public static String customIrName(Context c){
+  if(!customIrName.isEmpty())return customIrName;
+  if(c==null)return "";
+  String n=c.getSharedPreferences("playback",0).getString("customIrName","");
+  customIrName=n==null?"":n;
+  return customIrName;
+ }
+ public static int customIrVersion(){return customIrVersion;}
+ public static boolean hasCustomIr(Context c){
+  if(customIrBytes!=null && customIrBytes.length>44)return true;
+  if(c==null)return false;
+  File f=new File(c.getFilesDir(),CUSTOM_IRS_FILE);
+  return f.isFile() && f.length()>44;
+ }
+ public static String importCustomIr(Context c,Uri uri,String displayName)throws Exception{
+  if(c==null || uri==null)throw new IOException("无效的文件路径");
+  ByteArrayOutputStream out=new ByteArrayOutputStream();
+  try(InputStream in=c.getContentResolver().openInputStream(uri)){
+   if(in==null)throw new IOException("无法打开脉冲文件");
+   byte[] buf=new byte[8192];int n;
+   while((n=in.read(buf))>0){
+    out.write(buf,0,n);
+    if(out.size()>4*1024*1024)throw new IOException("脉冲文件过大（上限 4 MB）");
+   }
+  }
+  byte[] raw=out.toByteArray();
+  Impulse probe=parseWavOrIrs(raw,48000);
+  if(probe==null || probe.length<4)throw new IOException("无法识别脉冲格式，请选择标准 WAV / ViPER IRS 文件");
+  File dst=new File(c.getFilesDir(),CUSTOM_IRS_FILE);
+  try(FileOutputStream fos=new FileOutputStream(dst)){fos.write(raw);}
+  String cleanName=(displayName==null || displayName.trim().isEmpty())?"自定义脉冲.irs":displayName.trim();
+  customIrBytes=raw;customIrName=cleanName;customIrVersion++;
+  c.getSharedPreferences("playback",0).edit().putString("customIrName",cleanName).apply();
+  return cleanName+"（"+probe.length+" 阶）";
+ }
+ public static void clearCustomIr(Context c){
+  customIrBytes=null;customIrName="";customIrVersion++;
+  if(c!=null){
+   new File(c.getFilesDir(),CUSTOM_IRS_FILE).delete();
+   c.getSharedPreferences("playback",0).edit().remove("customIrName").apply();
+  }
+ }
+ public static void preloadCustomIr(Context c){
+  if(customIrBytes!=null || c==null)return;
+  File f=new File(c.getFilesDir(),CUSTOM_IRS_FILE);
+  if(!f.isFile() || f.length()<=44 || f.length()>4*1024*1024)return;
+  try(FileInputStream fis=new FileInputStream(f)){
+   byte[] b=new byte[(int)f.length()];int off=0,n;
+   while(off<b.length && (n=fis.read(b,off,b.length-off))>0)off+=n;
+   if(off>44){
+    customIrBytes=b;
+    customIrName=c.getSharedPreferences("playback",0).getString("customIrName","自定义脉冲.irs");
+    customIrVersion++;
+   }
+  }catch(Exception ignored){}
+ }
+
+ // Fast Radix-2 FFT (size N = 2048)
+ static void fft(double[] re,double[] im,boolean inverse){
+  for(int i=0;i<FFT_N;i++){
+   int j=BIT_REV[i];
+   if(i<j){
+    double tr=re[i];re[i]=re[j];re[j]=tr;
+    double ti=im[i];im[i]=im[j];im[j]=ti;
+   }
+  }
+  for(int len=2;len<=FFT_N;len<<=1){
+   int half=len>>1,step=FFT_N/len;
+   for(int i=0;i<FFT_N;i+=len){
+    int idx=0;
+    for(int j=0;j<half;j++){
+     double wr=COS_TBL[idx],wi=inverse?-SIN_TBL[idx]:SIN_TBL[idx];
+     idx+=step;
+     int u=i+j,v=u+half;
+     double vr=re[v]*wr-im[v]*wi;
+     double vi=re[v]*wi+im[v]*wr;
+     re[v]=re[u]-vr;im[v]=im[u]-vi;
+     re[u]+=vr;im[u]+=vi;
+    }
+   }
+  }
+  if(inverse){
+   double inv=1.0/FFT_N;
+   for(int i=0;i<FFT_N;i++){re[i]*=inv;im[i]*=inv;}
+  }
+ }
+
+ /** Parses standard RIFF WAVE / ViPER4Android .irs (16/24/32-bit PCM or 32-bit IEEE Float, mono/stereo). */
+ public static Impulse parseWavOrIrs(byte[] raw,int targetRate){
+  if(raw==null || raw.length<44)return null;
+  if(raw[0]!='R'||raw[1]!='I'||raw[2]!='F'||raw[3]!='F'||raw[8]!='W'||raw[9]!='A'||raw[10]!='V'||raw[11]!='E')return null;
+  ByteBuffer bb=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+  int pos=12,fmtTag=0,ch=0,srcRate=0,bps=0,dataOff=-1,dataLen=0;
+  while(pos+8<=raw.length){
+   int cid=bb.getInt(pos),csz=bb.getInt(pos+4);
+   pos+=8;
+   if(csz<0 || pos+csz>raw.length)csz=Math.max(0,raw.length-pos);
+   if(cid==0x20746d66 && csz>=16){ // "fmt "
+    fmtTag=bb.getShort(pos)&0xffff;
+    ch=bb.getShort(pos+2)&0xffff;
+    srcRate=bb.getInt(pos+4);
+    bps=bb.getShort(pos+14)&0xffff;
+    if(fmtTag==0xfffe && csz>=40)fmtTag=bb.getShort(pos+24)&0xffff;
+   }else if(cid==0x61746164){ // "data"
+    dataOff=pos;dataLen=csz;break;
+   }
+   pos+=csz+(csz&1);
+  }
+  if(dataOff<0 || dataLen<=0 || ch<=0 || srcRate<=0)return null;
+  int bytesPerSample=bps/8;
+  if(bytesPerSample<=0)return null;
+  int frameBytes=bytesPerSample*ch;
+  int totalFrames=dataLen/frameBytes;
+  if(totalFrames<2)return null;
+  int maxRead=Math.min(totalFrames,MAX_PARTS*BLOCK*4);
+  double[] rawL=new double[maxRead],rawR=new double[maxRead];
+  int p=dataOff;
+  for(int f=0;f<maxRead;f++){
+   double l=readSample(raw,p,fmtTag,bps);
+   double r=ch>=2?readSample(raw,p+bytesPerSample,fmtTag,bps):l;
+   rawL[f]=l;rawR[f]=r;
+   p+=frameBytes;
+  }
+  double[] outL,outR;
+  if(targetRate>0 && srcRate!=targetRate){
+   int outLen=Math.max(2,Math.min(MAX_PARTS*BLOCK,(int)Math.round((double)maxRead*targetRate/srcRate)));
+   outL=new double[outLen];outR=new double[outLen];
+   double ratio=(double)srcRate/targetRate;
+   for(int i=0;i<outLen;i++){
+    double sp=i*ratio;int i0=(int)sp,i1=Math.min(maxRead-1,i0+1);double fr=sp-i0;
+    outL[i]=rawL[i0]+(rawL[i1]-rawL[i0])*fr;
+    outR[i]=rawR[i0]+(rawR[i1]-rawR[i0])*fr;
+   }
+  }else{
+   int outLen=Math.min(MAX_PARTS*BLOCK,maxRead);
+   outL=Arrays.copyOf(rawL,outLen);outR=Arrays.copyOf(rawR,outLen);
+  }
+  normalizeStereo(outL,outR,null,null);
+  return new Impulse(outL,outR);
+ }
+
+ private static double readSample(byte[] b,int off,int fmtTag,int bps){
+  if(fmtTag==3 && bps==32){
+   int bits=(b[off]&0xff)|((b[off+1]&0xff)<<8)|((b[off+2]&0xff)<<16)|((b[off+3]&0xff)<<24);
+   float v=Float.intBitsToFloat(bits);
+   return Float.isFinite(v)?Math.max(-2.0,Math.min(2.0,v)):0.0;
+  }
+  if(fmtTag!=1)return 0.0;
+  if(bps==16){
+   short s=(short)((b[off]&0xff)|((b[off+1]&0xff)<<8));
+   return s/32768.0;
+  }
+  if(bps==24){
+   int s=(b[off]&0xff)|((b[off+1]&0xff)<<8)|(b[off+2]<<16);
+   return s/8388608.0;
+  }
+  if(bps==32){
+   int s=(b[off]&0xff)|((b[off+1]&0xff)<<8)|((b[off+2]&0xff)<<16)|(b[off+3]<<24);
+   return s/2147483648.0;
+  }
+  return 0.0;
+ }
+
+ /** Builds a 1024-tap spectral-factored minimum-phase FIR filter matching an arbitrary target dB curve. */
+ public static double[] buildMinPhaseTargetFir(int fs,double[] freqHz,double[] gainDb,int taps){
+  int n=FFT_N,half=n/2;
+  double[] re=new double[n],im=new double[n];
+  for(int k=0;k<=half;k++){
+   double f=(double)k*fs/n;
+   double db=interpLogDb(f,freqHz,gainDb);
+   double mag=Math.pow(10.0,db/20.0);
+   double lm=Math.log(Math.max(mag,1e-4));
+   re[k]=lm;
+   if(k>0 && k<half)re[n-k]=lm;
+  }
+  fft(re,im,true); // real cepstrum
+  for(int i=1;i<half;i++){re[i]*=2.0;im[i]=0;}
+  im[0]=0;im[half]=0;
+  for(int i=half+1;i<n;i++){re[i]=0;im[i]=0;}
+  fft(re,im,false); // analytic log-spectrum
+  for(int k=0;k<n;k++){
+   double em=Math.exp(Math.max(-12.0,Math.min(12.0,re[k])));
+   double ph=im[k];
+   re[k]=em*Math.cos(ph);
+   im[k]=em*Math.sin(ph);
+  }
+  fft(re,im,true);
+  int len=Math.max(64,Math.min(BLOCK,taps));
+  double[] h=new double[len];
+  int fadeStart=(int)(len*0.88);
+  for(int i=0;i<len;i++){
+   double w=i<fadeStart?1.0:0.5*(1.0+Math.cos(Math.PI*(i-fadeStart)/(double)(len-fadeStart)));
+   h[i]=re[i]*w;
+  }
+  // Normalize to midband (500-2500 Hz) unity so vocals never drop in volume when engaging target FIR
+  Arrays.fill(re,0.0);Arrays.fill(im,0.0);
+  System.arraycopy(h,0,re,0,len);
+  fft(re,im,false);
+  int kLo=Math.max(1,(int)Math.round(500.0*n/fs));
+  int kHi=Math.min(half-1,(int)Math.round(2500.0*n/fs));
+  double midSum=0;int midCnt=0;
+  for(int k=kLo;k<=kHi;k++){midSum+=Math.hypot(re[k],im[k]);midCnt++;}
+  double ref=midCnt>0?(midSum/midCnt):1.0;
+  double e=0;for(double v:h)e+=v*v;
+  double rms=Math.sqrt(Math.max(1e-9,e));
+  double scale=1.0/Math.max(ref,rms*0.86);
+  for(int i=0;i<len;i++)h[i]*=scale;
+  return h;
+ }
+
+ private static double interpLogDb(double f,double[] fq,double[] db){
+  if(f<=fq[0])return db[0];
+  int last=fq.length-1;
+  if(f>=fq[last])return db[last];
+  for(int i=0;i<last;i++){
+   if(f>=fq[i] && f<=fq[i+1]){
+    double lf=Math.log(f),l0=Math.log(fq[i]),l1=Math.log(fq[i+1]);
+    double t=(lf-l0)/Math.max(1e-9,l1-l0);
+    return db[i]+(db[i+1]-db[i])*t;
+   }
+  }
+  return 0.0;
+ }
+
+ private static void normalizeStereo(double[] ll,double[] rr,double[] lr,double[] rl){
+  double eL=0,eR=0;
+  for(double v:ll)eL+=v*v;
+  for(double v:rr)eR+=v*v;
+  if(rl!=null)for(double v:rl)eL+=v*v;
+  if(lr!=null)for(double v:lr)eR+=v*v;
+  double norm=Math.sqrt(Math.max(1e-9,0.5*(eL+eR)));
+  double scale=1.0/norm;
+  for(int i=0;i<ll.length;i++)ll[i]*=scale;
+  for(int i=0;i<rr.length;i++)rr[i]*=scale;
+  if(lr!=null)for(int i=0;i<lr.length;i++)lr[i]*=scale;
+  if(rl!=null)for(int i=0;i<rl.length;i++)rl[i]*=scale;
+ }
+
+ private static void onePoleLowPass(double[] x,int fs,double cutoffHz){
+  double a=1.0-Math.exp(-2.0*Math.PI*Math.min(cutoffHz,fs*0.42)/fs);
+  double y=0;
+  for(int i=0;i<x.length;i++){y+=a*(x[i]-y);x[i]=y;}
+ }
+ private static void onePoleHighPass(double[] x,int fs,double cutoffHz){
+  double a=1.0-Math.exp(-2.0*Math.PI*Math.min(cutoffHz,fs*0.42)/fs);
+  double lp=0;
+  for(int i=0;i<x.length;i++){lp+=a*(x[i]-lp);x[i]-=lp;}
+ }
+ private static void addTap(double[] buf,int idx,double amp,int fs,double spreadMs){
+  if(idx<0 || idx>=buf.length)return;
+  buf[idx]+=amp;
+  int sp=Math.max(1,(int)Math.round(fs*spreadMs/1000.0));
+  if(idx+sp<buf.length)buf[idx+sp]+=amp*0.45;
+  if(idx+2*sp<buf.length)buf[idx+2*sp]-=amp*0.18;
+ }
+
+ /** Generates built-in studio-grade acoustic & flagship IEM morphing impulses for the exact playback rate. */
+ public static Impulse buildPreset(int preset,int fs){
+  int rate=Math.max(8000,fs);
+  if(preset==PRESET_CUSTOM_IRS){
+   Impulse custom=parseWavOrIrs(customIrBytes,rate);
+   if(custom!=null)return custom;
+   return null;
+  }
+  if(preset==PRESET_STUDIO){
+   // True 2x2 Binaural Nearfield Studio Monitors: out-of-head loudspeaker staging + treated control room early rays
+   int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*2,(int)Math.round(rate*0.085)));
+   double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
+   // Direct loudspeaker pinna-shaped path (32-tap min-phase +/-30deg azimuth cue)
+   double[] pinna=buildMinPhaseTargetFir(rate,
+    new double[]{30,120,300,900,2200,3400,6500,8200,12000,17000},
+    new double[]{0.8,0.6,0.9,0.2,1.2,2.0,-1.0,-2.4,1.2,0.4},64);
+   for(int i=0;i<pinna.length && i<len;i++){ll[i]+=pinna[i]*0.86;rr[i]+=pinna[i]*0.86;}
+   // Cross-ear HRTF head-shadow + 250us ITD delay (key physical cue pushing soundstage in front of head)
+   int itd=Math.max(1,(int)Math.round(rate*0.00025));
+   double[] cross=new double[Math.min(len,itd+256)];
+   cross[itd]=0.38;
+   onePoleLowPass(cross,rate,1350.0);
+   onePoleLowPass(cross,rate,2600.0);
+   for(int i=0;i<cross.length && i<len;i++){lr[i]+=cross[i];rl[i]+=cross[i];}
+   // Asymmetric treated studio early reflections (desk bounce, side absorbers, ceiling cloud, rear diffuser)
+   double[] lMs={5.3,9.7,14.2,21.5,31.4,43.8,57.2};
+   double[] lAmp={0.145,-0.115,0.092,-0.068,0.048,-0.032,0.020};
+   double[] rMs={5.9,10.6,15.1,22.8,33.1,46.4,60.5};
+   double[] rAmp={0.142,-0.112,0.088,-0.066,0.046,-0.031,0.019};
+   double[] xMs={8.1,16.4,26.3,38.7,51.6};
+   double[] xAmp={0.105,-0.078,0.055,-0.036,0.022};
+   double[] reflL=new double[len],reflR=new double[len],reflXL=new double[len],reflXR=new double[len];
+   for(int i=0;i<lMs.length;i++)addTap(reflL,(int)Math.round(rate*lMs[i]/1000.0),lAmp[i],rate,0.35);
+   for(int i=0;i<rMs.length;i++)addTap(reflR,(int)Math.round(rate*rMs[i]/1000.0),rAmp[i],rate,0.35);
+   for(int i=0;i<xMs.length;i++){
+    addTap(reflXL,(int)Math.round(rate*xMs[i]/1000.0),xAmp[i],rate,0.45);
+    addTap(reflXR,(int)Math.round(rate*(xMs[i]+0.8)/1000.0),xAmp[i],rate,0.45);
+   }
+   onePoleLowPass(reflL,rate,5200.0);onePoleHighPass(reflL,rate,130.0);
+   onePoleLowPass(reflR,rate,5200.0);onePoleHighPass(reflR,rate,130.0);
+   onePoleLowPass(reflXL,rate,3800.0);onePoleHighPass(reflXL,rate,160.0);
+   onePoleLowPass(reflXR,rate,3800.0);onePoleHighPass(reflXR,rate,160.0);
+   for(int i=0;i<len;i++){ll[i]+=reflL[i];rr[i]+=reflR[i];lr[i]+=reflXR[i];rl[i]+=reflXL[i];}
+   normalizeStereo(ll,rr,lr,rl);
+   return new Impulse(ll,lr,rl,rr);
+  }
+  if(preset==PRESET_HALL){
+   // Vienna Concert Hall 3D: focused dry vocal + wide lateral early reflections + silky velvet air-absorbed tail
+   int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*4,(int)Math.round(rate*0.26)));
+   double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
+   ll[0]=0.80;rr[0]=0.80;
+   // Subtle cross-ear staging
+   int itd=Math.max(1,(int)Math.round(rate*0.00027));
+   double[] c0=new double[Math.min(len,itd+200)];c0[itd]=0.22;onePoleLowPass(c0,rate,1600.0);
+   for(int i=0;i<c0.length;i++){lr[i]+=c0[i];rl[i]+=c0[i];}
+   // Lateral early reflections + deterministic velvet diffused tail
+   double[] wetLL=new double[len],wetRR=new double[len],wetLR=new double[len],wetRL=new double[len];
+   double[] erMs={13.5,21.2,29.8,38.4,47.6,56.1};
+   double[] erAmp={0.14,-0.125,0.11,-0.095,0.082,-0.070};
+   for(int i=0;i<erMs.length;i++){
+    int pL=(int)Math.round(rate*erMs[i]/1000.0);
+    int pR=(int)Math.round(rate*(erMs[i]+1.7)/1000.0);
+    if(pL<len)wetLL[pL]+=erAmp[i];
+    if(pR<len)wetRR[pR]+=erAmp[i];
+    int pX=(int)Math.round(rate*(erMs[i]+3.4)/1000.0);
+    if(pX<len){wetLR[pX]+=erAmp[i]*0.72;wetRL[pX]-=erAmp[i]*0.72;}
+   }
+   int startTail=(int)Math.round(rate*0.032);
+   int step=Math.max(8,rate/1800);
+   long seed=0x51a7c0de9e3779b9L;
+   for(int i=startTail;i<len-16;i+=step){
+    seed=seed*6364136223846793005L+1442695040888963407L;
+    int jit=(int)((seed>>>40)&0x7fff)%step;
+    int idx=i+jit;if(idx>=len)break;
+    double tSec=(double)(idx-startTail)/rate;
+    double env=0.055*Math.exp(-tSec*14.5)*(1.0-Math.exp(-tSec*45.0));
+    double fade=(idx>len-rate/25)?((double)(len-idx)/(rate/25.0)):1.0;
+    double s1=((seed&1)==0?1.0:-1.0)*env*fade;
+    double s2=(((seed>>>1)&1)==0?1.0:-1.0)*env*fade;
+    double s3=(((seed>>>2)&1)==0?1.0:-1.0)*env*fade*0.65;
+    double s4=(((seed>>>3)&1)==0?1.0:-1.0)*env*fade*0.65;
+    wetLL[idx]+=s1;wetRR[idx]+=s2;wetLR[idx]+=s3;wetRL[idx]+=s4;
+   }
+   onePoleLowPass(wetLL,rate,4600.0);onePoleHighPass(wetLL,rate,145.0);
+   onePoleLowPass(wetRR,rate,4600.0);onePoleHighPass(wetRR,rate,145.0);
+   onePoleLowPass(wetLR,rate,3900.0);onePoleHighPass(wetLR,rate,165.0);
+   onePoleLowPass(wetRL,rate,3900.0);onePoleHighPass(wetRL,rate,165.0);
+   for(int i=0;i<len;i++){ll[i]+=wetLL[i];rr[i]+=wetRR[i];lr[i]+=wetLR[i];rl[i]+=wetRL[i];}
+   normalizeStereo(ll,rr,lr,rl);
+   return new Impulse(ll,lr,rl,rr);
+  }
+  if(preset==PRESET_IE200_FLAGSHIP){
+   // IE 200 -> Flagship IE 900 / Reference Target: deep tight sub-bass, carved 7.65kHz peak, crisp vocal presence & flagship sparkle
+   double[] h=buildMinPhaseTargetFir(rate,
+    new double[]{25,45,80,180,350,800,1500,2800,4400,6200,7650,9500,12500,16000},
+    new double[]{4.2,3.5,1.8,-1.6,-0.5,0.6,1.6,2.6,2.8,-0.8,-4.8,0.5,3.2,3.6},BLOCK);
+   return new Impulse(h,h.clone());
+  }
+  if(preset==PRESET_MERMAID_FLAGSHIP){
+   // TRN Mermaid -> Flagship Hybrid Target: clean 160Hz bleed, lush vocal center, smooth 5.6k/8.2k BA treble, airy extension
+   double[] h=buildMinPhaseTargetFir(rate,
+    new double[]{28,60,160,320,950,1800,2900,4400,5650,8200,10500,12800,16500},
+    new double[]{2.4,1.0,-3.0,-1.4,2.0,2.4,1.5,-0.6,-4.2,-3.8,0.8,3.4,3.0},BLOCK);
+   return new Impulse(h,h.clone());
+  }
+  if(preset==PRESET_TUBE_CONSOLE){
+   // Class-A Tube Console & Output Transformer voicing: warm low-mid body, liquid vocals, zero digital glare
+   double[] h=buildMinPhaseTargetFir(rate,
+    new double[]{25,55,110,220,600,1150,2400,4200,6500,9800,13000,18000},
+    new double[]{2.2,2.6,2.2,1.2,0.5,2.0,0.4,-1.8,-2.2,1.0,1.4,-1.2},BLOCK);
+   return new Impulse(h,h.clone());
+  }
+  return null;
+ }
+
+ // Instance state for streaming UPOLA convolution
+ private int activePreset=PRESET_OFF,activeRate=0,activeCustomVer=-1;
+ private int numParts=0;
+ private boolean trueStereo=false;
+ private double[][] hLLRe,hLLIm,hRRRe,hRRIm,hLRRe,hLRIm,hRLRe,hRLIm;
+ private double[][] fdlLRe,fdlLIm,fdlRRe,fdlRIm;
+ private int fdlPos=0;
+ private final double[] inL=new double[BLOCK],inR=new double[BLOCK];
+ private final double[] outL=new double[BLOCK],outR=new double[BLOCK];
+ private final double[] ovL=new double[BLOCK],ovR=new double[BLOCK];
+ private final double[] fftRe=new double[FFT_N],fftIm=new double[FFT_N];
+ private final double[] accLRe=new double[FFT_N],accLIm=new double[FFT_N];
+ private final double[] accRRe=new double[FFT_N],accRIm=new double[FFT_N];
+ private int inPos=0;
+ private boolean ready=false;
+
+ public boolean isReady(){return ready;}
+ public int latencyFrames(){return ready?BLOCK:0;}
+
+ public void reset(){
+  Arrays.fill(inL,0.0);Arrays.fill(inR,0.0);
+  Arrays.fill(outL,0.0);Arrays.fill(outR,0.0);
+  Arrays.fill(ovL,0.0);Arrays.fill(ovR,0.0);
+  inPos=0;fdlPos=0;
+  if(fdlLRe!=null){
+   for(int p=0;p<fdlLRe.length;p++){
+    Arrays.fill(fdlLRe[p],0.0);Arrays.fill(fdlLIm[p],0.0);
+    Arrays.fill(fdlRRe[p],0.0);Arrays.fill(fdlRIm[p],0.0);
+   }
+  }
+ }
+
+ public boolean ensurePreset(int preset,int fs){
+  int cv=(preset==PRESET_CUSTOM_IRS)?customIrVersion:-1;
+  if(preset==activePreset && fs==activeRate && cv==activeCustomVer)return ready;
+  activePreset=preset;activeRate=fs;activeCustomVer=cv;
+  if(preset<=PRESET_OFF || fs<=0){ready=false;numParts=0;return false;}
+  Impulse imp=buildPreset(preset,fs);
+  if(imp==null){ready=false;numParts=0;return false;}
+  loadImpulse(imp);
+  return ready;
+ }
+
+ /** Loads an arbitrary Impulse directly (also used in unit tests for exact Dirac/impulse verification). */
+ public void loadImpulse(Impulse imp){
+  if(imp==null || imp.length<=0){ready=false;numParts=0;return;}
+  int parts=Math.min(MAX_PARTS,(imp.length+BLOCK-1)/BLOCK);
+  numParts=parts;
+  trueStereo=imp.trueStereo;
+  hLLRe=new double[parts][FFT_N];hLLIm=new double[parts][FFT_N];
+  hRRRe=new double[parts][FFT_N];hRRIm=new double[parts][FFT_N];
+  if(trueStereo){
+   hLRRe=new double[parts][FFT_N];hLRIm=new double[parts][FFT_N];
+   hRLRe=new double[parts][FFT_N];hRLIm=new double[parts][FFT_N];
+  }else{
+   hLRRe=hLRIm=hRLRe=hRLIm=null;
+  }
+  for(int p=0;p<parts;p++){
+   encodePartition(imp.ll,p,hLLRe[p],hLLIm[p]);
+   encodePartition(imp.rr,p,hRRRe[p],hRRIm[p]);
+   if(trueStereo){
+    encodePartition(imp.lr,p,hLRRe[p],hLRIm[p]);
+    encodePartition(imp.rl,p,hRLRe[p],hRLIm[p]);
+   }
+  }
+  fdlLRe=new double[parts][FFT_N];fdlLIm=new double[parts][FFT_N];
+  fdlRRe=new double[parts][FFT_N];fdlRIm=new double[parts][FFT_N];
+  reset();
+  ready=true;
+ }
+
+ private static void encodePartition(double[] h,int partIdx,double[] outRe,double[] outIm){
+  Arrays.fill(outRe,0.0);Arrays.fill(outIm,0.0);
+  int start=partIdx*BLOCK;
+  int copy=Math.min(BLOCK,Math.max(0,h.length-start));
+  if(copy>0)System.arraycopy(h,start,outRe,0,copy);
+  fft(outRe,outIm,false);
+ }
+
+ private void processBlock(){
+  // Forward FFT of Left input block into FDL slot fdlPos
+  double[] xlRe=fdlLRe[fdlPos],xlIm=fdlLIm[fdlPos];
+  System.arraycopy(inL,0,xlRe,0,BLOCK);
+  Arrays.fill(xlRe,BLOCK,FFT_N,0.0);
+  Arrays.fill(xlIm,0.0);
+  fft(xlRe,xlIm,false);
+
+  // Forward FFT of Right input block into FDL slot fdlPos
+  double[] xrRe=fdlRRe[fdlPos],xrIm=fdlRIm[fdlPos];
+  System.arraycopy(inR,0,xrRe,0,BLOCK);
+  Arrays.fill(xrRe,BLOCK,FFT_N,0.0);
+  Arrays.fill(xrIm,0.0);
+  fft(xrRe,xrIm,false);
+
+  Arrays.fill(accLRe,0.0);Arrays.fill(accLIm,0.0);
+  Arrays.fill(accRRe,0.0);Arrays.fill(accRIm,0.0);
+
+  for(int p=0;p<numParts;p++){
+   int slot=fdlPos-p;if(slot<0)slot+=numParts;
+   double[] sLRe=fdlLRe[slot],sLIm=fdlLIm[slot];
+   double[] sRRe=fdlRRe[slot],sRIm=fdlRIm[slot];
+   double[] llRe=hLLRe[p],llIm=hLLIm[p];
+   double[] rrRe=hRRRe[p],rrIm=hRRIm[p];
+   if(!trueStereo){
+    for(int k=0;k<FFT_N;k++){
+     accLRe[k]+=sLRe[k]*llRe[k]-sLIm[k]*llIm[k];
+     accLIm[k]+=sLRe[k]*llIm[k]+sLIm[k]*llRe[k];
+     accRRe[k]+=sRRe[k]*rrRe[k]-sRIm[k]*rrIm[k];
+     accRIm[k]+=sRRe[k]*rrIm[k]+sRIm[k]*rrRe[k];
+    }
+   }else{
+    double[] lrRe=hLRRe[p],lrIm=hLRIm[p];
+    double[] rlRe=hRLRe[p],rlIm=hRLIm[p];
+    for(int k=0;k<FFT_N;k++){
+     accLRe[k]+=(sLRe[k]*llRe[k]-sLIm[k]*llIm[k])+(sRRe[k]*rlRe[k]-sRIm[k]*rlIm[k]);
+     accLIm[k]+=(sLRe[k]*llIm[k]+sLIm[k]*llRe[k])+(sRRe[k]*rlIm[k]+sRIm[k]*rlRe[k]);
+     accRRe[k]+=(sRRe[k]*rrRe[k]-sRIm[k]*rrIm[k])+(sLRe[k]*lrRe[k]-sLIm[k]*lrIm[k]);
+     accRIm[k]+=(sRRe[k]*rrIm[k]+sRIm[k]*rrRe[k])+(sLRe[k]*lrIm[k]+sLIm[k]*lrRe[k]);
+    }
+   }
+  }
+  fdlPos++;if(fdlPos>=numParts)fdlPos=0;
+
+  // Inverse FFT + Overlap-Add for Left
+  System.arraycopy(accLRe,0,fftRe,0,FFT_N);
+  System.arraycopy(accLIm,0,fftIm,0,FFT_N);
+  fft(fftRe,fftIm,true);
+  for(int i=0;i<BLOCK;i++){
+   outL[i]=fftRe[i]+ovL[i];
+   ovL[i]=fftRe[i+BLOCK];
+  }
+
+  // Inverse FFT + Overlap-Add for Right
+  System.arraycopy(accRRe,0,fftRe,0,FFT_N);
+  System.arraycopy(accRIm,0,fftIm,0,FFT_N);
+  fft(fftRe,fftIm,true);
+  for(int i=0;i<BLOCK;i++){
+   outR[i]=fftRe[i]+ovR[i];
+   ovR[i]=fftRe[i+BLOCK];
+  }
+ }
+
+ /** Processes stereo arrays in-place with constant BLOCK-frame latency and zero chunk-boundary glitches. */
+ public void processStereo(double[] lBuf,double[] rBuf,int frames){
+  if(!ready || frames<=0)return;
+  for(int i=0;i<frames;i++){
+   double curL=lBuf[i],curR=rBuf[i];
+   lBuf[i]=outL[inPos];
+   rBuf[i]=outR[inPos];
+   inL[inPos]=curL;
+   inR[inPos]=curR;
+   inPos++;
+   if(inPos>=BLOCK){
+    processBlock();
+    inPos=0;
+   }
+  }
+ }
+}

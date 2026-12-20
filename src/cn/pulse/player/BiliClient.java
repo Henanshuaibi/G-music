@@ -1,4 +1,5 @@
 package cn.pulse.player;
+import android.content.*;
 import java.io.*;
 import java.net.*;
 import java.util.*;
@@ -7,14 +8,53 @@ public final class BiliClient {
  public static final String CHROME_UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
  private static volatile String cachedCookie="";
  private static volatile long cookieTimestamp=0L;
+ private static volatile String userSessdata="";
+ private static volatile boolean sessLoaded=false;
 
  public static final class Result {public final ArrayList<PlayerService.Track> parts=new ArrayList<>();public int selected;public String media,mime="video/mp4",pic="";public int expectedMs,bitrateKbps;}
+
+ /** Extracts a clean SESSDATA token from either a raw token or a full browser Cookie header string. */
+ public static String normalizeSessdata(String raw){
+  if(raw==null)return "";
+  String s=raw.trim();
+  if(s.isEmpty())return "";
+  java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)(?:^|[;\\s])SESSDATA\\s*=\\s*([^;\\r\\n\\s]+)").matcher(s);
+  if(m.find())return m.group(1).trim();
+  int semi=s.indexOf(';');if(semi>=0)s=s.substring(0,semi);
+  return s.replaceAll("[\\r\\n\\s]","");
+ }
+ static String composeCookie(String buvidCookie,String sess){
+  String b=buvidCookie==null?"":buvidCookie.trim();
+  String s=normalizeSessdata(sess);
+  if(s.isEmpty())return b;
+  return b.isEmpty()?("SESSDATA="+s):(b+"; SESSDATA="+s);
+ }
+ public static void loadUserSessdata(Context c){
+  if(c==null || sessLoaded)return;
+  sessLoaded=true;
+  String enc=c.getSharedPreferences("bili_auth",0).getString("sessdata_enc","");
+  userSessdata=normalizeSessdata(CloudAccount.decryptLocalSecret(enc));
+ }
+ public static void setUserSessdata(Context c,String raw){
+  String clean=normalizeSessdata(raw);
+  userSessdata=clean;sessLoaded=true;cookieTimestamp=0L;
+  if(c!=null){
+   SharedPreferences.Editor ed=c.getSharedPreferences("bili_auth",0).edit();
+   if(clean.isEmpty())ed.remove("sessdata_enc");
+   else ed.putString("sessdata_enc",CloudAccount.encryptLocalSecret(clean));
+   ed.apply();
+  }
+ }
+ public static boolean hasUserSessdata(Context c){
+  if(!sessLoaded && c!=null)loadUserSessdata(c);
+  return !userSessdata.isEmpty();
+ }
 
  public static Map<String,String> headers(){
   Map<String,String> h=new HashMap<>();
   h.put("Referer","https://www.bilibili.com/");
   h.put("User-Agent",CHROME_UA);
-  String ck=cachedCookie;
+  String ck=composeCookie(cachedCookie,userSessdata);
   if(!ck.isEmpty())h.put("Cookie",ck);
   return h;
  }
@@ -45,7 +85,7 @@ public final class BiliClient {
  private static JSONObject request(String address,int timeoutMs)throws Exception{
   Exception last=null;
   for(int attempt=0;attempt<2;attempt++){
-   String cookie=ensureCookie(attempt>0);
+   String cookie=composeCookie(ensureCookie(attempt>0),userSessdata);
    HttpURLConnection c=(HttpURLConnection)new URL(address).openConnection();
    c.setConnectTimeout(timeoutMs);c.setReadTimeout(timeoutMs);
    c.setRequestProperty("User-Agent",CHROME_UA);
@@ -131,7 +171,7 @@ public final class BiliClient {
   }
   if(!found)throw new IOException("视频分集已失效");result.selected=wantedCid==null?page:0;
   PlayerService.Track selected=result.parts.get(result.selected);String cid=selected.url.substring(selected.url.indexOf("?cid=")+5);result.expectedMs=selected.expectedMs;
-  JSONObject media=request("https://api.bilibili.com/x/player/playurl?bvid="+bv+"&cid="+cid+"&qn=120&fnval=4048&fourk=1");
+  JSONObject media=request("https://api.bilibili.com/x/player/playurl?bvid="+bv+"&cid="+cid+"&qn=127&fnval=4048&fourk=1");
   if(media.optInt("is_preview",0)!=0)throw new IOException("该视频仅提供试看，请选择公开视频");
   if(result.expectedMs>0 && media.optLong("timelength")>0 && media.optLong("timelength")+5000<result.expectedMs)throw new IOException("音源时长与分集不符，已停止加载，请换一个结果");
   JSONObject dash=media.optJSONObject("dash");

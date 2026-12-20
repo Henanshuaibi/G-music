@@ -665,6 +665,120 @@ public final class UsbExclusiveCheck {
   float[] silTest=new float[400];silTest[200]=0.01f;silTest[201]=-0.01f;
   expect(HiResPlayer.findFirstAudibleSample(silTest,0,silTest.length,2,0.0008f)==200,"silence detector finds exact onset frame");
 
-  System.out.println("PASS: v0.50 Ultimate Audiophile (Play-from-RAM, 10-band PEQ/AutoEQ, ISO 226 Night Loudness, A/B Bypass, 32-Tap Min-Phase, 5th-order Lipshitz, UAC 16.16+5ms Fade), Multi-Platform Importer, CloudAccount CRDT+Keystore");
+  // 0.60 Dramatic Sound Engine: 2x2 Partitioned FFT Convolver, Target IEM Min-Phase FIR, WAV/IRS loader, Transient Shaper, MaxxBass Harmonics, Makeup+Limiter, Bili SESSDATA
+  Convolver conv=new Convolver();
+  double[] dirac=new double[Convolver.BLOCK];dirac[0]=1.0;
+  conv.loadImpulse(new Convolver.Impulse(dirac,dirac.clone()));
+  int totalF=3100;
+  double[] refL=new double[totalF],refR=new double[totalF];
+  for(int f=0;f<totalF;f++){refL[f]=0.6*Math.sin(2.0*Math.PI*630.0*f/48000.0);refR[f]=0.4*Math.cos(2.0*Math.PI*1100.0*f/48000.0);}
+  double[] cL=refL.clone(),cR=refR.clone();
+  // Process in awkward non-power-of-2 chunk sizes to verify zero boundary glitches
+  double[] chunk1L=Arrays.copyOfRange(cL,0,777),chunk1R=Arrays.copyOfRange(cR,0,777);
+  conv.processStereo(chunk1L,chunk1R,777);
+  double[] chunk2L=Arrays.copyOfRange(cL,777,totalF),chunk2R=Arrays.copyOfRange(cR,777,totalF);
+  conv.processStereo(chunk2L,chunk2R,totalF-777);
+  System.arraycopy(chunk1L,0,cL,0,777);System.arraycopy(chunk2L,0,cL,777,totalF-777);
+  System.arraycopy(chunk1R,0,cR,0,777);System.arraycopy(chunk2R,0,cR,777,totalF-777);
+  double diracErr=0;
+  for(int f=Convolver.BLOCK;f<totalF;f++){
+   diracErr=Math.max(diracErr,Math.abs(cL[f]-refL[f-Convolver.BLOCK]));
+   diracErr=Math.max(diracErr,Math.abs(cR[f]-refR[f-Convolver.BLOCK]));
+  }
+  expect(diracErr<1e-6,"UPOLA FFT Convolver reproduces Dirac delta with <1e-6 accuracy across arbitrary chunks: "+diracErr);
+
+  // Verify 2x2 True-Stereo Studio Monitors HRTF cross-ear projection
+  expect(conv.ensurePreset(Convolver.PRESET_STUDIO,48000),"Studio Monitors 2x2 HRTF preset builds cleanly");
+  double[] stL=new double[4096],stR=new double[4096];
+  for(int f=0;f<4096;f++){stL[f]=0.5*Math.sin(2.0*Math.PI*400.0*f/48000.0);stR[f]=0.0;}
+  conv.processStereo(stL,stR,4096);
+  double stRightEnergy=0;for(int f=2048;f<4096;f++)stRightEnergy+=Math.abs(stR[f]);
+  expect(stRightEnergy/2048.0>0.06,"Studio Monitors 2x2 true-stereo HRTF feeds physical binaural cue to opposite ear: "+(stRightEnergy/2048.0));
+
+  // Verify Concert Hall 3D impulse tail decay
+  Convolver.Impulse hallImp=Convolver.buildPreset(Convolver.PRESET_HALL,48000);
+  double hallEarly=0,hallLate=0;
+  for(int i=0;i<100;i++)hallEarly+=hallImp.ll[i]*hallImp.ll[i];
+  for(int i=2400;i<8000;i++)hallLate+=hallImp.ll[i]*hallImp.ll[i]+hallImp.rl[i]*hallImp.rl[i];
+  expect(hallImp.trueStereo && hallEarly>0.3 && hallLate>0.005 && hallLate<hallEarly,"Concert Hall 3D has crisp direct focus and rich decaying stereo tail");
+
+  // Verify IE 200 -> Flagship IE 900 Min-Phase Target FIR frequency shaping (45Hz lift & 7.65kHz peak carving)
+  Convolver.Impulse ie900Imp=Convolver.buildPreset(Convolver.PRESET_IE200_FLAGSHIP,48000);
+  double g45=firMagAt(ie900Imp.ll,48000,45.0),g1k=firMagAt(ie900Imp.ll,48000,1000.0),g7k6=firMagAt(ie900Imp.ll,48000,7650.0);
+  expect(g45/g1k>1.25 && g7k6/g1k<0.65,"IE 200 -> Flagship IE 900 1024-tap min-phase FIR lifts sub-bass and carves 7.65kHz peak: "+g45+"/"+g1k+"/"+g7k6);
+
+  // Verify external WAV/.irs loader & automatic sample-rate resampling (44.1k -> 48k)
+  byte[] fakeWav=buildTestWav16(44100,256);
+  Convolver.Impulse parsedIr=Convolver.parseWavOrIrs(fakeWav,48000);
+  expect(parsedIr!=null && parsedIr.length>=275 && parsedIr.length<=282,"External WAV/IRS loader parses 16-bit stereo RIFF and resamples 44.1k->48k cleanly");
+
+  // Verify Dual-Envelope Multiband Transient Designer ("揭纱开窗") boosts sudden attack while leaving steady state clean
+  HiFiDsp.Processor v60Dsp=new HiFiDsp.Processor();
+  HiFiDsp.Config clarCfg=new HiFiDsp.Config(0,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY,0,2,0,false);
+  float[] trBuf=new float[24000*2];
+  for(int f=0;f<24000;f++){
+   double amp=(f<4800)?0.02:0.30;
+   float s=(float)(amp*Math.sin(2.0*Math.PI*2200.0*f/48000.0));
+   trBuf[f*2]=s;trBuf[f*2+1]=s;
+  }
+  v60Dsp.process(trBuf,0,trBuf.length,2,48000,clarCfg,false,true,1.0f);
+  double attackPk=0,sustainPk=0;
+  for(int f=4800;f<5300;f++)attackPk=Math.max(attackPk,Math.abs(trBuf[f*2]));
+  for(int f=20000;f<23500;f++)sustainPk=Math.max(sustainPk,Math.abs(trBuf[f*2]));
+  expect(attackPk>0.44 && sustainPk<0.36,"Transient Designer dramatically sharpens sudden attack while leaving steady tone clean: attack="+attackPk+" sustain="+sustainPk);
+
+  // Verify Psychoacoustic Sub-Bass Harmonic Synthesizer (MaxxBass) generates clean 2nd/3rd harmonics from 50Hz fundamental
+  HiFiDsp.Config subCfg=new HiFiDsp.Config(0,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY,0,0,2,false);
+  float[] subBuf=new float[16384*2];
+  for(int f=0;f<16384;f++){float s=(float)(0.30*Math.sin(2.0*Math.PI*50.0*f/48000.0));subBuf[f*2]=s;subBuf[f*2+1]=s;}
+  v60Dsp.reset();v60Dsp.process(subBuf,0,subBuf.length,2,48000,subCfg,false,true,1.0f);
+  double h100=dftAmp(subBuf,8192,8192,48000,100.0),h150=dftAmp(subBuf,8192,8192,48000,150.0),h1k=dftAmp(subBuf,8192,8192,48000,1000.0);
+  expect((h100+h150)>0.015 && h1k<0.002,"MaxxBass synthesizer generates clean 100/150Hz sub-bass harmonics without polluting 1kHz vocals: h100="+h100+" h150="+h150+" h1k="+h1k);
+
+  // Verify Auto Loudness Makeup + Peak Limiter prevents volume drop on EQ and guarantees zero clipping on 0 dBFS full-stack
+  HiFiDsp.Config hotFull=new HiFiDsp.Config(1,1,3,2,2,false,0,2,0,0,true,true,false,autoPre,Convolver.PRESET_IE200_FLAGSHIP,2,2,true);
+  float[] hotBuf=new float[8192*2];
+  for(int f=0;f<8192;f++){float s=(float)(0.96*Math.sin(2.0*Math.PI*1000.0*f/48000.0));hotBuf[f*2]=s;hotBuf[f*2+1]=s;}
+  v60Dsp.reset();v60Dsp.process(hotBuf,0,hotBuf.length,2,48000,hotFull,false,false,1.0f);
+  double maxOut=0;for(float v:hotBuf)maxOut=Math.max(maxOut,Math.abs(v));
+  expect(maxOut<0.9999 && maxOut>0.55,"Loudness Makeup + Peak Limiter keeps full-stack hot master completely clip-free and full-bodied: max="+maxOut);
+
+  // Verify Instant A/B bypass remains 100% bit-identical even with all v0.60 engines active
+  float[] ab60=hotBuf.clone();
+  HiFiDsp.setAbBypass(true);
+  try{
+   v60Dsp.reset();v60Dsp.process(ab60,0,ab60.length,2,48000,hotFull,true,false,0.20f);
+   expect(Arrays.equals(hotBuf,ab60),"A/B bypass stays 100% bit-identical with all v0.60 engines enabled");
+  }finally{HiFiDsp.setAbBypass(false);}
+
+  // Verify BiliClient SESSDATA extraction & cookie composition
+  expect("abc%2C123".equals(BiliClient.normalizeSessdata("buvid3=X; SESSDATA=abc%2C123; bili_jct=Y")),"BiliClient extracts SESSDATA cleanly from full browser cookie");
+  expect("buvid3=X; SESSDATA=abc%2C123".equals(BiliClient.composeCookie("buvid3=X","SESSDATA=abc%2C123")),"BiliClient composes merged Bilibili cookie cleanly");
+
+  System.out.println("PASS: v0.60 Flagship Acoustic Engine (2x2 UPOLA FFT Convolver + IRS/WAV Loader + Target IEM FIR + Transient Designer + MaxxBass Harmonics + Auto Loudness Makeup/Limiter + Bili SESSDATA)");
+ }
+ private static double firMagAt(double[] h,int fs,double freq){
+  double re=0,im=0,w=2.0*Math.PI*freq/fs;
+  for(int i=0;i<h.length;i++){re+=h[i]*Math.cos(w*i);im-=h[i]*Math.sin(w*i);}
+  return Math.hypot(re,im);
+ }
+ private static double dftAmp(float[] interleavedStereo,int startFrame,int count,int fs,double freq){
+  double re=0,im=0,w=2.0*Math.PI*freq/fs;
+  for(int i=0;i<count;i++){
+   double x=interleavedStereo[(startFrame+i)*2];
+   re+=x*Math.cos(w*i);im-=x*Math.sin(w*i);
+  }
+  return 2.0*Math.hypot(re,im)/count;
+ }
+ private static byte[] buildTestWav16(int rate,int frames){
+  int dataSz=frames*4;
+  byte[] b=new byte[44+dataSz];
+  java.nio.ByteBuffer bb=java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+  bb.put("RIFF".getBytes()).putInt(36+dataSz).put("WAVE".getBytes())
+    .put("fmt ".getBytes()).putInt(16).putShort((short)1).putShort((short)2).putInt(rate).putInt(rate*4).putShort((short)4).putShort((short)16)
+    .put("data".getBytes()).putInt(dataSz);
+  bb.putShort((short)16000).putShort((short)16000);
+  for(int f=1;f<frames;f++){short v=(short)(8000*Math.exp(-f/30.0));bb.putShort(v).putShort(v);}
+  return b;
  }
 }
