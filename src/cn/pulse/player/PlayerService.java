@@ -114,6 +114,16 @@ public class PlayerService extends Service {
   if(!source.equals(coverTrackUrl)){currentCover=null;coverTrackUrl="";}
   reloadLyrics();reloadCover();
   if(source.startsWith("yt:")){
+   PreResolved pre=takePreResolved(source);
+   if(pre!=null){
+    if(pre.ytResult!=null && (curTrack.title.startsWith("YouTube 视频") || curTrack.expectedMs<=0)){
+     Track enriched=new Track(pre.ytResult.title,"YouTube · "+pre.ytResult.author,"yt:"+pre.ytResult.videoId,pre.ytResult.expectedMs);
+     tracks.set(index,enriched);favorites.refresh(enriched);persistQueue();reloadLyrics();reloadCover();
+     savedDuration=Math.max(savedDuration,pre.ytResult.expectedMs);
+    }
+    setSource(ticket,target,pre.mediaUrl,pre.headers,pre.bitrateKbps);
+    return;
+   }
    status="正在读取油管音频…";update();
    resolver.execute(()->{
     try{
@@ -125,7 +135,7 @@ public class PlayerService extends Service {
        tracks.set(index,enriched);favorites.refresh(enriched);persistQueue();reloadLyrics();reloadCover();
        savedDuration=Math.max(savedDuration,res.expectedMs);
       }
-      setSource(ticket,target,res.media,res.headers);
+      setSource(ticket,target,res.media,res.headers,res.bitrateKbps);
      });
     }catch(Exception ytErr){
      String q=YtClient.crossSourceQuery(curTrack);
@@ -140,7 +150,7 @@ public class PlayerService extends Service {
          if(ticket!=generation || player!=target)return;
          crossSourceFallback=true;
          if(audio!=null)android.widget.Toast.makeText(PlayerService.this,"当前未连油管，已自动切 B站音源播放",android.widget.Toast.LENGTH_SHORT).show();
-         setSource(ticket,target,bres.media,BiliClient.headers());
+         setSource(ticket,target,bres.media,BiliClient.headers(),bres.bitrateKbps);
         });
         return;
        }
@@ -150,6 +160,16 @@ public class PlayerService extends Service {
     }
    });
   }else if(source.startsWith("bili:") || source.startsWith("bili-link:")){
+   PreResolved pre=takePreResolved(source);
+   if(pre!=null && (pre.biliResult==null || pre.biliResult.parts.size()==1)){
+    if(pre.biliResult!=null && !pre.biliResult.parts.isEmpty()){
+     int at=index;tracks.remove(at);tracks.addAll(at,pre.biliResult.parts);index=at+pre.biliResult.selected;favorites.refresh(current());persistQueue();
+     if(pre.biliResult.pic!=null && !pre.biliResult.pic.isEmpty() && current()!=null)CoverArt.rememberCoverUrl(PlayerService.this,current().url,pre.biliResult.pic);
+     reloadLyrics();reloadCover();
+    }
+    setSource(ticket,target,pre.mediaUrl,pre.headers,pre.bitrateKbps);
+    return;
+   }
    status="正在读取 B站分集…";update();
    resolver.execute(()->{
     try{
@@ -159,7 +179,7 @@ public class PlayerService extends Service {
       int at=index;tracks.remove(at);tracks.addAll(at,result.parts);index=at+result.selected;favorites.refresh(current());persistQueue();
       if(result.pic!=null && !result.pic.isEmpty() && current()!=null)CoverArt.rememberCoverUrl(PlayerService.this,current().url,result.pic);
       reloadLyrics();reloadCover();
-      setSource(ticket,target,result.media,BiliClient.headers());
+      setSource(ticket,target,result.media,BiliClient.headers(),result.bitrateKbps);
      });
     }catch(Exception biliErr){
      String q=YtClient.crossSourceQuery(curTrack);
@@ -174,7 +194,7 @@ public class PlayerService extends Service {
          if(ticket!=generation || player!=target)return;
          crossSourceFallback=true;
          if(audio!=null)android.widget.Toast.makeText(PlayerService.this,"当前 B站受限，已自动切油管音源播放",android.widget.Toast.LENGTH_SHORT).show();
-         setSource(ticket,target,yres.media,yres.headers);
+         setSource(ticket,target,yres.media,yres.headers,yres.bitrateKbps);
         });
         return;
        }
@@ -184,6 +204,12 @@ public class PlayerService extends Service {
     }
    });
   }else if(source.startsWith("auto:")){
+   PreResolved pre=takePreResolved(source);
+   if(pre!=null){
+    if(!pre.picUrl.isEmpty())reloadCover();
+    setSource(ticket,target,pre.mediaUrl,pre.headers,pre.bitrateKbps);
+    return;
+   }
    status=PlaylistImporter.getCachedSource(this,source).isEmpty()?"正在双源匹配原版音轨…":"正在载入已匹配音源…";update();
    resolver.execute(()->{
     try{
@@ -191,13 +217,13 @@ public class PlayerService extends Service {
      main.post(()->{
       if(ticket!=generation || player!=target)return;
       if(!rm.picUrl.isEmpty())reloadCover();
-      setSource(ticket,target,rm.mediaUrl,rm.headers);
+      setSource(ticket,target,rm.mediaUrl,rm.headers,rm.bitrateKbps);
      });
     }catch(Exception err){
      main.post(()->loadError(ticket,err.getMessage()==null?"未能匹配到可播音源，可在歌词页点击「换音源」手动挑选":err.getMessage()));
     }
    });
-  }else setSource(ticket,target,source,new HashMap<>());
+  }else setSource(ticket,target,source,new HashMap<>(),0);
  }
  public void bindAutoSource(String autoUrl,String resolvedUrl){
   if(!PlaylistImporter.isAutoSource(autoUrl) || resolvedUrl==null || resolvedUrl.isEmpty())return;
@@ -240,22 +266,28 @@ public class PlayerService extends Service {
   savedPosition=clampPosition(savedPosition);
   if(savedPosition>0)issueSeek();else startWhenReady();savePlayback();
  }
- private void setSource(int ticket,AudioPlayer target,String source,Map<String,String> headers){
+ private void setSource(int ticket,AudioPlayer target,String source,Map<String,String> headers){setSource(ticket,target,source,headers,0);}
+ private void setSource(int ticket,AudioPlayer target,String source,Map<String,String> headers,int bitrateKbps){
   if(ticket!=generation)return;
+  if(target instanceof HiResPlayer)((HiResPlayer)target).setBitrateHint(bitrateKbps);
   if(audio!=null && UsbExclusive.enabled(this)){
    uacOpening=true;status="正在准备 USB 硬件独占…";update();
    final boolean hiRes=target instanceof HiResPlayer;
+   final int osMode=UsbExclusive.oversampleMode(this);
    resolver.execute(()->{
     UsbExclusive.SourceSpec spec=cachedOrProbe(source,headers);
+    if(spec.bitrateKbps<=0 && bitrateKbps>0)spec=new UsbExclusive.SourceSpec(spec.codec,spec.sampleRate,spec.bitDepth,spec.channels,bitrateKbps,spec.lossless);
     UsbDacDriver.Session uac=null;UsbExclusive.Target sysTarget=null;String msg="";
     try{
      if(hiRes && UsbDacDriver.isNativeReady()){
+      int wantRate=UsbDacDriver.desiredOutputRate(spec.sampleRate,osMode);
+      int wantBits=osMode>0?Math.max(24,spec.bitDepth):spec.bitDepth;
       synchronized(uacLock){
-       if(uacSession!=null && uacSession.matches(spec.sampleRate,spec.bitDepth)){uac=uacSession;msg=uac.summary;}
+       if(uacSession!=null && uacSession.matches(wantRate,wantBits)){uac=uacSession;msg=uac.summary;}
        else{
         if(uacSession!=null){uacSession.close(false);uacSession=null;}
         String[] outMsg=new String[1];
-        uac=UsbDacDriver.openSession(this,spec.sampleRate,spec.bitDepth,outMsg);
+        uac=UsbDacDriver.openSession(this,spec.sampleRate,spec.bitDepth,osMode,outMsg);
         uacSession=uac;if(outMsg[0]!=null)msg=outMsg[0];
        }
       }
@@ -265,18 +297,20 @@ public class PlayerService extends Service {
       if(msg.isEmpty())msg=sysTarget.status;
      }
     }finally{uacOpening=false;}
+    final UsbExclusive.SourceSpec finalSpec=spec;
     final UsbDacDriver.Session chosenUac=uac;final UsbExclusive.Target chosenSys=sysTarget;final String chosenMsg=msg;
     final float initUacGain=(chosenUac!=null && chosenUac.healthy())
      ?chosenUac.applyVolume(UsbExclusive.uacVolume(this),UsbExclusive.uacHwVolume(this))
      :UsbExclusive.uacGain(UsbExclusive.uacVolume(this));
     main.post(()->{
      if(ticket!=generation || player!=target){syncPowerLocks();return;}
-     sourceSpec=spec;usbStatus=chosenMsg;
+     sourceSpec=finalSpec;usbStatus=chosenMsg;
      usbBitPerfectActive=(chosenUac!=null && chosenUac.healthy())||(chosenSys!=null && chosenSys.bitPerfect());
      syncVolumeRouting();
      if(target instanceof HiResPlayer){
       HiResPlayer hp=(HiResPlayer)target;
       hp.setUacGain(initUacGain);
+      hp.setBitrateHint(bitrateKbps);
       hp.setDspConfig(HiFiDsp.load(this));
       hp.setSleepGain(currentSleepGain);
       if(chosenUac!=null)hp.setUacSession(chosenUac);else hp.setUsbTarget(chosenSys);
@@ -289,7 +323,12 @@ public class PlayerService extends Service {
   usbBitPerfectActive=false;syncVolumeRouting();
   openSource(ticket,target,source,headers);
   if(audio!=null && !(target instanceof HiResPlayer)){
-   resolver.execute(()->{UsbExclusive.SourceSpec spec=UsbExclusive.probe(this,source,headers);main.post(()->{if(ticket!=generation || player!=target)return;sourceSpec=spec;update();});});
+   resolver.execute(()->{
+    UsbExclusive.SourceSpec spec=UsbExclusive.probe(this,source,headers);
+    if(spec.bitrateKbps<=0 && bitrateKbps>0)spec=new UsbExclusive.SourceSpec(spec.codec,spec.sampleRate,spec.bitDepth,spec.channels,bitrateKbps,spec.lossless);
+    final UsbExclusive.SourceSpec s=spec;
+    main.post(()->{if(ticket!=generation || player!=target)return;sourceSpec=s;update();});
+   });
   }
  }
  private final Object uacLock=new Object();
@@ -552,21 +591,79 @@ public class PlayerService extends Service {
   if(source!=null && s!=UsbExclusive.SourceSpec.UNKNOWN){preProbedUrl=source;preProbedSpec=s;}
   return s;
  }
+ private static final class PreResolved {
+  final String mediaUrl,picUrl;
+  final Map<String,String> headers;
+  final int bitrateKbps;
+  final long expiresAtElapsed;
+  final BiliClient.Result biliResult;
+  final YtClient.Result ytResult;
+  PreResolved(String mediaUrl,Map<String,String> headers,int bitrateKbps,String picUrl,BiliClient.Result br,YtClient.Result yr,long ttlMs){
+   this.mediaUrl=mediaUrl;this.headers=headers==null?Collections.emptyMap():new HashMap<>(headers);
+   this.bitrateKbps=bitrateKbps;this.picUrl=picUrl==null?"":picUrl;
+   this.biliResult=br;this.ytResult=yr;
+   this.expiresAtElapsed=SystemClock.elapsedRealtime()+ttlMs;
+  }
+ }
+ private final Map<String,PreResolved> preResolvedCache=Collections.synchronizedMap(new LinkedHashMap<>());
+ private PreResolved takePreResolved(String trackUrl){
+  if(trackUrl==null)return null;
+  PreResolved p=preResolvedCache.remove(trackUrl);
+  if(p==null || SystemClock.elapsedRealtime()>p.expiresAtElapsed)return null;
+  return p;
+ }
+ private void putPreResolved(String trackUrl,PreResolved p){
+  if(trackUrl==null || p==null)return;
+  synchronized(preResolvedCache){
+   if(preResolvedCache.size()>=4){
+    Iterator<String> it=preResolvedCache.keySet().iterator();
+    if(it.hasNext()){it.next();it.remove();}
+   }
+   preResolvedCache.put(trackUrl,p);
+  }
+ }
  private void preProbeNext(){
   if(audio==null || tracks.size()<2 || playbackMode==1)return;
   int dur=duration(),pos=position();
-  if(dur<=0 || dur-pos>12000)return;
+  if(dur<=0 || dur-pos>15000)return;
   int nextIdx=PlaybackOrder.choose(tracks.size(),index,playbackMode,1,true,selectionRandom);
   if(nextIdx<0 || nextIdx>=tracks.size())return;
   final Track nextTrack=tracks.get(nextIdx);
   final String nextUrl=nextTrack.url;
   if(nextUrl==null || nextUrl.equals(preProbedUrl))return;
+  preProbedUrl=nextUrl;
   if(nextUrl.startsWith("auto:")){
-   preProbedUrl=nextUrl;
-   resolver.execute(()->PlaylistImporter.preResolveSilent(this,nextTrack));
+   resolver.execute(()->{
+    try{
+     PlaylistImporter.ResolvedMedia rm=PlaylistImporter.resolveAutoTrack(this,nextTrack,false);
+     putPreResolved(nextUrl,new PreResolved(rm.mediaUrl,rm.headers,rm.bitrateKbps,rm.picUrl,null,null,120000L));
+    }catch(Exception ignored){}
+   });
    return;
   }
-  if(nextUrl.startsWith("bili:") || nextUrl.startsWith("bili-link:"))return;
+  if(nextUrl.startsWith("bili:")){
+   resolver.execute(()->{
+    try{
+     BiliClient.Result res=BiliClient.open(nextUrl.substring(5));
+     if(res.parts.size()==1 && res.media!=null){
+      putPreResolved(nextUrl,new PreResolved(res.media,BiliClient.headers(),res.bitrateKbps,res.pic,res,null,120000L));
+     }
+    }catch(Exception ignored){}
+   });
+   return;
+  }
+  if(nextUrl.startsWith("yt:")){
+   resolver.execute(()->{
+    try{
+     YtClient.Result res=YtClient.open(nextUrl);
+     if(res.media!=null){
+      putPreResolved(nextUrl,new PreResolved(res.media,res.headers,res.bitrateKbps,"",null,res,120000L));
+     }
+    }catch(Exception ignored){}
+   });
+   return;
+  }
+  if(nextUrl.startsWith("bili-link:"))return;
   resolver.execute(()->{UsbExclusive.SourceSpec s=UsbExclusive.probe(this,nextUrl,Collections.emptyMap());if(s!=UsbExclusive.SourceSpec.UNKNOWN){preProbedUrl=nextUrl;preProbedSpec=s;}});
  }
 

@@ -27,12 +27,14 @@ public final class UsbDacDriver {
  static native int nativeClaim(int fd,int acIf,int asIf);
  static native int nativeSetAlt(int fd,int asIf,int alt);
  static native void nativeRelease(int fd,int acIf,int asIf);
- static native long nativeOpen(int fd,int epOut,int epFbIn,int sampleRate,int frameBytes,int maxPktBytes,int packetsPerSec);
+ static native long nativeOpen(int fd,int epOut,int epFbIn,int sampleRate,int frameBytes,int maxPktBytes,int packetsPerSec,int fbBaseHz,int channels,boolean isFloat);
  static native int nativeWrite(long handle,byte[] data,int offsetBytes,int frames);
  static native void nativeSetPlaying(long handle,boolean play);
  static native void nativeFlush(long handle);
  static native long nativePlayedFrames(long handle);
  static native int nativeBufferedFrames(long handle);
+ static native long nativeUnderruns(long handle);
+ static native int nativeFeedbackRateX10(long handle);
  static native int nativeStatus(long handle);
  static native void nativeClose(long handle);
 
@@ -252,6 +254,8 @@ public final class UsbDacDriver {
   public void flush(){long h=handle;if(!closed && h!=0)nativeFlush(h);}
   public long playedFrames(){long h=handle;return closed||h==0?0L:nativePlayedFrames(h);}
   public int bufferedFrames(){long h=handle;return closed||h==0?0:nativeBufferedFrames(h);}
+  public long underruns(){long h=handle;return closed||h==0?0L:nativeUnderruns(h);}
+  public int feedbackRateX10(){long h=handle;return closed||h==0?0:nativeFeedbackRateX10(h);}
   public boolean healthy(){long h=handle;return !closed && h!=0 && nativeStatus(h)>=0;}
   public synchronized void close(boolean releaseToAndroid){
    if(closed)return;closed=true;
@@ -441,8 +445,20 @@ public final class UsbDacDriver {
   return s;
  }
 
+ /** Resolves the ideal integer-multiple target sample rate when user enables 2x/4x software oversampling (caps at 192kHz). */
+ static int desiredOutputRate(int sourceRate,int oversampleMode){
+  if(sourceRate<=0 || oversampleMode<=0)return sourceRate;
+  int mult=oversampleMode==2?4:2;
+  int target=sourceRate*mult;
+  while(target>192000 && mult>1){mult/=2;target=sourceRate*mult;}
+  return target;
+ }
+
  /** Opens a direct hardware UAC 1.0 / 2.0 bit-perfect session for the target sample rate & bit depth. */
  public static Session openSession(Context context,int wantRate,int wantBits,String[] statusOut){
+  return openSession(context,wantRate,wantBits,UsbExclusive.oversampleMode(context),statusOut);
+ }
+ public static Session openSession(Context context,int wantRate,int wantBits,int oversampleMode,String[] statusOut){
   if(!nativeLoaded){if(statusOut!=null)statusOut[0]="原生 UAC 驱动模块未加载";return null;}
   UsbManager usb=(UsbManager)context.getSystemService(Context.USB_SERVICE);
   UsbDevice dev=findDac(usb);
@@ -462,11 +478,15 @@ public final class UsbDacDriver {
    claimedAc=dac.acInterface;claimedAs=dac.profiles.get(0).asInterface;
    if(nativeClaim(fd,claimedAc,claimedAs)<0){if(statusOut!=null)statusOut[0]="无法接管 USB 音频接口，请重插小尾巴重试";return null;}
    Map<Integer,TreeSet<Integer>> clockCache=new HashMap<>();
+   int targetRate=desiredOutputRate(wantRate,oversampleMode);
+   int targetBits=oversampleMode>0?Math.max(24,wantBits):wantBits;
    AltProfile bestProf=null;int bestRate=0,bestScore=Integer.MIN_VALUE;
    for(AltProfile p:dac.profiles){
     if(p.asInterface!=claimedAs)continue;
     for(int r:profileRates(conn,dac,p,clockCache)){
-     int sc=scoreCandidate(r,p.bitResolution,p.subframeBytes,p.isFloat,p.channels,wantRate,wantBits);
+     // When oversampling is requested, strictly prefer exact integer multiples of sourceRate (never 44.1k->48k cross-family!)
+     int sc=scoreCandidate(r,p.bitResolution,p.subframeBytes,p.isFloat,p.channels,targetRate,targetBits);
+     if(wantRate>0 && oversampleMode>0 && r>=wantRate && r%wantRate==0)sc+=400000;
      if(sc>bestScore){bestScore=sc;bestProf=p;bestRate=r;}
     }
    }
@@ -476,9 +496,10 @@ public final class UsbDacDriver {
    int speed=nativeGetSpeed(fd);
    boolean highSpeed=speed>=3 || (speed==0 && bestProf.uacVersion==2);
    int uframes=1<<Math.max(0,Math.min(10,bestProf.bInterval-1));
-   int pktsPerSec=highSpeed?Math.max(125,8000/uframes):Math.max(125,1000/uframes);
+   int fbBaseHz=highSpeed?8000:1000;
+   int pktsPerSec=Math.max(125,fbBaseHz/uframes);
    int frameBytes=bestProf.channels*bestProf.subframeBytes;
-   long handle=nativeOpen(fd,bestProf.epOut,bestProf.epFeedbackIn,bestRate,frameBytes,bestProf.maxPacketBytes,pktsPerSec);
+   long handle=nativeOpen(fd,bestProf.epOut,bestProf.epFeedbackIn,bestRate,frameBytes,bestProf.maxPacketBytes,pktsPerSec,fbBaseHz,bestProf.channels,bestProf.isFloat);
    if(handle==0){if(statusOut!=null)statusOut[0]="启动 USB 等时音频流失败";return null;}
    String summary="UAC "+bestProf.uacVersion+".0 硬件独占 · "+UsbExclusive.rateName(bestRate)+" / "+bestProf.bitResolution+"bit · "+productLabel(dev);
    Session session=new Session(dev,conn,fd,bestProf,bestRate,handle,summary,fv);
@@ -504,6 +525,8 @@ public final class UsbDacDriver {
   b.append("硬件独占状态：").append(active!=null && active.healthy()?("正在直驱 · "+active.summary):(perm?"已授权（UAC 硬件直驱就绪，完全绕过安卓系统）":"待授权（点下方按钮或开启独占后在系统弹窗点「确定」）")).append("\n");
   if(active!=null && active.healthy()){
    b.append("硬件音量直控：").append(active.hardwareVolumeActive()?"已启用（DAC 芯片级调音 · PCM 满幅零衰减）":(active.hardwareVolumeSupported()?"已关闭（当前使用 32bit 浮点软件控音）":"此小尾巴未开放 UAC 硬件音量，已自动使用浮点控音")).append("\n");
+   int fbX10=active.feedbackRateX10();long ur=active.underruns();
+   b.append("异步晶振时钟：").append(fbX10>0?String.format(Locale.US,"已锁频 %.1f Hz（DAC 晶振牵引）",fbX10/10.0):"标称时钟同步").append(" · 欠载 ").append(ur).append(" 次\n");
   }
   if(active==null && perm){
    UsbDeviceConnection conn=usb.openDevice(d);

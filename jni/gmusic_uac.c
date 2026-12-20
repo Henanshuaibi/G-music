@@ -98,7 +98,8 @@ struct usbdevfs_disconnect_claim {
 #define USBDEVFS_FORBID_SUSPEND   ((int)_GM_IO('U', 33))
 #define USBDEVFS_ALLOW_SUSPEND    ((int)_GM_IO('U', 34))
 
-#define NUM_OUT_URBS 8
+/* 12 in-flight isochronous URBs give extra kernel scheduling margin during screen-off Doze/big.LITTLE core sleep. */
+#define NUM_OUT_URBS 12
 #define NUM_FB_URBS 2
 #define FB_TAG_BASE 0xFB00
 
@@ -108,9 +109,13 @@ typedef struct {
     int ep_fb_in;
     int nominal_rate;
     int frame_bytes;
+    int channels;
+    int sub_bytes;
+    int is_float;
     int max_pkt_bytes;
     int max_frames_per_pkt;
     int packets_per_sec;
+    int fb_base_hz;
     int pkts_per_urb;
 
     uint8_t *ring;
@@ -122,11 +127,17 @@ typedef struct {
     pthread_mutex_t urb_lock;
 
     uint64_t rate_rem;
+    uint64_t q16_rem;
+    int need_fade_in;
+    int was_streaming;
+
     atomic_int playing;
     atomic_int stopping;
     atomic_int error_code;
-    atomic_int feedback_rate;
+    atomic_ullong fb_pkt_q16;
+    atomic_int fb_locked;
     atomic_llong played_frames;
+    atomic_llong underrun_count;
 
     struct usbdevfs_urb *out_urbs[NUM_OUT_URBS];
     uint8_t *out_bufs[NUM_OUT_URBS];
@@ -170,9 +181,52 @@ static void release_and_reconnect(int fd, int ifno) {
     ioctl(fd, USBDEVFS_IOCTL, &conn);
 }
 
+/* Click-free micro-ramp (<=16 frames, ~0.3ms) used ONLY on underrun/resume edges; steady-state PCM is 100% bit-exact untouched. */
+static void ramp_pcm_edge(uint8_t *buf, int frames, int channels, int sub_bytes, int is_float, int fade_out) {
+    if (frames <= 1 || channels <= 0 || sub_bytes < 2 || sub_bytes > 4) return;
+    int n = frames < 16 ? frames : 16;
+    int start = fade_out ? (frames - n) : 0;
+    int fb = channels * sub_bytes;
+    for (int i = 0; i < n; i++) {
+        int f = start + i;
+        int num = fade_out ? (n - 1 - i) : i;
+        uint8_t *fp = buf + (size_t)f * fb;
+        for (int c = 0; c < channels; c++) {
+            uint8_t *sp = fp + (size_t)c * sub_bytes;
+            if (is_float && sub_bytes == 4) {
+                union { uint32_t u; float f; } v;
+                v.u = (uint32_t)sp[0] | ((uint32_t)sp[1] << 8) | ((uint32_t)sp[2] << 16) | ((uint32_t)sp[3] << 24);
+                v.f = v.f * ((float)num / (float)n);
+                sp[0] = (uint8_t)(v.u & 0xffU);
+                sp[1] = (uint8_t)((v.u >> 8) & 0xffU);
+                sp[2] = (uint8_t)((v.u >> 16) & 0xffU);
+                sp[3] = (uint8_t)((v.u >> 24) & 0xffU);
+            } else if (sub_bytes == 2) {
+                int16_t s = (int16_t)((uint16_t)sp[0] | ((uint16_t)sp[1] << 8));
+                int32_t scaled = ((int32_t)s * num) / n;
+                sp[0] = (uint8_t)(scaled & 0xff);
+                sp[1] = (uint8_t)((scaled >> 8) & 0xff);
+            } else if (sub_bytes == 3) {
+                int32_t s = (int32_t)sp[0] | ((int32_t)sp[1] << 8) | ((int32_t)(int8_t)sp[2] << 16);
+                int32_t scaled = (int32_t)(((int64_t)s * num) / n);
+                sp[0] = (uint8_t)(scaled & 0xff);
+                sp[1] = (uint8_t)((scaled >> 8) & 0xff);
+                sp[2] = (uint8_t)((scaled >> 16) & 0xff);
+            } else if (sub_bytes == 4) {
+                int32_t s = (int32_t)((uint32_t)sp[0] | ((uint32_t)sp[1] << 8) | ((uint32_t)sp[2] << 16) | ((uint32_t)sp[3] << 24));
+                int32_t scaled = (int32_t)(((int64_t)s * num) / n);
+                sp[0] = (uint8_t)(scaled & 0xff);
+                sp[1] = (uint8_t)((scaled >> 8) & 0xff);
+                sp[2] = (uint8_t)((scaled >> 16) & 0xff);
+                sp[3] = (uint8_t)((scaled >> 24) & 0xff);
+            }
+        }
+    }
+}
+
 static void fill_out_urb(UacStream *s, struct usbdevfs_urb *urb) {
-    int eff_rate = atomic_load(&s->feedback_rate);
-    if (eff_rate <= 0) eff_rate = s->nominal_rate;
+    uint64_t pkt_q16 = atomic_load(&s->fb_pkt_q16);
+    int use_fb = atomic_load(&s->fb_locked) && pkt_q16 > 0;
     int is_playing = atomic_load(&s->playing);
     int fb = s->frame_bytes;
     uint8_t *base = (uint8_t *)urb->buffer;
@@ -181,9 +235,16 @@ static void fill_out_urb(UacStream *s, struct usbdevfs_urb *urb) {
 
     pthread_mutex_lock(&s->ring_lock);
     for (int p = 0; p < s->pkts_per_urb; p++) {
-        s->rate_rem += (uint64_t)eff_rate;
-        int frames = (int)(s->rate_rem / (uint64_t)s->packets_per_sec);
-        s->rate_rem %= (uint64_t)s->packets_per_sec;
+        int frames;
+        if (use_fb) {
+            s->q16_rem += pkt_q16;
+            frames = (int)(s->q16_rem >> 16);
+            s->q16_rem &= 0xFFFFULL;
+        } else {
+            s->rate_rem += (uint64_t)s->nominal_rate;
+            frames = (int)(s->rate_rem / (uint64_t)s->packets_per_sec);
+            s->rate_rem %= (uint64_t)s->packets_per_sec;
+        }
         if (frames > s->max_frames_per_pkt) frames = s->max_frames_per_pkt;
 
         uint8_t *dst = base + tot_bytes;
@@ -201,10 +262,27 @@ static void fill_out_urb(UacStream *s, struct usbdevfs_urb *urb) {
             s->ring_read = (s->ring_read + take) % s->ring_cap_frames;
             s->ring_count -= take;
             consumed_total += take;
-            if (take < frames) {
-                memset(dst + (size_t)take * fb, 0, (size_t)(frames - take) * fb);
+
+            if (s->need_fade_in && take > 1) {
+                ramp_pcm_edge(dst, take, s->channels, s->sub_bytes, s->is_float, 0);
+                s->need_fade_in = 0;
             }
+            if (take < frames) {
+                /* Momentary underrun: smooth fade-out tail instead of hard step to zero */
+                if (take > 1) ramp_pcm_edge(dst, take, s->channels, s->sub_bytes, s->is_float, 1);
+                memset(dst + (size_t)take * fb, 0, (size_t)(frames - take) * fb);
+                s->need_fade_in = 1;
+                atomic_fetch_add(&s->underrun_count, 1LL);
+            }
+            s->was_streaming = 1;
         } else if (pkt_bytes > 0) {
+            if (is_playing && s->was_streaming && s->ring_count == 0) {
+                atomic_fetch_add(&s->underrun_count, 1LL);
+                s->need_fade_in = 1;
+            } else if (!is_playing) {
+                s->was_streaming = 0;
+                s->need_fade_in = 1;
+            }
             memset(dst, 0, (size_t)pkt_bytes);
         }
 
@@ -231,22 +309,41 @@ static void handle_feedback_urb(UacStream *s, int fb_idx) {
     if (urb->status == 0 && urb->iso_frame_desc[0].status == 0) {
         unsigned int alen = urb->iso_frame_desc[0].actual_length;
         const uint8_t *b = (const uint8_t *)urb->buffer;
-        uint32_t q16 = 0;
+        uint64_t q16 = 0;
         if (alen >= 4) {
-            q16 = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+            q16 = (uint64_t)b[0] | ((uint64_t)b[1] << 8) | ((uint64_t)b[2] << 16) | ((uint64_t)b[3] << 24);
         } else if (alen == 3) {
-            q16 = ((uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16)) << 2;
+            /* UAC 1.0 Full-Speed 10.14 format -> shift left 2 bits to Q16.16 */
+            q16 = ((uint64_t)b[0] | ((uint64_t)b[1] << 8) | ((uint64_t)b[2] << 16)) << 2;
         }
-        if (q16 > 0) {
-            int hz = (int)(((uint64_t)q16 * (uint64_t)s->packets_per_sec + 32768ULL) >> 16);
-            if (hz < s->nominal_rate / 2) {
-                uint32_t q16_alt = q16 << 2;
-                hz = (int)(((uint64_t)q16_alt * (uint64_t)s->packets_per_sec + 32768ULL) >> 16);
+        if (q16 > 0 && s->packets_per_sec > 0) {
+            int64_t lo = ((int64_t)s->nominal_rate * 98) / 100;
+            int64_t hi = ((int64_t)s->nominal_rate * 102) / 100;
+            uint64_t target_pkt_q16 = 0;
+            /* UAC 2.0 High-Speed spec 5.12.4.2: feedback is always samples per 125us microframe (fb_base_hz=8000), regardless of bInterval! */
+            int64_t hz_base = (int64_t)((q16 * (uint64_t)s->fb_base_hz + 32768ULL) >> 16);
+            if (hz_base >= lo && hz_base <= hi) {
+                target_pkt_q16 = (q16 * (uint64_t)s->fb_base_hz + (uint64_t)(s->packets_per_sec / 2)) / (uint64_t)s->packets_per_sec;
+            } else {
+                /* Fallback for quirk DACs that report samples per OUT packet interval or shifted 10.14 */
+                int64_t hz_pkt = (int64_t)((q16 * (uint64_t)s->packets_per_sec + 32768ULL) >> 16);
+                if (hz_pkt >= lo && hz_pkt <= hi) {
+                    target_pkt_q16 = q16;
+                } else {
+                    uint64_t q16_alt = q16 << 2;
+                    int64_t hz_alt = (int64_t)((q16_alt * (uint64_t)s->fb_base_hz + 32768ULL) >> 16);
+                    if (hz_alt >= lo && hz_alt <= hi) {
+                        target_pkt_q16 = (q16_alt * (uint64_t)s->fb_base_hz + (uint64_t)(s->packets_per_sec / 2)) / (uint64_t)s->packets_per_sec;
+                    }
+                }
             }
-            int lo = (s->nominal_rate * 7) / 8;
-            int hi = (s->nominal_rate * 9) / 8;
-            if (hz >= lo && hz <= hi) {
-                atomic_store(&s->feedback_rate, hz);
+            if (target_pkt_q16 > 0) {
+                uint64_t prev = atomic_load(&s->fb_pkt_q16);
+                uint64_t smoothed = (prev == 0 || !atomic_load(&s->fb_locked))
+                    ? target_pkt_q16
+                    : ((prev * 3ULL + target_pkt_q16 + 2ULL) >> 2);
+                atomic_store(&s->fb_pkt_q16, smoothed);
+                atomic_store(&s->fb_locked, 1);
             }
         }
     }
@@ -265,7 +362,6 @@ static void handle_feedback_urb(UacStream *s, int fb_idx) {
     }
 }
 
-/* Submits all unsubmitted OUT URBs; returns total OUT URBs currently in flight, or <0 on fatal disconnect. */
 static int submit_pending_out_urbs(UacStream *s) {
     int in_flight = 0;
     for (int i = 0; i < NUM_OUT_URBS; i++) {
@@ -319,7 +415,6 @@ static void *uac_iso_worker(void *arg) {
 
     int consec_err = 0;
     while (!atomic_load(&s->stopping)) {
-        /* Never call blocking REAPURB when 0 OUT URBs are in flight; recover by resubmitting after a brief pause. */
         in_flight = submit_pending_out_urbs(s);
         if (in_flight < 0) {
             atomic_store(&s->error_code, in_flight);
@@ -373,7 +468,6 @@ static void *uac_iso_worker(void *arg) {
                     atomic_store(&s->error_code, -err);
                     break;
                 }
-                /* Transient submit error: out_submitted[idx] stays 0 and submit_pending_out_urbs retries on next turn! */
             }
         }
     }
@@ -427,7 +521,8 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeRelease(JNIEnv *e
 
 JNIEXPORT jlong JNICALL Java_cn_pulse_player_UsbDacDriver_nativeOpen(
         JNIEnv *env, jclass cls, jint fd, jint epOut, jint epFbIn,
-        jint sampleRate, jint frameBytes, jint maxPktBytes, jint packetsPerSec) {
+        jint sampleRate, jint frameBytes, jint maxPktBytes, jint packetsPerSec,
+        jint fbBaseHz, jint channels, jboolean isFloat) {
     (void)env; (void)cls;
     if (fd < 0 || sampleRate <= 0 || sampleRate > 1536000 || frameBytes < 2 || frameBytes > 16 || maxPktBytes < frameBytes || packetsPerSec < 125) {
         return 0;
@@ -440,19 +535,24 @@ JNIEXPORT jlong JNICALL Java_cn_pulse_player_UsbDacDriver_nativeOpen(
     s->ep_fb_in = epFbIn > 0 ? (epFbIn & 0xff) : 0;
     s->nominal_rate = sampleRate;
     s->frame_bytes = frameBytes;
+    s->channels = channels > 0 ? channels : 2;
+    s->sub_bytes = frameBytes / s->channels;
+    s->is_float = isFloat ? 1 : 0;
     s->max_pkt_bytes = maxPktBytes;
     s->max_frames_per_pkt = maxPktBytes / frameBytes;
     s->packets_per_sec = packetsPerSec;
+    s->fb_base_hz = fbBaseHz >= 1000 ? fbBaseHz : packetsPerSec;
     s->pkts_per_urb = packetsPerSec >= 4000 ? 32 : 8;
-    /* 1.5-second anti-stutter ring buffer so CPU sleep/GC or network jitter never underruns */
-    s->ring_cap_frames = (sampleRate * 3) / 2;
-    if (s->ring_cap_frames < 32768) s->ring_cap_frames = 32768;
+    /* 1.8-second anti-stutter ring buffer so screen-off CPU sleep/GC or network hiccups never underrun */
+    s->ring_cap_frames = (int)(((int64_t)sampleRate * 9) / 5);
+    if (s->ring_cap_frames < 44100) s->ring_cap_frames = 44100;
 
     pthread_mutex_init(&s->ring_lock, NULL);
     pthread_mutex_init(&s->urb_lock, NULL);
     s->ring = (uint8_t *)calloc((size_t)s->ring_cap_frames, (size_t)frameBytes);
     if (!s->ring) {
         pthread_mutex_destroy(&s->ring_lock);
+        pthread_mutex_destroy(&s->urb_lock);
         free(s);
         return 0;
     }
@@ -559,6 +659,8 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeFlush(JNIEnv *env
     s->ring_read = 0;
     s->ring_write = 0;
     s->ring_count = 0;
+    s->was_streaming = 0;
+    s->need_fade_in = 1;
     atomic_store(&s->played_frames, 0LL);
     pthread_mutex_unlock(&s->ring_lock);
 }
@@ -579,14 +681,32 @@ JNIEXPORT jint JNICALL Java_cn_pulse_player_UsbDacDriver_nativeBufferedFrames(JN
     return c;
 }
 
+JNIEXPORT jlong JNICALL Java_cn_pulse_player_UsbDacDriver_nativeUnderruns(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    UacStream *s = (UacStream *)(uintptr_t)handle;
+    return s ? (jlong)atomic_load(&s->underrun_count) : 0LL;
+}
+
+JNIEXPORT jint JNICALL Java_cn_pulse_player_UsbDacDriver_nativeFeedbackRateX10(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    UacStream *s = (UacStream *)(uintptr_t)handle;
+    if (!s || !atomic_load(&s->fb_locked)) return 0;
+    uint64_t q16 = atomic_load(&s->fb_pkt_q16);
+    if (q16 == 0) return 0;
+    return (jint)((q16 * (uint64_t)s->packets_per_sec * 10ULL + 32768ULL) >> 16);
+}
+
 JNIEXPORT jint JNICALL Java_cn_pulse_player_UsbDacDriver_nativeStatus(JNIEnv *env, jclass cls, jlong handle) {
     (void)env; (void)cls;
     UacStream *s = (UacStream *)(uintptr_t)handle;
     if (!s) return -1;
     int err = atomic_load(&s->error_code);
     if (err < 0) return err;
-    int fb = atomic_load(&s->feedback_rate);
-    return fb > 0 ? fb : s->nominal_rate;
+    if (atomic_load(&s->fb_locked)) {
+        uint64_t q16 = atomic_load(&s->fb_pkt_q16);
+        if (q16 > 0) return (jint)((q16 * (uint64_t)s->packets_per_sec + 32768ULL) >> 16);
+    }
+    return s->nominal_rate;
 }
 
 JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeClose(JNIEnv *env, jclass cls, jlong handle) {

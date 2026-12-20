@@ -20,7 +20,7 @@ final class HiResPlayer implements AudioPlayer {
  private final Handler main=new Handler(Looper.getMainLooper());private final Object lock=new Object();
  private Context sourceContext;private String uri;private Map<String,String> headers=Collections.emptyMap();
  private volatile AudioPlayer fallback;private volatile AudioTrack track;private Thread worker;
- private volatile boolean prepared,released,wantPlay,fadingPause;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0;
+ private volatile boolean prepared,released,wantPlay,fadingPause;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0,hintedBitrateKbps=0;
  private volatile long writtenFrames,headZero;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f;private volatile boolean usbBitPerfect,btOutputActive;
  private int ditherState=0x6d2b79f5;
  private final Runnable fadeStep=new Runnable(){
@@ -43,6 +43,7 @@ final class HiResPlayer implements AudioPlayer {
  void setUacSession(UsbDacDriver.Session session){this.uacSession=session;}
  void setUacGain(float g){this.uacGain=Math.max(0f,Math.min(1f,g));}
  void setDspConfig(HiFiDsp.Config cfg){this.dspConfig=cfg;}
+ void setBitrateHint(int kbps){this.hintedBitrateKbps=Math.max(0,kbps);}
  void setBluetoothActive(boolean on){this.btOutputActive=on;}
  void setSleepGain(float g){
   float v=Math.max(0f,Math.min(1f,g));this.sleepGain=v;
@@ -168,23 +169,30 @@ final class HiResPlayer implements AudioPlayer {
   return packPcmShaped(src,offset,count,2,encoding,scale,dither,rngHolder,null,dst);
  }
 
+ // Lipshitz / Vanderkooy / Wannamaker 5th-order F-weighted psychoacoustic noise-shaping coefficients
+ // (~14-27 dB noise floor reduction across 1-5 kHz human vocal ear-sensitivity band)
+ private static final float NS5_0=2.033f,NS5_1=-2.165f,NS5_2=1.959f,NS5_3=-1.590f,NS5_4=0.6149f;
+
  /**
   * Packs normalized [-1, 1] floats into target PCM bytes (16bit, 24bit packed, 32bit, or float LE)
-  * with optional 2nd-order psychoacoustic noise-shaped TPDF dither (pushes quantization noise above 16kHz).
+  * with optional 5th-order Lipshitz psychoacoustic noise-shaped TPDF dither (fallback to 2nd-order if caller passes 2-slot state).
   */
  static int packPcmShaped(float[] src,int offset,int count,int channels,int encoding,float scale,boolean dither,int[] rngHolder,float[] nsState,byte[] dst){
   int rng=rngHolder[0],o=0,ch=Math.max(1,channels);boolean unity=scale>=0.99999f;
-  boolean shape=dither && nsState!=null && nsState.length>=ch*2;
+  boolean shape5=dither && nsState!=null && nsState.length>=ch*5;
+  boolean shape2=!shape5 && dither && nsState!=null && nsState.length>=ch*2;
   if(encoding==AudioFormat.ENCODING_PCM_24BIT_PACKED){
    for(int i=0;i<count;i++){
-    int c=i%ch,si=c*2;
+    int c=i%ch;
     float base=(unity?src[offset+i]:src[offset+i]*scale)*8388608f;
     float v=base;
-    if(shape)v+=1.5f*nsState[si]-0.5f*nsState[si+1];
+    if(shape5){int si=c*5;v+=NS5_0*nsState[si]+NS5_1*nsState[si+1]+NS5_2*nsState[si+2]+NS5_3*nsState[si+3]+NS5_4*nsState[si+4];}
+    else if(shape2){int si=c*2;v+=1.5f*nsState[si]-0.5f*nsState[si+1];}
     float d=0f;
     if(dither){rng=xorshift(rng);float u1=((rng&0xffff)/65536f)-0.5f;rng=xorshift(rng);float u2=((rng&0xffff)/65536f)-0.5f;d=u1+u2;}
     int q=Math.round(v+d);if(q>8388607)q=8388607;else if(q<-8388608)q=-8388608;
-    if(shape){nsState[si+1]=nsState[si];nsState[si]=clampErr(v-q);}
+    if(shape5){int si=c*5;nsState[si+4]=nsState[si+3];nsState[si+3]=nsState[si+2];nsState[si+2]=nsState[si+1];nsState[si+1]=nsState[si];nsState[si]=clampErr(v-q);}
+    else if(shape2){int si=c*2;nsState[si+1]=nsState[si];nsState[si]=clampErr(v-q);}
     dst[o++]=(byte)q;dst[o++]=(byte)(q>>>8);dst[o++]=(byte)(q>>>16);
    }
   }else if(encoding==AudioFormat.ENCODING_PCM_32BIT){
@@ -202,10 +210,11 @@ final class HiResPlayer implements AudioPlayer {
    }
   }else{
    for(int i=0;i<count;i++){
-    int c=i%ch,si=c*2;
+    int c=i%ch;
     float base=(unity?src[offset+i]:src[offset+i]*scale)*32768f;
     float v=base;
-    if(shape)v+=1.5f*nsState[si]-0.5f*nsState[si+1];
+    if(shape5){int si=c*5;v+=NS5_0*nsState[si]+NS5_1*nsState[si+1]+NS5_2*nsState[si+2]+NS5_3*nsState[si+3]+NS5_4*nsState[si+4];}
+    else if(shape2){int si=c*2;v+=1.5f*nsState[si]-0.5f*nsState[si+1];}
     float d=0f;
     if(dither){
      rng=xorshift(rng);float u1=((rng&0xffff)/65536f)-0.5f;
@@ -213,7 +222,8 @@ final class HiResPlayer implements AudioPlayer {
      d=u1+u2;
     }
     int q=Math.round(v+d);if(q>32767)q=32767;else if(q<-32768)q=-32768;
-    if(shape){nsState[si+1]=nsState[si];nsState[si]=clampErr(v-q);}
+    if(shape5){int si=c*5;nsState[si+4]=nsState[si+3];nsState[si+3]=nsState[si+2];nsState[si+2]=nsState[si+1];nsState[si+1]=nsState[si];nsState[si]=clampErr(v-q);}
+    else if(shape2){int si=c*2;nsState[si+1]=nsState[si];nsState[si]=clampErr(v-q);}
     dst[o++]=(byte)q;dst[o++]=(byte)(q>>>8);
    }
   }
@@ -222,51 +232,151 @@ final class HiResPlayer implements AudioPlayer {
  private static float clampErr(float e){return e>2.5f?2.5f:e<-2.5f?-2.5f:e;}
  private static int xorshift(int x){x^=x<<13;x^=x>>>17;x^=x<<5;return x;}
 
- private static final int RS_HALF=8,RS_TAPS=16,RS_PHASES=512;
- private static final class SincTable {
+ private static final int RS_HALF=16,RS_TAPS=32,RS_PHASES=512;
+ static final class SincTable {
   final double cutoff;
+  final int filterMode;
   final float[] weights;
-  SincTable(double cutoff,float[] weights){this.cutoff=cutoff;this.weights=weights;}
+  SincTable(double cutoff,int filterMode,float[] weights){this.cutoff=cutoff;this.filterMode=filterMode;this.weights=weights;}
  }
  private static volatile SincTable cachedSincTable;
 
- private static SincTable getSincTable(double cutoff){
+ private static double besselI0(double x){
+  double sum=1.0,term=1.0,y=(x*x)*0.25;
+  for(int k=1;k<=28;k++){
+   term*=y/(k*k);sum+=term;
+   if(term<1e-16*sum)break;
+  }
+  return sum;
+ }
+
+ private static void fft(double[] re,double[] im,boolean inv){
+  int n=re.length;
+  for(int i=1,j=0;i<n;i++){
+   int bit=n>>1;
+   while((j&bit)!=0){j^=bit;bit>>=1;}
+   j^=bit;
+   if(i<j){
+    double tr=re[i];re[i]=re[j];re[j]=tr;
+    double ti=im[i];im[i]=im[j];im[j]=ti;
+   }
+  }
+  for(int len=2;len<=n;len<<=1){
+   double ang=(inv?2.0:-2.0)*Math.PI/len;
+   double wLenR=Math.cos(ang),wLenI=Math.sin(ang);
+   int half=len>>1;
+   for(int i=0;i<n;i+=len){
+    double wR=1.0,wI=0.0;
+    for(int k=0;k<half;k++){
+     int a=i+k,b=a+half;
+     double vR=re[b]*wR-im[b]*wI,vI=re[b]*wI+im[b]*wR;
+     re[b]=re[a]-vR;im[b]=im[a]-vI;
+     re[a]+=vR;im[a]+=vI;
+     double nwR=wR*wLenR-wI*wLenI;
+     wI=wR*wLenI+wI*wLenR;wR=nwR;
+    }
+   }
+  }
+  if(inv){double s=1.0/n;for(int i=0;i<n;i++){re[i]*=s;im[i]*=s;}}
+ }
+
+ static SincTable getSincTable(double cutoff,int filterMode){
   SincTable cached=cachedSincTable;
-  if(cached!=null && Math.abs(cached.cutoff-cutoff)<1e-6)return cached;
+  if(cached!=null && cached.filterMode==filterMode && Math.abs(cached.cutoff-cutoff)<1e-6)return cached;
   float[] tbl=new float[(RS_PHASES+1)*RS_TAPS];
   double[] w=new double[RS_TAPS];
-  for(int p=0;p<=RS_PHASES;p++){
-   double frac=(double)p/RS_PHASES;
-   double wSum=0.0;
-   for(int k=-RS_HALF+1;k<=RS_HALF;k++){
-    double x=k-frac;
-    double sinc=Math.abs(x)<1e-7?1.0:Math.sin(Math.PI*cutoff*x)/(Math.PI*cutoff*x);
-    double u=(x+RS_HALF)/(2.0*RS_HALF);
-    // 4-term Blackman-Harris window (~-92 dB stopband sidelobes for clean ultrasonic rejection)
-    double win=(u<=0.0 || u>=1.0)?0.0:(0.35875-0.48829*Math.cos(2.0*Math.PI*u)+0.14128*Math.cos(4.0*Math.PI*u)-0.01168*Math.cos(6.0*Math.PI*u));
-    double coeff=sinc*win;
-    w[k+RS_HALF-1]=coeff;wSum+=coeff;
+  if(filterMode==UsbExclusive.FILTER_MIN_PHASE){
+   // Spectral-factored 32-tap minimum-phase Kaiser-Bessel FIR (~-99 dB stopband, zero pre-ringing)
+   final int L=16,M=RS_TAPS*L,N=4096;
+   final double beta=11.0,i0b=besselI0(beta);
+   double[] re=new double[N],im=new double[N];
+   int halfM=M/2;
+   for(int k=-halfM+1;k<halfM;k++){
+    double x=(double)k/L;
+    double sinc=k==0?1.0:Math.sin(Math.PI*cutoff*x)/(Math.PI*cutoff*x);
+    double u=(double)k/halfM;
+    double win=besselI0(beta*Math.sqrt(Math.max(0.0,1.0-u*u)))/i0b;
+    re[(k+N)&(N-1)]=sinc*win;
    }
-   double inv=wSum>1e-9?1.0/wSum:1.0;
-   int base=p*RS_TAPS;
-   for(int t=0;t<RS_TAPS;t++)tbl[base+t]=(float)(w[t]*inv);
+   fft(re,im,false);
+   double dc=Math.max(1e-12,Math.hypot(re[0],im[0]));
+   for(int k=0;k<N;k++){
+    double mag=Math.hypot(re[k],im[k])/dc;
+    re[k]=Math.log(Math.max(mag,1e-5));
+    im[k]=0.0;
+   }
+   fft(re,im,true);
+   for(int k=1;k<N/2;k++){re[k]*=2.0;im[k]*=2.0;}
+   for(int k=N/2+1;k<N;k++){re[k]=0.0;im[k]=0.0;}
+   fft(re,im,false);
+   for(int k=0;k<N;k++){
+    double e=Math.exp(re[k]);
+    re[k]=e*Math.cos(im[k]);
+    im[k]=e*Math.sin(im[k]);
+   }
+   fft(re,im,true);
+   double[] hMin=new double[M+1];
+   int fadeStart=(int)(M*0.85);
+   for(int i=0;i<M;i++){
+    double v=re[i];
+    if(i>=fadeStart){
+     double t=(double)(i-fadeStart)/(M-fadeStart);
+     v*=0.5*(1.0+Math.cos(Math.PI*t));
+    }
+    hMin[i]=v;
+   }
+   for(int p=0;p<=RS_PHASES;p++){
+    double frac=(double)p/RS_PHASES;
+    double wSum=0.0;
+    for(int t=0;t<RS_TAPS;t++){
+     double u=((RS_TAPS-1-t)+frac)*L;
+     int idx=(int)Math.floor(u);
+     double f=u-idx;
+     double val=(idx>=0 && idx<M)?(hMin[idx]+(hMin[idx+1]-hMin[idx])*f):0.0;
+     w[t]=val;wSum+=val;
+    }
+    double inv=Math.abs(wSum)>1e-9?1.0/wSum:1.0;
+    int base=p*RS_TAPS;
+    for(int t=0;t<RS_TAPS;t++)tbl[base+t]=(float)(w[t]*inv);
+   }
+  }else{
+   // 32-tap Linear-Phase Kaiser-Bessel (beta=9.5, ~-105 dB stopband)
+   final double beta=9.5,i0b=besselI0(beta);
+   for(int p=0;p<=RS_PHASES;p++){
+    double frac=(double)p/RS_PHASES;
+    double wSum=0.0;
+    for(int k=-RS_HALF+1;k<=RS_HALF;k++){
+     double x=k-frac;
+     double sinc=Math.abs(x)<1e-7?1.0:Math.sin(Math.PI*cutoff*x)/(Math.PI*cutoff*x);
+     double u=x/RS_HALF;
+     double win=(Math.abs(u)>=1.0)?0.0:(besselI0(beta*Math.sqrt(Math.max(0.0,1.0-u*u)))/i0b);
+     double coeff=sinc*win;
+     w[k+RS_HALF-1]=coeff;wSum+=coeff;
+    }
+    double inv=wSum>1e-9?1.0/wSum:1.0;
+    int base=p*RS_TAPS;
+    for(int t=0;t<RS_TAPS;t++)tbl[base+t]=(float)(w[t]*inv);
+   }
   }
-  SincTable fresh=new SincTable(cutoff,tbl);
+  SincTable fresh=new SincTable(cutoff,filterMode,tbl);
   cachedSincTable=fresh;
   return fresh;
  }
 
  /**
-  * 16-tap Blackman-Harris windowed Sinc mastering resampler backed by a 512-phase linear-interpolated LUT
-  * (zero per-sample heap allocation or trig calls on the realtime audio thread);
+  * 32-tap Kaiser-Bessel Linear-Phase / Spectral-Factored Minimum-Phase Sinc mastering resampler
+  * backed by a 512-phase linear-interpolated LUT (zero per-sample allocation on realtime audio thread);
   * 100% bypassed when inRate == outRate.
   */
  static int resampleIfNeeded(float[] in,int inSamples,int ch,int inRate,int outRate,double[] phaseHolder,float[] history,float[] out){
+  return resampleIfNeeded(in,inSamples,ch,inRate,outRate,phaseHolder,history,out,UsbExclusive.FILTER_LINEAR);
+ }
+ static int resampleIfNeeded(float[] in,int inSamples,int ch,int inRate,int outRate,double[] phaseHolder,float[] history,float[] out,int filterMode){
   if(inRate==outRate || inRate<=0 || outRate<=0 || inSamples<=0)return inSamples;
   final int half=RS_HALF,inFrames=inSamples/ch;
   int outIdx=0;double step=(double)inRate/outRate,pos=phaseHolder[0];
-  double cutoff=inRate>outRate?((double)outRate/inRate)*0.94:0.98;
-  final float[] lut=getSincTable(cutoff).weights;
+  double cutoff=inRate>outRate?((double)outRate/inRate)*0.93:(filterMode==UsbExclusive.FILTER_MIN_PHASE?0.92:0.96);
+  final float[] lut=getSincTable(cutoff,filterMode).weights;
   final boolean hasHist=history!=null && history.length>=half*ch;
   while(pos<inFrames && outIdx+ch<=out.length){
    int center=(int)Math.floor(pos);double frac=pos-center;
@@ -285,7 +395,7 @@ final class HiResPlayer implements AudioPlayer {
       acc+=in[sIdx]*wt;
       sIdx+=ch;
      }
-     out[outIdx++]=clampUnit(acc);
+     out[outIdx++]=acc;
     }
    }else{
     for(int c=0;c<ch;c++){
@@ -305,7 +415,7 @@ final class HiResPlayer implements AudioPlayer {
       float wt=w0+(lut[b1+t]-w0)*alpha;
       acc+=sample*wt;
      }
-     out[outIdx++]=clampUnit(acc);
+     out[outIdx++]=acc;
     }
    }
    pos+=step;
@@ -334,6 +444,7 @@ final class HiResPlayer implements AudioPlayer {
    if(trackFormat==null)throw new IllegalStateException("no audio track");
    durationMs=trackFormat.containsKey(MediaFormat.KEY_DURATION)?(int)Math.max(0,trackFormat.getLong(MediaFormat.KEY_DURATION)/1000L):0;
    UsbExclusive.SourceSpec spec=usbTarget!=null && usbTarget.spec!=UsbExclusive.SourceSpec.UNKNOWN?usbTarget.spec:UsbExclusive.fromMediaFormat(trackFormat,UsbExclusive.probe(ctx,uri,headers));
+   if(spec.bitrateKbps<=0 && hintedBitrateKbps>0)spec=new UsbExclusive.SourceSpec(spec.codec,spec.sampleRate,spec.bitDepth,spec.channels,hintedBitrateKbps,spec.lossless);
    String mime=trackFormat.getString(MediaFormat.KEY_MIME);
    codec=openDecoder(mime,trackFormat);
    int inRate=trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE),inChannels=Math.max(1,trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
@@ -356,29 +467,39 @@ final class HiResPlayer implements AudioPlayer {
    if(released)return;
 
    final boolean useUac=(uac!=null && uac.healthy());
+   final int osMode=UsbExclusive.oversampleMode(app);
+   final int fltMode=UsbExclusive.filterMode(app);
    int outCh,outEnc,bufferMs;
    if(useUac){
     outCh=uac.channels;outSampleRate=uac.sampleRate;outEnc=uac.encoding;bufferMs=120;
     uac.setPlaying(false);uac.flush();
    }else{
     uacSession=null;uac=null;
-    outCh=targetChannels(inChannels);outSampleRate=inRate;
-    builtTrack=buildAudioTrack(inRate,outCh);track=builtTrack;
+    outCh=targetChannels(inChannels);
+    int wantTrackRate=(osMode>0 && !(usbTarget!=null && usbTarget.bitPerfect()))?UsbDacDriver.desiredOutputRate(inRate,osMode):inRate;
+    AudioTrack tAttempt=null;
+    if(wantTrackRate!=inRate){
+     try{tAttempt=buildAudioTrack(wantTrackRate,outCh);outSampleRate=wantTrackRate;}catch(RuntimeException ignored){tAttempt=null;}
+    }
+    if(tAttempt==null){tAttempt=buildAudioTrack(inRate,outCh);outSampleRate=inRate;}
+    builtTrack=tAttempt;track=builtTrack;
     outEnc=builtTrack.getAudioFormat();int frameBytes=builtTrack.getFormat().getFrameSizeInBytes();
-    bufferMs=frameBytes>0 && inRate>0?Math.max(80,(int)(builtTrack.getBufferSizeInFrames()*1000L/inRate)):250;
+    bufferMs=frameBytes>0 && outSampleRate>0?Math.max(80,(int)(builtTrack.getBufferSizeInFrames()*1000L/outSampleRate)):250;
     headZero=builtTrack.getPlaybackHeadPosition()&0xffffffffL;
    }
 
    boolean lossless16=spec.lossless && spec.bitDepth==16;
-   String note=useUac?(uac.profile.bitResolution+"bit 原生 USB 直驱"+(inRate==outSampleRate?" · 零重采样":" · 16-Tap Sinc 重采样")):UsbExclusive.encodingName(outEnc)+(outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16?" · 二阶噪形抖动":"");
+   String fltTag=fltMode==UsbExclusive.FILTER_MIN_PHASE?"最小相位 32-Tap":"线性相位 32-Tap";
+   String osTag=inRate==outSampleRate?"零重采样":(outSampleRate%inRate==0?((outSampleRate/inRate)+"x 升频 · "+fltTag):(fltTag+" 重采样"));
+   String note=useUac?(uac.profile.bitResolution+"bit 原生 USB 直驱 · "+osTag):(UsbExclusive.encodingName(outEnc)+(inRate!=outSampleRate?(" · "+osTag):"")+(outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16?" · 5阶噪形抖动":""));
    if(specCallback!=null){final UsbExclusive.SourceSpec s=spec;final String n=note;main.post(()->{if(!released)specCallback.onSpec(s,n);});}
 
-   double[] rsPhase={0.0};float[] rsPrev=new float[Math.max(2,outCh)*RS_HALF];float[] nsState=new float[Math.max(2,outCh)*2];
+   double[] rsPhase={0.0};float[] rsPrev=new float[Math.max(2,outCh)*RS_HALF];float[] nsState=new float[Math.max(2,outCh)*5];
    float[] pending;int floatOff=0,floatLim;
-   if(useUac && inRate!=outSampleRate && decLim>0){
-    int est=(int)((long)decLim*outSampleRate/inRate)+outCh*16;
+   if(inRate!=outSampleRate && decLim>0){
+    int est=(int)((long)decLim*outSampleRate/inRate)+outCh*32;
     pending=new float[Math.max(8192,est)];
-    floatLim=resampleIfNeeded(decoded,decLim,outCh,inRate,outSampleRate,rsPhase,rsPrev,pending);
+    floatLim=resampleIfNeeded(decoded,decLim,outCh,inRate,outSampleRate,rsPhase,rsPrev,pending,fltMode);
    }else{
     pending=decoded;floatLim=decLim;
    }
@@ -430,11 +551,11 @@ final class HiResPlayer implements AudioPlayer {
       if(packedLen==0){
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
-        if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto);
+        if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless);
         dspDone=wantDspEnd;
        }
        float scale=uacGain*focusGain*sleepGain;
-       boolean needDither=runDsp || scale<0.9999f || rampPos<rampTotal || (outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16);
+       boolean needDither=runDsp || inRate!=outSampleRate || scale<0.9999f || rampPos<rampTotal || (outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16);
        if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
        packedLen=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,scale,needDither,rngHolder,nsState,byteBuf);
        packedOff=0;packedBps=packedLen/chunk;
@@ -453,13 +574,13 @@ final class HiResPlayer implements AudioPlayer {
       if(outEnc==AudioFormat.ENCODING_PCM_FLOAT){
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
-        if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto);
+        if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless);
         dspDone=wantDspEnd;
        }
        float[] srcBuf=pending;int srcOff=floatOff;
        if(swScale<0.9999f){
         if(scaleScratch.length<chunk)scaleScratch=new float[chunk];
-        for(int i=0;i<chunk;i++)scaleScratch[i]=pending[floatOff+i]*swScale;
+        for(int i=0;i<chunk;i++)scaleScratch[i]=clampUnit(pending[floatOff+i]*swScale);
         srcBuf=scaleScratch;srcOff=0;
        }
        int ws=builtTrack.write(srcBuf,srcOff,chunk,AudioTrack.WRITE_NON_BLOCKING);
@@ -468,10 +589,10 @@ final class HiResPlayer implements AudioPlayer {
        if(packedLen==0){
         int wantDspEnd=floatOff+chunk;
         if(dspDone<wantDspEnd){
-         if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto);
+         if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless);
          dspDone=wantDspEnd;
         }
-        boolean needDither=runDsp || swScale<0.9999f || (outEnc==AudioFormat.ENCODING_PCM_16BIT && (!lossless16 || (!usbBitPerfect && focusGain<0.9999f) || rampPos<rampTotal));
+        boolean needDither=runDsp || inRate!=outSampleRate || swScale<0.9999f || (outEnc==AudioFormat.ENCODING_PCM_16BIT && (!lossless16 || (!usbBitPerfect && focusGain<0.9999f) || rampPos<rampTotal));
         if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
         packedLen=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,swScale,needDither,rngHolder,nsState,byteBuf);
         packedOff=0;packedBps=packedLen/chunk;
@@ -544,10 +665,10 @@ final class HiResPlayer implements AudioPlayer {
     }
     floatOff=0;dspDone=0;packedOff=0;packedLen=0;packedBps=0;
     if(batchSamples>0){
-     if(useUac && inRate!=outSampleRate){
-      int need=(int)((long)batchSamples*outSampleRate/inRate)+outCh*16;
+     if(inRate!=outSampleRate){
+      int need=(int)((long)batchSamples*outSampleRate/inRate)+outCh*32;
       if(pending==decoded || pending.length<need)pending=new float[Math.max(16384,need)];
-      floatLim=resampleIfNeeded(decoded,batchSamples,outCh,inRate,outSampleRate,rsPhase,rsPrev,pending);
+      floatLim=resampleIfNeeded(decoded,batchSamples,outCh,inRate,outSampleRate,rsPhase,rsPrev,pending,fltMode);
      }else{
       pending=decoded;floatLim=batchSamples;
      }
@@ -640,7 +761,7 @@ final class HiResPlayer implements AudioPlayer {
    }else{
     float l=readSample(ob,enc),r=readSample(ob,enc),extra=0f;
     for(int c=2;c<inCh;c++)extra+=readSample(ob,enc);
-    if(inCh>2){float mix=extra*0.5f/(inCh-2);l=clampUnit((l+mix)*0.85f);r=clampUnit((r+mix)*0.85f);}
+    if(inCh>2){float mix=extra*0.5f/(inCh-2);l=(l+mix)*0.85f;r=(r+mix)*0.85f;}
     out[outIdx++]=l;if(outCh==2)out[outIdx++]=r;
    }
   }

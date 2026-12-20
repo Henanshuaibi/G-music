@@ -65,11 +65,16 @@ public final class PlaylistImporter {
 
  public static final class ResolvedMedia {
   public final String resolvedUrl,mediaUrl,mime,picUrl;
+  public final int bitrateKbps;
   public final Map<String,String> headers;
   public ResolvedMedia(String resolvedUrl,String mediaUrl,String mime,Map<String,String> headers,String picUrl){
+   this(resolvedUrl,mediaUrl,mime,headers,picUrl,0);
+  }
+  public ResolvedMedia(String resolvedUrl,String mediaUrl,String mime,Map<String,String> headers,String picUrl,int bitrateKbps){
    this.resolvedUrl=resolvedUrl;this.mediaUrl=mediaUrl;this.mime=mime;
    this.headers=headers==null?Collections.emptyMap():headers;
    this.picUrl=picUrl==null?"":picUrl;
+   this.bitrateKbps=Math.max(0,bitrateKbps);
   }
  }
 
@@ -1352,12 +1357,12 @@ public final class PlaylistImporter {
  public static ResolvedMedia openPlayableUrl(String source)throws Exception{
   if(source.startsWith("yt:")){
    YtClient.Result res=YtClient.open(source);
-   return new ResolvedMedia("yt:"+res.videoId,res.media,res.mime,res.headers,"");
+   return new ResolvedMedia("yt:"+res.videoId,res.media,res.mime,res.headers,"",res.bitrateKbps);
   }
   if(source.startsWith("bili:")){
    BiliClient.Result res=BiliClient.open(source.substring(5));
    String resolved=res.parts.isEmpty()?source:res.parts.get(res.selected).url;
-   return new ResolvedMedia(resolved,res.media,res.mime,BiliClient.headers(),res.pic);
+   return new ResolvedMedia(resolved,res.media,res.mime,BiliClient.headers(),res.pic,res.bitrateKbps);
   }
   throw new IOException("不支持的音源格式");
  }

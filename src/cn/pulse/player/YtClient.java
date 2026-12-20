@@ -21,10 +21,11 @@ public final class YtClient {
 
  public static final class Result {
   public final String videoId,title,author,media,mime;
-  public final int expectedMs;
+  public final int expectedMs,bitrateKbps;
   public final Map<String,String> headers;
-  Result(String id,String t,String a,String m,String mi,int ms){
-   this.videoId=id;this.title=t;this.author=a;this.media=m;this.mime=mi;this.expectedMs=ms;
+  Result(String id,String t,String a,String m,String mi,int ms){this(id,t,a,m,mi,ms,0);}
+  Result(String id,String t,String a,String m,String mi,int ms,int kbps){
+   this.videoId=id;this.title=t;this.author=a;this.media=m;this.mime=mi;this.expectedMs=ms;this.bitrateKbps=Math.max(0,kbps);
    Map<String,String> h=new HashMap<>();h.put("User-Agent",IOS_UA);this.headers=h;
   }
  }
@@ -176,7 +177,8 @@ public final class YtClient {
   String url=best.optString("url","");
   String rawMime=best.optString("mimeType","audio/mp4");
   String mime=rawMime.contains(";")?rawMime.substring(0,rawMime.indexOf(';')).trim():rawMime.trim();
-  return new Result(vid,title,author,url,mime,durMs);
+  int kbps=(best.optInt("bitrate",0)+500)/1000;
+  return new Result(vid,title,author,url,mime,durMs,kbps);
  }
 
  /** Picks best direct audio stream: prefers full-20kHz high-bitrate Opus (>=135kbps / 48kHz) for Hi-Fi air & clarity, else >=100kbps M4A/AAC. */

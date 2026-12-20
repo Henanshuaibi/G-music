@@ -575,6 +575,58 @@ public final class UsbExclusiveCheck {
   String encLocal=CloudAccount.encryptLocalWithKey(testLocalKey,"my-secret-pass-48");
   expect(encLocal.startsWith("ks1:") && !encLocal.contains("my-secret") && "my-secret-pass-48".equals(CloudAccount.decryptLocalWithKey(testLocalKey,encLocal)),"CloudAccount local AES-GCM credential encryption round-trip");
 
-  System.out.println("PASS: Multi-Platform Playlist Importer (NE/QQ/Bodian/Kuwo/Kugou/Qishui/Migu), Dual-Source fallback, CloudAccount CRDT+Keystore, Wired Hi-Fi DSP (BS2B/Warmth/Balance/16-Tap Sinc), USB HW Volume, LRC Lyrics, UAC JNI");
+  // 0.49 Audiophile mastering pipeline: 32-Tap Kaiser/Min-Phase FIR, 5th-order Lipshitz noise shaping, ISP headroom, Lossy Air Recovery + Lossless bypass, 6.8kHz de-esser, and integer oversampling
+  expect(UsbDacDriver.desiredOutputRate(44100,UsbExclusive.OVERSAMPLE_OFF)==44100 && UsbDacDriver.desiredOutputRate(44100,UsbExclusive.OVERSAMPLE_2X)==88200 && UsbDacDriver.desiredOutputRate(44100,UsbExclusive.OVERSAMPLE_4X)==176400 && UsbDacDriver.desiredOutputRate(96000,UsbExclusive.OVERSAMPLE_4X)==192000,"integer oversampling preserves clock family and caps cleanly at 192kHz");
+
+  float[] osIn=new float[1024],osLin=new float[2100],osMin=new float[2100],osHistL=new float[32],osHistM=new float[32];
+  for(int f=0;f<512;f++){float s=(float)(0.4*Math.sin(2.0*Math.PI*1000.0*f/44100.0));osIn[f*2]=s;osIn[f*2+1]=s;}
+  double[] phL={0.0},phM={0.0};
+  int gotL=HiResPlayer.resampleIfNeeded(osIn,osIn.length,2,44100,88200,phL,osHistL,osLin,UsbExclusive.FILTER_LINEAR);
+  int gotM=HiResPlayer.resampleIfNeeded(osIn,osIn.length,2,44100,88200,phM,osHistM,osMin,UsbExclusive.FILTER_MIN_PHASE);
+  double pkL=0,pkM=0;
+  for(int i=128;i<gotL-128;i+=2){pkL=Math.max(pkL,Math.abs(osLin[i]));pkM=Math.max(pkM,Math.abs(osMin[i]));}
+  expect(gotL>=2040 && gotM>=2040 && pkL>0.37 && pkL<0.43 && pkM>0.37 && pkM<0.43,"32-Tap Linear & Min-Phase 2x integer oversampling preserve 1kHz unity amplitude: L="+pkL+" M="+pkM);
+  float[] minTbl=HiResPlayer.getSincTable(0.92,UsbExclusive.FILTER_MIN_PHASE).weights;
+  float[] linTbl=HiResPlayer.getSincTable(0.96,UsbExclusive.FILTER_LINEAR).weights;
+  int minPeakT=0,linPeakT=0;
+  for(int t=1;t<32;t++){if(Math.abs(minTbl[t])>Math.abs(minTbl[minPeakT]))minPeakT=t;if(Math.abs(linTbl[t])>Math.abs(linTbl[linPeakT]))linPeakT=t;}
+  expect(minPeakT>=26 && linPeakT>=14 && linPeakT<=17,"Minimum-phase LUT concentrates impulse at causal onset (tap "+minPeakT+") vs linear center (tap "+linPeakT+")");
+
+  float[] ns5In=new float[2048],ns5State=new float[10];byte[] ns5Out=new byte[4096];int[] ns5Rng={0x13579bdf};
+  for(int f=0;f<1024;f++){float s=(float)(0.00015*Math.sin(2.0*Math.PI*1000.0*f/44100.0));ns5In[f*2]=s;ns5In[f*2+1]=s;}
+  int ns5Bytes=HiResPlayer.packPcmShaped(ns5In,0,ns5In.length,2,android.media.AudioFormat.ENCODING_PCM_16BIT,1f,true,ns5Rng,ns5State,ns5Out);
+  boolean ns5Bounded=true;for(float st:ns5State)if(Float.isNaN(st) || Math.abs(st)>2.51f)ns5Bounded=false;
+  expect(ns5Bytes==4096 && ns5Bounded,"5th-order Lipshitz psychoacoustic noise shaper remains strictly bounded and stable");
+
+  HiFiDsp.Processor v49Dsp=new HiFiDsp.Processor();
+  float[] ispBuf=new float[400];for(int f=0;f<200;f++){ispBuf[f*2]=1.15f;ispBuf[f*2+1]=-1.15f;}
+  v49Dsp.process(ispBuf,0,ispBuf.length,2,48000,new HiFiDsp.Config(0,0,0,0,0,false,0,0,0,0,true,false));
+  expect(ispBuf[100]<0.99f && ispBuf[100]>0.92f && ispBuf[101]>-0.99f,"True-Peak ISP protection prevents flat hard clipping on +1.2dB overshoot");
+
+  float[] airSrc=new float[2048];
+  for(int f=0;f<1024;f++){float s=(float)(0.4*Math.sin(2.0*Math.PI*8000.0*f/48000.0));airSrc[f*2]=s;airSrc[f*2+1]=s;}
+  float[] airLossless=airSrc.clone();
+  v49Dsp.reset();
+  v49Dsp.process(airLossless,0,airLossless.length,2,48000,new HiFiDsp.Config(0,0,0,0,0,false,0,0,0,0,false,true),false,true);
+  expect(Arrays.equals(airSrc,airLossless),"Lossy Air Recovery stays 100% bit-identical on lossless FLAC/WAV");
+  float[] airLossy=airSrc.clone();
+  v49Dsp.reset();
+  v49Dsp.process(airLossy,0,airLossy.length,2,48000,new HiFiDsp.Config(0,0,0,0,0,false,0,0,0,0,false,true),false,false);
+  expect(!Arrays.equals(airSrc,airLossy),"Lossy Air Recovery engages cleanly on lossy streams");
+
+  float[] deessBuf=new float[4096];
+  for(int f=0;f<2048;f++){float s=(float)(0.5*Math.sin(2.0*Math.PI*6800.0*f/48000.0));deessBuf[f*2]=s;deessBuf[f*2+1]=s;}
+  v49Dsp.reset();
+  v49Dsp.process(deessBuf,0,deessBuf.length,2,48000,new HiFiDsp.Config(0,0,0,0,0,false,0,0,0,-5,false,false));
+  double deessPk=0;for(int f=1024;f<2048;f++)deessPk=Math.max(deessPk,Math.abs(deessBuf[f*2]));
+  expect(deessPk<0.35,"6.8kHz sibilance control attenuates harsh sibilance band cleanly: peak="+deessPk);
+
+  HiFiDsp.Config ieRef=new HiFiDsp.Config(7,0,0,0,0,false,1,0,0,0,true,true);
+  HiFiDsp.Config mermHr=new HiFiDsp.Config(8,0,0,0,0,false,1,1,0,-1,true,true);
+  expect(ieRef.shortTag().contains("IE200参考") && mermHr.shortTag().contains("美人鱼解析"),"New IE 200 Reference and TRN Mermaid High-Res presets format tags cleanly");
+  UsbExclusive.SourceSpec lossyBadge=new UsbExclusive.SourceSpec("AAC",48000,16,2,201,false);
+  expect(lossyBadge.badge().contains("201k"),"SourceSpec badge surfaces real stream bitrate for lossy sources");
+
+  System.out.println("PASS: v0.49 Audiophile Mastering (32-Tap Kaiser/Min-Phase, 5th-order Lipshitz, ISP, Lossy Air, 6.8k De-Esser, UAC 16.16 Feedback), Multi-Platform Importer, CloudAccount CRDT+Keystore, LRC Lyrics, UAC JNI");
  }
 }

@@ -28,6 +28,21 @@ public final class UsbExclusive {
  /** UAC 硬件独占音量：0..100，首次默认 45（约 -27.5 dB，保护高敏入耳耳塞）；100 为 0.0 dB 满幅源码直通。 */
  public static int uacVolume(Context c){int v=c.getSharedPreferences("playback",0).getInt("uacVolume",45);return Math.max(0,Math.min(100,v));}
  public static void setUacVolume(Context c,int v){c.getSharedPreferences("playback",0).edit().putInt("uacVolume",Math.max(0,Math.min(100,v))).apply();}
+ public static final int OVERSAMPLE_OFF=0,OVERSAMPLE_2X=1,OVERSAMPLE_4X=2;
+ public static final String[] OVERSAMPLE_NAMES={
+  "关闭（原生采样率 Bit-Perfect 直出）",
+  "2x 整数倍升频（44.1→88.2k / 48→96k）",
+  "4x 整数倍升频（44.1→176.4k / 48→192k）"
+ };
+ public static final int FILTER_LINEAR=0,FILTER_MIN_PHASE=1;
+ public static final String[] FILTER_NAMES={
+  "线性相位（Kaiser 32-Tap · 精准通透）",
+  "最小相位（零预振铃 · 瞬态模拟自然）"
+ };
+ public static int oversampleMode(Context c){int v=c.getSharedPreferences("playback",0).getInt("oversampleMode",OVERSAMPLE_OFF);return Math.max(0,Math.min(OVERSAMPLE_NAMES.length-1,v));}
+ public static void setOversampleMode(Context c,int m){c.getSharedPreferences("playback",0).edit().putInt("oversampleMode",Math.max(0,Math.min(OVERSAMPLE_NAMES.length-1,m))).apply();}
+ public static int filterMode(Context c){int v=c.getSharedPreferences("playback",0).getInt("filterMode",FILTER_MIN_PHASE);return Math.max(0,Math.min(FILTER_NAMES.length-1,v));}
+ public static void setFilterMode(Context c,int m){c.getSharedPreferences("playback",0).edit().putInt("filterMode",Math.max(0,Math.min(FILTER_NAMES.length-1,m))).apply();}
  public static boolean uacHwVolume(Context c){return c.getSharedPreferences("playback",0).getBoolean("uacHwVolume",true);}
  public static void setUacHwVolume(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("uacHwVolume",on).apply();}
  public static float uacGain(int vol){if(vol<=0)return 0f;if(vol>=100)return 1f;return (float)Math.pow(10.0,((vol-100)*0.50)/20.0);}
@@ -61,6 +76,7 @@ public final class UsbExclusive {
   public String badge(){
    StringBuilder b=new StringBuilder();if(!codec.isEmpty())b.append(codec);
    if(sampleRate>0){if(b.length()>0)b.append(' ');b.append(rateName(sampleRate));if(bitDepth>0)b.append('/').append(bitDepth).append("bit");}
+   if(!lossless && bitrateKbps>0){if(b.length()>0)b.append(" · ");b.append(bitrateKbps).append("k");}
    return b.toString();
   }
   public String detail(){
@@ -247,6 +263,8 @@ public final class UsbExclusive {
   b.append("【解码引擎】").append(uacSession!=null && uacSession.healthy()?"UAC 原生硬件等时直驱 + 64bit 双精度管线":(hires?"Hi-Res 32bit 浮点直出 + 64bit 管线":"系统 MediaPlayer 兼容引擎"));
   if(engineDetail!=null && !engineDetail.isEmpty())b.append("（").append(engineDetail).append("）");
   b.append("\n");
+  int osMode=oversampleMode(context),fltMode=filterMode(context);
+  b.append("【升频滤波】").append(osMode==OVERSAMPLE_OFF?"关闭（原生采样率 Bit-Perfect）":((osMode==OVERSAMPLE_4X?"4x":"2x")+" 整数倍升频 · "+FILTER_NAMES[fltMode])).append("\n");
   b.append("【母带调音】").append(btNow && btEnhance(context) && dsp.eqPreset==0?("蓝牙智能增强已激活（"+btLabel+"）"+(dsp.shortTag().isEmpty()?"":" + "+dsp.shortTag())):(HiFiDsp.PROFILE_NAMES[HiFiDsp.activeProfile(context)]+" · "+(dsp.isBitPerfectBypass()?"纯 Bit-Perfect 源码直通":dsp.shortTag()))).append("\n");
   if(btNow)b.append("【蓝牙链路】已连接 ").append(btLabel).append(" · 750ms 抗抖动浮点缓冲 + 防编码破音保护\n");
   b.append("【后台保活】").append(bgOk?"电池无限制已放行":"受系统省电限制（请点上方按钮放行）").append(" · ").append(keepFocus?"防抢焦点已开启":"跟随系统焦点");

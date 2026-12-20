@@ -8,7 +8,7 @@ public final class BiliClient {
  private static volatile String cachedCookie="";
  private static volatile long cookieTimestamp=0L;
 
- public static final class Result {public final ArrayList<PlayerService.Track> parts=new ArrayList<>();public int selected;public String media,mime="video/mp4",pic="";public int expectedMs;}
+ public static final class Result {public final ArrayList<PlayerService.Track> parts=new ArrayList<>();public int selected;public String media,mime="video/mp4",pic="";public int expectedMs,bitrateKbps;}
 
  public static Map<String,String> headers(){
   Map<String,String> h=new HashMap<>();
@@ -131,15 +131,15 @@ public final class BiliClient {
   }
   if(!found)throw new IOException("视频分集已失效");result.selected=wantedCid==null?page:0;
   PlayerService.Track selected=result.parts.get(result.selected);String cid=selected.url.substring(selected.url.indexOf("?cid=")+5);result.expectedMs=selected.expectedMs;
-  JSONObject media=request("https://api.bilibili.com/x/player/playurl?bvid="+bv+"&cid="+cid+"&qn=80&fnval=4048&fourk=0");
+  JSONObject media=request("https://api.bilibili.com/x/player/playurl?bvid="+bv+"&cid="+cid+"&qn=120&fnval=4048&fourk=1");
   if(media.optInt("is_preview",0)!=0)throw new IOException("该视频仅提供试看，请选择公开视频");
   if(result.expectedMs>0 && media.optLong("timelength")>0 && media.optLong("timelength")+5000<result.expectedMs)throw new IOException("音源时长与分集不符，已停止加载，请换一个结果");
   JSONObject dash=media.optJSONObject("dash");
   JSONObject flacObj=dash==null?null:dash.optJSONObject("flac");
   JSONObject flacAud=flacObj==null?null:flacObj.optJSONObject("audio");
-  if(flacAud!=null){String u=flacAud.optString("baseUrl",flacAud.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=flacAud.optString("mimeType",flacAud.optString("mime_type","audio/flac"));}}
+  if(flacAud!=null){String u=flacAud.optString("baseUrl",flacAud.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=flacAud.optString("mimeType",flacAud.optString("mime_type","audio/flac"));result.bitrateKbps=(flacAud.optInt("bandwidth",0)+500)/1000;}}
   JSONArray audio=dash==null?null:dash.optJSONArray("audio");
-  if(result.media==null && audio!=null && audio.length()>0){JSONObject best=audio.getJSONObject(0);for(int i=1;i<audio.length();i++){JSONObject item=audio.getJSONObject(i);if(item.optInt("bandwidth")>best.optInt("bandwidth"))best=item;}String u=best.optString("baseUrl",best.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=best.optString("mimeType",best.optString("mime_type","audio/mp4"));}}
+  if(result.media==null && audio!=null && audio.length()>0){JSONObject best=audio.getJSONObject(0);for(int i=1;i<audio.length();i++){JSONObject item=audio.getJSONObject(i);if(item.optInt("bandwidth")>best.optInt("bandwidth"))best=item;}String u=best.optString("baseUrl",best.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=best.optString("mimeType",best.optString("mime_type","audio/mp4"));result.bitrateKbps=(best.optInt("bandwidth",0)+500)/1000;}}
   JSONArray direct=media.optJSONArray("durl");if(result.media==null && direct!=null && direct.length()==1){String u=direct.getJSONObject(0).optString("url");if(u.startsWith("https://"))result.media=u;}
   if(result.media==null)throw new IOException("该视频没有可播放的公开音频，请换一个结果");return result;
  }
