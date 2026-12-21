@@ -254,12 +254,22 @@ public final class UsbExclusive {
  }
  static void clear(AudioManager audio){if(audio!=null && systemMixerSupported())try{Api34.clear(audio);}catch(RuntimeException ignored){}}
 
+ public static boolean hasExternalOutput(AudioManager audio){
+  if(audio==null)return false;
+  for(AudioDeviceInfo d:audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)){
+   int t=d.getType();
+   if(isUsb(t) || isBluetooth(t) || t==AudioDeviceInfo.TYPE_WIRED_HEADSET || t==AudioDeviceInfo.TYPE_WIRED_HEADPHONES)return true;
+  }
+  return false;
+ }
  public static String compactSummary(Context context,AudioManager audio,UsbDacDriver.Session uacSession,SourceSpec currentSpec,String engineDetail,String telemetry){
   HiFiDsp.Config dsp=HiFiDsp.load(context);
   int mm=HiFiDsp.activeMasterMode(context);
-  String modeName=HiFiDsp.isAbBypass()?"原声对比中（Bit-Perfect）":(mm>=0 && mm<HiFiDsp.MASTER_MODE_NAMES.length?HiFiDsp.MASTER_MODE_NAMES[mm]:(dsp.isBitPerfectBypass()?"纯原声直通":"自定义专业调音"));
+  boolean uacOn=(uacSession!=null && uacSession.healthy());
+  boolean spkSafe=!uacOn && audio!=null && !hasExternalOutput(audio);
+  String modeName=spkSafe?"手机外放保护（插耳机秒恢复）":(HiFiDsp.isAbBypass()?"原声对比中（Bit-Perfect）":(mm>=0 && mm<HiFiDsp.MASTER_MODE_NAMES.length?HiFiDsp.MASTER_MODE_NAMES[mm]:(dsp.isBitPerfectBypass()?"纯原声直通":"自定义专业调音")));
   boolean fallback=engineDetail!=null && engineDetail.contains("回退兼容");
-  String out=fallback?"兼容引擎（当前曲目暂不走 DSP）":((uacSession!=null && uacSession.healthy())?("USB 硬件独占 "+rateName(uacSession.sampleRate)+"/"+uacSession.profile.bitResolution+"bit"):(hasBluetoothOutput(audio)?("蓝牙 · "+bluetoothName(audio)):(hasUsbOutput(audio)?"USB 音频设备":"Hi-Res 浮点直出")));
+  String out=fallback?"兼容引擎（当前曲目暂不走 DSP）":(uacOn?("USB 硬件独占 "+rateName(uacSession.sampleRate)+"/"+uacSession.profile.bitResolution+"bit"):(hasBluetoothOutput(audio)?("蓝牙 · "+bluetoothName(audio)):(hasUsbOutput(audio)?"USB 音频设备":(spkSafe?"手机外放":"Hi-Res 浮点直出"))));
   String src=currentSpec==null||currentSpec==SourceSpec.UNKNOWN?"等待播放":currentSpec.badge();
   StringBuilder sb=new StringBuilder();
   sb.append(out).append("  ·  ").append(src).append("\n当前听感：").append(modeName);

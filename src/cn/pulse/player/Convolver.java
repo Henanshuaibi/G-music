@@ -41,6 +41,7 @@ public final class Convolver {
 
  public static final int BLOCK=1024;
  static final int FFT_N=2048;
+ static final int HALF_BINS=FFT_N/2+1; // 1025 Hermitian half-spectrum bins (2x faster MAC, 50% less RAM!)
  static final int MAX_PARTS=16; // up to 16384 taps (~341ms @ 48kHz)
  private static final String CUSTOM_IRS_FILE="custom_convolver.irs";
 
@@ -555,8 +556,8 @@ public final class Convolver {
  private final double[] outL=new double[BLOCK],outR=new double[BLOCK];
  private final double[] ovL=new double[BLOCK],ovR=new double[BLOCK];
  private final double[] fftRe=new double[FFT_N],fftIm=new double[FFT_N];
- private final double[] accLRe=new double[FFT_N],accLIm=new double[FFT_N];
- private final double[] accRRe=new double[FFT_N],accRIm=new double[FFT_N];
+ private final double[] accLRe=new double[HALF_BINS],accLIm=new double[HALF_BINS];
+ private final double[] accRRe=new double[HALF_BINS],accRIm=new double[HALF_BINS];
  private int inPos=0;
  private boolean ready=false;
 
@@ -594,53 +595,63 @@ public final class Convolver {
   int parts=Math.min(MAX_PARTS,(imp.length+BLOCK-1)/BLOCK);
   numParts=parts;
   trueStereo=imp.trueStereo;
-  hLLRe=new double[parts][FFT_N];hLLIm=new double[parts][FFT_N];
-  hRRRe=new double[parts][FFT_N];hRRIm=new double[parts][FFT_N];
+  hLLRe=new double[parts][HALF_BINS];hLLIm=new double[parts][HALF_BINS];
+  hRRRe=new double[parts][HALF_BINS];hRRIm=new double[parts][HALF_BINS];
   if(trueStereo){
-   hLRRe=new double[parts][FFT_N];hLRIm=new double[parts][FFT_N];
-   hRLRe=new double[parts][FFT_N];hRLIm=new double[parts][FFT_N];
+   hLRRe=new double[parts][HALF_BINS];hLRIm=new double[parts][HALF_BINS];
+   hRLRe=new double[parts][HALF_BINS];hRLIm=new double[parts][HALF_BINS];
   }else{
    hLRRe=hLRIm=hRLRe=hRLIm=null;
   }
+  double[] tmpRe=new double[FFT_N],tmpIm=new double[FFT_N];
   for(int p=0;p<parts;p++){
-   encodePartition(imp.ll,p,hLLRe[p],hLLIm[p]);
-   encodePartition(imp.rr,p,hRRRe[p],hRRIm[p]);
+   encodePartition(imp.ll,p,tmpRe,tmpIm,hLLRe[p],hLLIm[p]);
+   encodePartition(imp.rr,p,tmpRe,tmpIm,hRRRe[p],hRRIm[p]);
    if(trueStereo){
-    encodePartition(imp.lr,p,hLRRe[p],hLRIm[p]);
-    encodePartition(imp.rl,p,hRLRe[p],hRLIm[p]);
+    encodePartition(imp.lr,p,tmpRe,tmpIm,hLRRe[p],hLRIm[p]);
+    encodePartition(imp.rl,p,tmpRe,tmpIm,hRLRe[p],hRLIm[p]);
    }
   }
-  fdlLRe=new double[parts][FFT_N];fdlLIm=new double[parts][FFT_N];
-  fdlRRe=new double[parts][FFT_N];fdlRIm=new double[parts][FFT_N];
+  fdlLRe=new double[parts][HALF_BINS];fdlLIm=new double[parts][HALF_BINS];
+  fdlRRe=new double[parts][HALF_BINS];fdlRIm=new double[parts][HALF_BINS];
   reset();
   ready=true;
  }
 
- private static void encodePartition(double[] h,int partIdx,double[] outRe,double[] outIm){
-  Arrays.fill(outRe,0.0);Arrays.fill(outIm,0.0);
+ private static void encodePartition(double[] h,int partIdx,double[] tmpRe,double[] tmpIm,double[] outRe,double[] outIm){
+  Arrays.fill(tmpRe,0.0);Arrays.fill(tmpIm,0.0);
   int start=partIdx*BLOCK;
   int copy=Math.min(BLOCK,Math.max(0,h.length-start));
-  if(copy>0)System.arraycopy(h,start,outRe,0,copy);
-  fft(outRe,outIm,false);
+  if(copy>0)System.arraycopy(h,start,tmpRe,0,copy);
+  fft(tmpRe,tmpIm,false);
+  System.arraycopy(tmpRe,0,outRe,0,HALF_BINS);
+  System.arraycopy(tmpIm,0,outIm,0,HALF_BINS);
  }
 
  private void processBlock(){
   // Snapshot exact BLOCK-delayed dry audio for zero-skew Wet/Dry blending
   System.arraycopy(inL,0,dryL,0,BLOCK);
   System.arraycopy(inR,0,dryR,0,BLOCK);
-  // Forward FFT of Left input block into FDL slot fdlPos
-  double[] xlRe=fdlLRe[fdlPos],xlIm=fdlLIm[fdlPos];
-  System.arraycopy(inL,0,xlRe,0,BLOCK);
-  Arrays.fill(xlRe,BLOCK,FFT_N,0.0);
-  Arrays.fill(xlIm,0.0);
-  fft(xlRe,xlIm,false);
 
-  // Forward FFT of Right input block into FDL slot fdlPos
+  // Two-for-One Stereo Real Forward FFT: pack inL (real) + inR (imag) into ONE FFT!
+  System.arraycopy(inL,0,fftRe,0,BLOCK);
+  Arrays.fill(fftRe,BLOCK,FFT_N,0.0);
+  System.arraycopy(inR,0,fftIm,0,BLOCK);
+  Arrays.fill(fftIm,BLOCK,FFT_N,0.0);
+  fft(fftRe,fftIm,false);
+
+  // Unpack Hermitian half-spectrum (0..HALF_BINS-1) for Left and Right into FDL slot fdlPos
+  final int half=FFT_N>>1;
+  double[] xlRe=fdlLRe[fdlPos],xlIm=fdlLIm[fdlPos];
   double[] xrRe=fdlRRe[fdlPos],xrIm=fdlRIm[fdlPos];
-  System.arraycopy(inR,0,xrRe,0,BLOCK);
-  Arrays.fill(xrRe,BLOCK,FFT_N,0.0);
-  Arrays.fill(xrIm,0.0);
-  fft(xrRe,xrIm,false);
+  xlRe[0]=fftRe[0];xlIm[0]=0.0;xrRe[0]=fftIm[0];xrIm[0]=0.0;
+  xlRe[half]=fftRe[half];xlIm[half]=0.0;xrRe[half]=fftIm[half];xrIm[half]=0.0;
+  for(int k=1;k<half;k++){
+   int m=FFT_N-k;
+   double rk=fftRe[k],ik=fftIm[k],rm=fftRe[m],im=fftIm[m];
+   xlRe[k]=0.5*(rk+rm);xlIm[k]=0.5*(ik-im);
+   xrRe[k]=0.5*(ik+im);xrIm[k]=0.5*(rm-rk);
+  }
 
   Arrays.fill(accLRe,0.0);Arrays.fill(accLIm,0.0);
   Arrays.fill(accRRe,0.0);Arrays.fill(accRIm,0.0);
@@ -652,7 +663,7 @@ public final class Convolver {
    double[] llRe=hLLRe[p],llIm=hLLIm[p];
    double[] rrRe=hRRRe[p],rrIm=hRRIm[p];
    if(!trueStereo){
-    for(int k=0;k<FFT_N;k++){
+    for(int k=0;k<HALF_BINS;k++){
      accLRe[k]+=sLRe[k]*llRe[k]-sLIm[k]*llIm[k];
      accLIm[k]+=sLRe[k]*llIm[k]+sLIm[k]*llRe[k];
      accRRe[k]+=sRRe[k]*rrRe[k]-sRIm[k]*rrIm[k];
@@ -661,7 +672,7 @@ public final class Convolver {
    }else{
     double[] lrRe=hLRRe[p],lrIm=hLRIm[p];
     double[] rlRe=hRLRe[p],rlIm=hRLIm[p];
-    for(int k=0;k<FFT_N;k++){
+    for(int k=0;k<HALF_BINS;k++){
      accLRe[k]+=(sLRe[k]*llRe[k]-sLIm[k]*llIm[k])+(sRRe[k]*rlRe[k]-sRIm[k]*rlIm[k]);
      accLIm[k]+=(sLRe[k]*llIm[k]+sLIm[k]*llRe[k])+(sRRe[k]*rlIm[k]+sRIm[k]*rlRe[k]);
      accRRe[k]+=(sRRe[k]*rrRe[k]-sRIm[k]*rrIm[k])+(sLRe[k]*lrRe[k]-sLIm[k]*lrIm[k]);
@@ -671,22 +682,19 @@ public final class Convolver {
   }
   fdlPos++;if(fdlPos>=numParts)fdlPos=0;
 
-  // Inverse FFT + Overlap-Add for Left
-  System.arraycopy(accLRe,0,fftRe,0,FFT_N);
-  System.arraycopy(accLIm,0,fftIm,0,FFT_N);
-  fft(fftRe,fftIm,true);
-  for(int i=0;i<BLOCK;i++){
-   outL[i]=fftRe[i]+ovL[i];
-   ovL[i]=fftRe[i+BLOCK];
+  // Two-for-One Stereo Real Inverse FFT: pack Y_L + j*Y_R via exact Hermitian symmetry into ONE IFFT!
+  fftRe[0]=accLRe[0];fftIm[0]=accRRe[0];
+  fftRe[half]=accLRe[half];fftIm[half]=accRRe[half];
+  for(int k=1;k<half;k++){
+   int m=FFT_N-k;
+   double aL=accLRe[k],bL=accLIm[k],aR=accRRe[k],bR=accRIm[k];
+   fftRe[k]=aL-bR;fftIm[k]=bL+aR;
+   fftRe[m]=aL+bR;fftIm[m]=aR-bL;
   }
-
-  // Inverse FFT + Overlap-Add for Right
-  System.arraycopy(accRRe,0,fftRe,0,FFT_N);
-  System.arraycopy(accRIm,0,fftIm,0,FFT_N);
   fft(fftRe,fftIm,true);
   for(int i=0;i<BLOCK;i++){
-   outR[i]=fftRe[i]+ovR[i];
-   ovR[i]=fftRe[i+BLOCK];
+   outL[i]=fftRe[i]+ovL[i];ovL[i]=fftRe[i+BLOCK];
+   outR[i]=fftIm[i]+ovR[i];ovR[i]=fftIm[i+BLOCK];
   }
  }
 

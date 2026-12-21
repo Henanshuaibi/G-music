@@ -23,8 +23,9 @@ final class HiResPlayer implements AudioPlayer {
  private Context sourceContext;private String uri;private Map<String,String> headers=Collections.emptyMap();
  private volatile AudioPlayer fallback;private volatile AudioTrack track;private Thread worker;
  private volatile boolean prepared,released,wantPlay,fadingPause;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0,hintedBitrateKbps=0;
- private volatile long writtenFrames,headZero,meterClipCount;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f,listeningVolLevel=0.5f,meterPeakDb=-96f;private volatile boolean usbBitPerfect,btOutputActive;
- private volatile HttpAudioSource activeHttp;
+ private volatile long writtenFrames,headZero,meterClipCount;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f,listeningVolLevel=0.5f,meterPeakDb=-96f;private volatile boolean usbBitPerfect,btOutputActive,speakerSafeActive;
+ private volatile HttpAudioSource activeHttp,preWarmedHttp;
+ private volatile String preWarmedUrl="";
  private int ditherState=0x6d2b79f5;
  private final Runnable fadeStep=new Runnable(){
   public void run(){
@@ -42,6 +43,7 @@ final class HiResPlayer implements AudioPlayer {
   this.dspConfig=HiFiDsp.load(this.app);
   AudioManager am=(AudioManager)this.app.getSystemService(Context.AUDIO_SERVICE);
   this.btOutputActive=UsbExclusive.hasBluetoothOutput(am) && UsbExclusive.btEnhance(this.app);
+  this.speakerSafeActive=am!=null && !UsbExclusive.hasExternalOutput(am);
  }
  void setUsbTarget(UsbExclusive.Target target){this.usbTarget=target;}
  void setUacSession(UsbDacDriver.Session session){this.uacSession=session;}
@@ -80,6 +82,8 @@ final class HiResPlayer implements AudioPlayer {
  }
  void setBitrateHint(int kbps){this.hintedBitrateKbps=Math.max(0,kbps);}
  void setBluetoothActive(boolean on){this.btOutputActive=on;}
+ void setSpeakerSafe(boolean spk){this.speakerSafeActive=spk;}
+ void setPreWarmedSource(String u,HttpAudioSource src){this.preWarmedUrl=u==null?"":u;this.preWarmedHttp=src;}
  void setSleepGain(float g){
   float v=Math.max(0f,Math.min(1f,g));this.sleepGain=v;
   AudioPlayer fb=fallback;if(fb!=null){fb.volume(focusGain*v);return;}
@@ -161,6 +165,7 @@ final class HiResPlayer implements AudioPlayer {
   main.removeCallbacks(fadeStep);
   synchronized(lock){if(released)return;released=true;wantPlay=false;UsbDacDriver.Session uac=uacSession;if(uac!=null)uac.setPlaying(false);lock.notifyAll();}
   if(worker!=null)worker.interrupt();
+  HttpAudioSource leftover=preWarmedHttp;preWarmedHttp=null;preWarmedUrl="";if(leftover!=null)leftover.close();
   AudioPlayer fb=fallback;if(fb!=null)fb.release();
  }
  public boolean playing(){
@@ -478,8 +483,12 @@ final class HiResPlayer implements AudioPlayer {
   try{
    Context ctx=sourceContext!=null?sourceContext:app;
    if(uri.startsWith("content:"))extractor.setDataSource(ctx,Uri.parse(uri),headers);
-   else if(uri.startsWith("https://")){HttpAudioSource hs=new HttpAudioSource(uri,headers);http=hs;activeHttp=hs;extractor.setDataSource(http);}
-   else extractor.setDataSource(uri,headers);
+   else if(uri.startsWith("https://")){
+    HttpAudioSource warm=preWarmedHttp;
+    if(warm!=null && uri.equals(preWarmedUrl) && !warm.isClosed()){preWarmedHttp=null;preWarmedUrl="";http=warm;activeHttp=warm;}
+    else{if(warm!=null){preWarmedHttp=null;preWarmedUrl="";warm.close();}HttpAudioSource hs=new HttpAudioSource(uri,headers);http=hs;activeHttp=hs;}
+    extractor.setDataSource(http);
+   }else extractor.setDataSource(uri,headers);
    MediaFormat trackFormat=null;
    for(int i=0;i<extractor.getTrackCount();i++){MediaFormat f=extractor.getTrackFormat(i);String m=f.getString(MediaFormat.KEY_MIME);if(m!=null && m.startsWith("audio/")){extractor.selectTrack(i);trackFormat=f;break;}}
    if(trackFormat==null)throw new IllegalStateException("no audio track");
@@ -615,7 +624,8 @@ final class HiResPlayer implements AudioPlayer {
      }
      HiFiDsp.Config cfg=dspConfig;boolean btAuto=!useUac && btOutputActive;
      boolean abBypass=HiFiDsp.isAbBypass();
-     boolean runDsp=!abBypass && ((cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+     boolean spkSafe=!useUac && speakerSafeActive;
+     boolean runDsp=!abBypass && !spkSafe && ((cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
      if(!useUac && cfg!=null && cfg.nightLoudness && sysAm!=null){
       long nowMs=SystemClock.elapsedRealtime();
       if(nowMs-lastVolPollMs>1200L){

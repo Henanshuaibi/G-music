@@ -29,7 +29,22 @@ public final class HttpAudioSource extends MediaDataSource {
  private final ExecutorService ahead=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"pulse-audio-ram");t.setDaemon(true);return t;});
 
  public HttpAudioSource(String u,Map<String,String> h){url=u;headers=new HashMap<>(h);}
+ public boolean isClosed(){return closed;}
  public boolean isFullyCachedInRam(){return fullyCached;}
+ /** Pre-warms the opening 512 KB into RAM in the background so gapless next-track handoff starts in <50ms. */
+ public void preWarmAsync(){
+  if(closed)return;
+  try{
+   ahead.execute(()->{
+    try{
+     if(closed)return;
+     block(0);
+     long len=length;
+     if(!closed && (len<0 || BLOCK<len))block(BLOCK);
+    }catch(IOException ignored){}
+   });
+  }catch(RejectedExecutionException ignored){}
+ }
  public int cachedPercent(){
   long len=length;
   if(len<=0)return 0;

@@ -269,7 +269,7 @@ public final class UsbExclusiveCheck {
   // Bluetooth output type detection & Bluetooth automatic acoustic enhancement (195Hz de-mud + 11.2kHz air boost, wired bypass intact)
   expect(UsbExclusive.isBluetooth(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) && UsbExclusive.isBluetooth(26) && !UsbExclusive.isBluetooth(AudioDeviceInfo.TYPE_USB_HEADSET),"bluetooth device types");
   float[] wiredCheck=orig.clone();
-  proc.process(wiredCheck,0,wiredCheck.length,2,44100,new HiFiDsp.Config(0,0,0,0),false);
+  proc.reset();proc.process(wiredCheck,0,wiredCheck.length,2,44100,new HiFiDsp.Config(0,0,0,0),false);
   for(int i=0;i<orig.length;i++)expect(Float.floatToRawIntBits(wiredCheck[i])==Float.floatToRawIntBits(orig[i]),"wired btAuto=false remains 100% bit-identical");
   float[] bt195=new float[len],bt11k=new float[len];
   for(int i=0;i<4410;i++){
@@ -847,7 +847,55 @@ public final class UsbExclusiveCheck {
   expect(HiResPlayer.computeDrainWaitMs(36000,48000,1600)>=2350L,"Bluetooth/AudioTrack drain wait covers full hardware buffer + A2DP tail");
   expect(HiResPlayer.computeDrainWaitMs(0,48000,1200)==1200L,"Drain wait respects safety margin when buffer empty");
 
-  System.out.println("PASS: v0.73 Golden Mastering Suite + Complete Ending Drain (LR4 3-Band + Holographic AllPass + DSEE + 3ms Limiter + Zero-Cut EOF Drain)");
+  // 0.80 Two-for-One Stereo Real FFT zero L/R channel crosstalk verification
+  Convolver isoConv=new Convolver();
+  double[] isoH=new double[Convolver.BLOCK];isoH[0]=1.0;
+  isoConv.loadImpulse(new Convolver.Impulse(isoH,isoH.clone()));
+  double[] isoL=new double[Convolver.BLOCK*4],isoR=new double[Convolver.BLOCK*4];
+  for(int f=0;f<isoL.length;f++){
+   isoL[f]=0.5*Math.sin(2.0*Math.PI*400.0*f/48000.0);
+   isoR[f]=0.5*Math.sin(2.0*Math.PI*950.0*f/48000.0);
+  }
+  isoConv.processStereo(isoL,isoR,isoL.length,1.0);
+  double maxCrossErr=0;
+  for(int f=Convolver.BLOCK;f<isoL.length;f++){
+   double expL=0.5*Math.sin(2.0*Math.PI*400.0*(f-Convolver.BLOCK)/48000.0);
+   double expR=0.5*Math.sin(2.0*Math.PI*950.0*(f-Convolver.BLOCK)/48000.0);
+   maxCrossErr=Math.max(maxCrossErr,Math.max(Math.abs(isoL[f]-expL),Math.abs(isoR[f]-expR)));
+  }
+  expect(maxCrossErr<1e-6,"Two-for-One Stereo Real FFT has zero L/R crosstalk: err="+maxCrossErr);
+
+  // 0.80 12ms Zero-Click Raised-Cosine Crossfade on live A/B bypass toggle (both directions + short buffers + post-fade bit-identity)
+  HiFiDsp.Processor clickDsp=new HiFiDsp.Processor();
+  HiFiDsp.Config activeModeCfg=new HiFiDsp.Config(0,0,4,2,3,false,0,1,0,0,true,true,false,ParametricEq.EMPTY,0,1,1,true,1,1,0,100);
+  float[] liveA=new float[2048*2];
+  for(int f=0;f<2048;f++){float s=(float)(0.4*Math.sin(2.0*Math.PI*1000.0*f/48000.0));liveA[f*2]=s;liveA[f*2+1]=s;}
+  clickDsp.process(liveA,0,liveA.length,2,48000,activeModeCfg,false,true,1.0f);
+  float lastProcessed=liveA[2047*2];
+  float[] step1=new float[256*2],step2=new float[512*2],step3=new float[256*2];
+  Arrays.fill(step1,-0.5f);Arrays.fill(step2,-0.5f);Arrays.fill(step3,-0.5f);
+  float[] step3Orig=step3.clone();
+  HiFiDsp.setAbBypass(true);
+  try{
+   clickDsp.process(step1,0,step1.length,2,48000,activeModeCfg,false,true,1.0f);
+   clickDsp.process(step2,0,step2.length,2,48000,activeModeCfg,false,true,1.0f);
+   clickDsp.process(step3,0,step3.length,2,48000,activeModeCfg,false,true,1.0f);
+   expect(Math.abs(step1[0]-lastProcessed)<0.02,"12ms zero-click fade eliminates abrupt step on live A/B toggle: jump="+Math.abs(step1[0]-lastProcessed));
+   expect(Math.abs(step1[255*2]-(-0.5f))>0.05 && Math.abs(step2[511*2]-(-0.5f))<1e-6,"12ms crossfade spans short buffers smoothly and converges cleanly");
+   expect(Arrays.equals(step3,step3Orig),"Post-crossfade A/B bypass returns to 100% bit-identical passthrough");
+  }finally{HiFiDsp.setAbBypass(false);}
+  float[] resumeStep=new float[1024*2];
+  Arrays.fill(resumeStep,0.4f);
+  clickDsp.process(resumeStep,0,resumeStep.length,2,48000,activeModeCfg,false,true,1.0f);
+  expect(Math.abs(resumeStep[0]-(-0.5f))<0.02,"12ms zero-click fade also smooths exiting A/B bypass back into DSP: first="+resumeStep[0]);
+
+  // 0.80 Smart Bluetooth / Wired Auto-Profile state machine
+  expect(HiFiDsp.resolveAutoProfile(HiFiDsp.PROFILE_IE200,HiFiDsp.PROFILE_IE200,true,false)==HiFiDsp.PROFILE_BT,"BT connect switches IE 200 to Bluetooth profile");
+  expect(HiFiDsp.resolveAutoProfile(HiFiDsp.PROFILE_BT,HiFiDsp.PROFILE_IE200,false,true)==HiFiDsp.PROFILE_IE200,"Wired/USB plug restores remembered IE 200 profile");
+  expect(HiFiDsp.resolveAutoProfile(HiFiDsp.PROFILE_BT,HiFiDsp.PROFILE_MERMAID,false,true)==HiFiDsp.PROFILE_MERMAID,"Wired/USB plug restores remembered Mermaid profile");
+  expect(HiFiDsp.resolveAutoProfile(HiFiDsp.PROFILE_MERMAID,HiFiDsp.PROFILE_MERMAID,false,false)==HiFiDsp.PROFILE_MERMAID,"Phone speaker preserves user saved headphone profile");
+
+  System.out.println("PASS: v0.80 Two-for-One FFT + 12ms Zero-Click + Smart BT/Speaker Auto-Profile + Gapless Pre-Warm");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;

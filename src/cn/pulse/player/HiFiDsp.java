@@ -11,16 +11,18 @@ import java.util.Locale;
  * 5. True 3ms 前瞻砖墙母带限幅器（FabFilter Pro-L2 拓扑）+ 智能等响补偿 + 10 段 PEQ + ISO 226 深夜动态等响。
  */
 public final class HiFiDsp {
- public static final int PROFILE_GENERAL=0,PROFILE_IE200=1,PROFILE_MERMAID=2;
+ public static final int PROFILE_GENERAL=0,PROFILE_IE200=1,PROFILE_MERMAID=2,PROFILE_BT=3;
  public static final String[] PROFILE_NAMES={
   "通用 / 自定义",
   "森海 IE 200",
-  "TRN 美人鱼"
+  "TRN 美人鱼",
+  "蓝牙耳机"
  };
  public static final String[] PROFILE_SHORT={
   "通用",
   "IE 200",
-  "美人鱼"
+  "美人鱼",
+  "蓝牙"
  };
  public static final String[] MASTER_MODE_NAMES={
   "纯原声直通",
@@ -280,12 +282,39 @@ public final class HiFiDsp {
  public static void selectProfile(Context c,int profile){
   if(c==null)return;
   int clamped=Math.max(0,Math.min(PROFILE_NAMES.length-1,profile));
-  c.getSharedPreferences("playback",0).edit().putInt("dspProfile",clamped).apply();
+  SharedPreferences.Editor ed=c.getSharedPreferences("playback",0).edit().putInt("dspProfile",clamped);
+  if(clamped!=PROFILE_BT)ed.putInt("dspLastWiredProfile",clamped);
+  ed.apply();
+ }
+ public static int lastWiredProfile(Context c){
+  if(c==null)return PROFILE_GENERAL;
+  int p=c.getSharedPreferences("playback",0).getInt("dspLastWiredProfile",PROFILE_GENERAL);
+  return (p>=0 && p<PROFILE_BT)?p:PROFILE_GENERAL;
+ }
+ public static int resolveAutoProfile(int currentProfile,int lastWired,boolean isBluetooth,boolean isWiredOrUsb){
+  if(isWiredOrUsb){
+   if(currentProfile==PROFILE_BT)return (lastWired>=0 && lastWired<PROFILE_BT)?lastWired:PROFILE_GENERAL;
+   return currentProfile;
+  }
+  if(isBluetooth)return PROFILE_BT;
+  return currentProfile;
+ }
+ /** Automatically switches to Bluetooth profile on BT connect and restores the user's wired IEM profile on wired/USB plug-in. */
+ public static boolean autoSyncProfileForOutput(Context c,boolean isBluetooth,boolean isWiredOrUsb){
+  if(c==null)return false;
+  int cur=activeProfile(c);
+  int next=resolveAutoProfile(cur,lastWiredProfile(c),isBluetooth,isWiredOrUsb);
+  if(next==cur)return false;
+  SharedPreferences.Editor ed=c.getSharedPreferences("playback",0).edit().putInt("dspProfile",next);
+  if(next==PROFILE_BT && cur!=PROFILE_BT)ed.putInt("dspLastWiredProfile",cur);
+  ed.apply();
+  return true;
  }
  private static String profilePrefix(int profile){return profile<=0?"":("p"+profile+"_");}
  private static Config defaultForProfile(int profile){
-  if(profile==PROFILE_IE200)return new Config(0,0,0,0,0,false,0,0,0,0,true,true,false,ParametricEq.EMPTY,Convolver.PRESET_IE200_FLAGSHIP,1,1,true,1,1,1,100);
-  if(profile==PROFILE_MERMAID)return new Config(0,0,0,0,0,false,0,1,0,0,true,true,false,ParametricEq.EMPTY,Convolver.PRESET_MERMAID_FLAGSHIP,1,1,true,1,1,1,100);
+  if(profile==PROFILE_IE200)return new Config(0,0,1,2,3,false,0,0,0,0,true,true,false,ParametricEq.EMPTY,Convolver.PRESET_IE200_FLAGSHIP,2,1,true,2,1,2,100);
+  if(profile==PROFILE_MERMAID)return new Config(0,0,1,2,3,false,0,1,0,0,true,true,false,ParametricEq.EMPTY,Convolver.PRESET_MERMAID_FLAGSHIP,2,1,true,2,1,2,100);
+  if(profile==PROFILE_BT)return new Config(6,0,2,1,2,false,0,0,0,0,true,true,false,ParametricEq.EMPTY,0,1,1,true,1,1,2,100);
   return new Config(0,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100);
  }
 
@@ -427,9 +456,12 @@ public final class HiFiDsp {
   private double trFastEnv,trSlowEnv;
   private double trFastAlpha,trSlowAlpha;
 
-  // RMS Loudness Norm + Zero-latency fallback Limiter states
+  // RMS Loudness Norm + Zero-latency fallback Limiter + 12ms Zero-Click Crossfade states
   private double rmsPower=-1.0,normGain=1.0,rmsAlpha=0.00002,gainAlpha=0.00006;
   private double limGain=1.0,limAtt=0.1,limRel=0.0005;
+  private boolean hadLiveOutput=false,hadBypassOutput=false;
+  private int lastConfigHash=0,xfadePos=0,xfadeLen=0;
+  private double prevOutL=0.0,prevOutR=0.0;
 
   public Processor(){
    for(int i=0;i<bands.length;i++)bands[i]=new Biquad();
@@ -448,6 +480,7 @@ public final class HiFiDsp {
    subDcL=subDcR=subHp78L=subHp78R=subLp215L=subLp215R=0;
    trLpL=trLpR=trFastEnv=trSlowEnv=0;
    rmsPower=-1.0;normGain=1.0;limGain=1.0;
+   hadLiveOutput=false;hadBypassOutput=false;lastConfigHash=0;xfadePos=0;xfadeLen=0;prevOutL=0.0;prevOutR=0.0;
   }
 
   private static double dbToLin(double db){return Math.pow(10.0,db/20.0);}
@@ -599,8 +632,47 @@ public final class HiFiDsp {
   public void process(float[] buf,int offset,int sampleCount,int channels,int sampleRate,Config cfg,boolean btAuto,boolean sourceLossless){
    process(buf,offset,sampleCount,channels,sampleRate,cfg,btAuto,sourceLossless,1.0f);
   }
+  private static int configHash(Config c,boolean btAuto){
+   if(c==null)return btAuto?1:0;
+   int h=c.eqPreset*31+c.convolver*131+c.multiband*17+c.holographic*19+c.clarity*23+c.subBass*29+c.dseeMode*37+c.warmth*41+c.stage3d*43+c.crossfeed*47+c.convMix*53;
+   h=h*31+(c.bassDb+7)+(c.vocalDb+7)*13+(c.airDb+7)*17+(c.deessDb+7)*19+(c.loudnessMakeup?101:0)+(btAuto?211:0);
+   return h^(c.peq==null?0:c.peq.signature.hashCode());
+  }
+  private void applyZeroClickFade(float[] buf,int offset,int frames,int channels){
+   if(xfadePos>=xfadeLen || xfadeLen<=0)return;
+   int todo=Math.min(frames,xfadeLen-xfadePos);
+   for(int f=0;f<todo;f++){
+    double t=0.5*(1.0-Math.cos(Math.PI*(xfadePos+f+1)/(double)xfadeLen));
+    double o=1.0-t;
+    int idx=offset+f*channels;
+    buf[idx]=(float)(prevOutL*o+buf[idx]*t);
+    if(channels>=2)buf[idx+1]=(float)(prevOutR*o+buf[idx+1]*t);
+   }
+   xfadePos+=todo;
+  }
+
+  private void finishBypassFade(float[] buf,int offset,int frames,int channels,int sampleRate){
+   if(hadLiveOutput){
+    xfadeLen=Math.max(64,Math.min(1024,sampleRate*12/1000));xfadePos=0;
+    hadLiveOutput=false;lastConfigHash=0;
+   }
+   if(xfadePos<xfadeLen){
+    applyZeroClickFade(buf,offset,frames,channels);
+    if(xfadePos>=xfadeLen){xfadeLen=0;xfadePos=0;}
+   }
+   int last=offset+(frames-1)*channels;
+   prevOutL=buf[last];prevOutR=channels>=2?buf[last+1]:prevOutL;
+   hadBypassOutput=true;
+  }
+
   public void process(float[] buf,int offset,int sampleCount,int channels,int sampleRate,Config cfg,boolean btAuto,boolean sourceLossless,float volumeLevel){
-   if(abBypass || sampleCount<=0 || channels<=0)return;
+   if(sampleCount<=0 || channels<=0)return;
+   final int frames=sampleCount/channels;
+   if(frames<=0)return;
+   if(abBypass){
+    finishBypassFade(buf,offset,frames,channels,sampleRate);
+    return;
+   }
    Config eff=(btAuto && (cfg==null || (cfg.eqPreset==0 && cfg.peq.isEmpty() && cfg.convolver==0)))
     ?new Config(6,cfg==null?0:cfg.stage3d,cfg==null?0:cfg.bassDb,cfg==null?0:cfg.vocalDb,cfg==null?0:cfg.airDb,cfg!=null && cfg.loudnessNorm,cfg==null?0:cfg.crossfeed,cfg==null?0:cfg.warmth,cfg==null?0:cfg.balanceSteps,cfg==null?0:cfg.deessDb,cfg!=null && cfg.ispProtect,cfg!=null && cfg.lossyAir,cfg!=null && cfg.nightLoudness,cfg==null?ParametricEq.EMPTY:cfg.peq,cfg==null?0:cfg.convolver,cfg==null?0:cfg.clarity,cfg==null?0:cfg.subBass,cfg!=null && cfg.loudnessMakeup,cfg==null?0:cfg.multiband,cfg==null?0:cfg.holographic,cfg==null?0:cfg.dseeMode,cfg==null?100:cfg.convMix)
     :cfg;
@@ -615,10 +687,18 @@ public final class HiFiDsp {
    boolean doMultiband=eff.multiband>0;
    boolean doHolo=eff.holographic>0 && channels>=2;
    boolean anyWork=btAuto || doEq || doPeq || nightStep>0 || doConv || doClarity || doSub || doMultiband || doHolo || eff.crossfeed>0 || eff.stage3d>0 || eff.warmth>0 || eff.balanceSteps!=0 || eff.loudnessNorm || eff.ispProtect || doDsee;
-   if(!anyWork)return;
+   if(!anyWork){
+    finishBypassFade(buf,offset,frames,channels,sampleRate);
+    return;
+   }
+   int cfgHash=configHash(eff,btAuto);
+   if((hadLiveOutput && cfgHash!=lastConfigHash) || hadBypassOutput){
+    xfadeLen=Math.max(64,Math.min(1024,sampleRate*12/1000));xfadePos=0;
+   }
+   hadBypassOutput=false;
+   lastConfigHash=cfgHash;
    ensureSetup(sampleRate,eff,nightStep);
 
-   final int frames=sampleCount/channels;
    final boolean runConv=doConv && convolver.isReady();
    final boolean doCf=eff.crossfeed>0 && channels>=2;
    final boolean do3d=(eff.stage3d>0 || btAuto) && channels>=2;
@@ -795,6 +875,12 @@ public final class HiFiDsp {
      buf[idx]=softCeiling(scratchL[f],0.992);
      if(channels>=2)buf[idx+1]=softCeiling(scratchR[f],0.992);
     }
+   }
+   applyZeroClickFade(buf,offset,frames,channels);
+   if(frames>0){
+    int lastIdx=offset+(frames-1)*channels;
+    prevOutL=buf[lastIdx];prevOutR=channels>=2?buf[lastIdx+1]:prevOutL;
+    hadLiveOutput=true;
    }
   }
 

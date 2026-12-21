@@ -774,7 +774,7 @@ public class MainActivity extends Activity {
   Button bgBtn=button("开启后台不断音保护（避免息屏被系统杀后台）",this::requestBatteryUnrestricted);
   LinearLayout.LayoutParams bgLp=new LinearLayout.LayoutParams(-1,dp(40));bgLp.setMargins(dp(4),dp(0),dp(4),dp(6));box.addView(bgBtn,bgLp);
 
-  TextView profTitle=text("1. 选择当前耳机（每副耳机独立记住配置）",12,0xffaaaaaa);
+  TextView profTitle=text("1. 选择当前耳机（蓝牙/有线自动切档，外放自动保护）",12,0xffaaaaaa);
   profTitle.setGravity(Gravity.LEFT);profTitle.setPadding(dp(6),dp(2),dp(6),dp(4));box.addView(profTitle);
   LinearLayout profRow=new LinearLayout(this);
   LinearLayout.LayoutParams prLp=new LinearLayout.LayoutParams(-1,-2);prLp.bottomMargin=dp(8);
@@ -788,6 +788,7 @@ public class MainActivity extends Activity {
     refreshUi[0].run();refresh();
     toast("已切换到「"+HiFiDsp.PROFILE_NAMES[pIdx]+"」");
    });
+   pb.setTextSize(12);
    profBtns[p]=pb;addButton(profRow,pb);
   }
 
