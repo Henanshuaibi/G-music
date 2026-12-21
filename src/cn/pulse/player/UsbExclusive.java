@@ -254,6 +254,18 @@ public final class UsbExclusive {
  }
  static void clear(AudioManager audio){if(audio!=null && systemMixerSupported())try{Api34.clear(audio);}catch(RuntimeException ignored){}}
 
+ public static String compactSummary(Context context,AudioManager audio,UsbDacDriver.Session uacSession,SourceSpec currentSpec,String telemetry){
+  HiFiDsp.Config dsp=HiFiDsp.load(context);
+  int mm=HiFiDsp.activeMasterMode(context);
+  String modeName=HiFiDsp.isAbBypass()?"原声对比中（Bit-Perfect）":(mm>=0 && mm<HiFiDsp.MASTER_MODE_NAMES.length?HiFiDsp.MASTER_MODE_NAMES[mm]:(dsp.isBitPerfectBypass()?"纯原声直通":"自定义专业调音"));
+  String out=(uacSession!=null && uacSession.healthy())?("USB 硬件独占 "+rateName(uacSession.sampleRate)+"/"+uacSession.profile.bitResolution+"bit"):(hasBluetoothOutput(audio)?("蓝牙 · "+bluetoothName(audio)):(hasUsbOutput(audio)?"USB 音频设备":"手机 / 有线直出"));
+  String src=currentSpec==null||currentSpec==SourceSpec.UNKNOWN?"等待播放":currentSpec.badge();
+  StringBuilder sb=new StringBuilder();
+  sb.append(out).append("  ·  ").append(src).append("\n当前听感：").append(modeName);
+  if(telemetry!=null && !telemetry.isEmpty())sb.append("  ·  ").append(telemetry);
+  return sb.toString();
+ }
+
  public static String describe(Context context,AudioManager audio,UsbDacDriver.Session uacSession,SourceSpec currentSpec,String lastUsb,String engineDetail,String sleepDesc){
   return describe(context,audio,uacSession,currentSpec,lastUsb,engineDetail,sleepDesc,"","");
  }

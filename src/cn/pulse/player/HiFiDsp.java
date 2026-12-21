@@ -254,8 +254,20 @@ public final class HiFiDsp {
    // 甲类胆机毒人声
    next=new Config(0,0,0,1,0,false,1,2,cur.balanceSteps,-1,true,true,true,cur.peq,Convolver.PRESET_TUBE_CONSOLE,1,1,true,1,1,1,95);
   }
-  save(c,next);
+  saveProfile(c,prof,next,mode);
   return next;
+ }
+
+ public static int activeMasterMode(Context c){
+  if(c==null)return -1;
+  int idx=activeProfile(c);
+  SharedPreferences p=c.getSharedPreferences("playback",0);
+  String key=profilePrefix(idx)+"dspMasterMode";
+  if(p.contains(key))return p.getInt(key,-1);
+  Config cur=loadProfile(c,idx);
+  if(cur.isBitPerfectBypass())return 0;
+  if(idx==PROFILE_IE200 || idx==PROFILE_MERMAID)return 3;
+  return -1;
  }
 
  public static int activeProfile(Context c){
@@ -315,9 +327,12 @@ public final class HiFiDsp {
   );
  }
  public static void save(Context c,Config cfg){
-  saveProfile(c,activeProfile(c),cfg);
+  saveProfile(c,activeProfile(c),cfg,cfg.isBitPerfectBypass()?0:-1);
  }
  public static void saveProfile(Context c,int profile,Config cfg){
+  saveProfile(c,profile,cfg,cfg.isBitPerfectBypass()?0:-1);
+ }
+ private static void saveProfile(Context c,int profile,Config cfg,int masterMode){
   int idx=Math.max(0,Math.min(PROFILE_NAMES.length-1,profile));
   String pre=profilePrefix(idx);
   c.getSharedPreferences("playback",0).edit()
@@ -331,12 +346,13 @@ public final class HiFiDsp {
    .putInt(pre+"dspSubBass",cfg.subBass).putBoolean(pre+"dspMakeup",cfg.loudnessMakeup)
    .putInt(pre+"dspMultiband",cfg.multiband).putInt(pre+"dspHolo",cfg.holographic)
    .putInt(pre+"dspDsee",cfg.dseeMode).putInt(pre+"dspConvMix",cfg.convMix)
+   .putInt(pre+"dspMasterMode",masterMode)
    .apply();
  }
  public static void resetBitPerfect(Context c){
   abBypass=false;
   ParametricEq.clear(c);
-  save(c,new Config(0,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100));
+  saveProfile(c,activeProfile(c),new Config(0,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100),0);
  }
 
  private static final class Biquad {
