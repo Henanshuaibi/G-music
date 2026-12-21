@@ -19,6 +19,9 @@ public final class Convolver {
  public static final int PRESET_MERMAID_FLAGSHIP=4;
  public static final int PRESET_TUBE_CONSOLE=5;
  public static final int PRESET_CUSTOM_IRS=6;
+ public static final int PRESET_HD800S=7;
+ public static final int PRESET_DMPZ1=8;
+ public static final int PRESET_LIVE_STADIUM=9;
 
  public static final String[] PRESET_NAMES={
   "关闭（原生无卷积）",
@@ -27,10 +30,13 @@ public final class Convolver {
   "IE 200 → 旗舰 IE 900 声底变形（1024阶最小相位 FIR）",
   "TRN 美人鱼 → 旗舰高解析声底变形（1024阶最小相位 FIR）",
   "甲类胆机 + 模拟母带台声底（厚润丝滑 · 强人声氛围）",
-  "自定义外部脉冲（.irs / .wav · 兼容蝰蛇 / JamesDSP）"
+  "自定义外部脉冲（.irs / .wav · 兼容蝰蛇 / JamesDSP）",
+  "森海 HD 800S 开放大耳幻境（2×2 广角外化 + 厅堂级通透解析）",
+  "万元金砖母带台（黑背景 · 丝绒人声密度 · 深海极低频）",
+  "万人演唱会前排 Live（真实舞台爆发力 + 体育场级纵深声场）"
  };
  public static final String[] PRESET_SHORT={
-  "关","录音棚音箱","音乐厅3D","IE900声底","美人鱼旗舰","甲类胆机","自定义IRS"
+  "关","录音棚音箱","音乐厅3D","IE900声底","美人鱼旗舰","甲类胆机","自定义IRS","HD800S幻境","万元金砖","万人Live"
  };
 
  public static final int BLOCK=1024;
@@ -437,6 +443,103 @@ public final class Convolver {
     new double[]{2.2,2.6,2.2,1.2,0.5,2.0,0.4,-1.8,-2.2,1.0,1.4,-1.2},BLOCK);
    return new Impulse(h,h.clone());
   }
+  if(preset==PRESET_HD800S){
+   // Sennheiser HD 800S Open-Back Reference Soundstage: wide angled baffle 2x2 airy space + razor-clean flagship FIR
+   int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*3,(int)Math.round(rate*0.11)));
+   double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
+   double[] voice=buildMinPhaseTargetFir(rate,
+    new double[]{25,50,120,240,700,1800,3200,5800,7600,10500,13500,17500},
+    new double[]{2.2,1.6,0.2,-1.4,0.4,1.5,2.4,-2.6,-3.2,2.8,3.6,3.2},512);
+   for(int i=0;i<voice.length && i<len;i++){ll[i]+=voice[i]*0.88;rr[i]+=voice[i]*0.88;}
+   // Subtle angled-driver cross-stage (lighter than studio monitors to keep ultra-wide open-back panorama!)
+   int itd=Math.max(1,(int)Math.round(rate*0.00021));
+   double[] cross=new double[Math.min(len,itd+180)];cross[itd]=0.19;
+   onePoleLowPass(cross,rate,1550.0);
+   for(int i=0;i<cross.length && i<len;i++){lr[i]+=cross[i];rl[i]+=cross[i];}
+   // Ultra-clean open-baffle airy chamber reflections (11-62ms, high-passed >220Hz for crystal zero-mud imaging)
+   double[] lMs={11.4,18.9,27.3,37.8,49.2,63.5};
+   double[] rMs={12.3,20.1,28.8,39.6,51.7,66.2};
+   double[] amps={0.11,-0.088,0.070,-0.052,0.036,-0.022};
+   double[] airL=new double[len],airR=new double[len],airXL=new double[len],airXR=new double[len];
+   for(int i=0;i<lMs.length;i++){
+    addTap(airL,(int)Math.round(rate*lMs[i]/1000.0),amps[i],rate,0.28);
+    addTap(airR,(int)Math.round(rate*rMs[i]/1000.0),amps[i],rate,0.28);
+    addTap(airXL,(int)Math.round(rate*(lMs[i]+2.2)/1000.0),amps[i]*0.58,rate,0.35);
+    addTap(airXR,(int)Math.round(rate*(rMs[i]+2.4)/1000.0),-amps[i]*0.58,rate,0.35);
+   }
+   onePoleLowPass(airL,rate,7800.0);onePoleHighPass(airL,rate,240.0);
+   onePoleLowPass(airR,rate,7800.0);onePoleHighPass(airR,rate,240.0);
+   onePoleLowPass(airXL,rate,6200.0);onePoleHighPass(airXL,rate,280.0);
+   onePoleLowPass(airXR,rate,6200.0);onePoleHighPass(airXR,rate,280.0);
+   for(int i=0;i<len;i++){ll[i]+=airL[i];rr[i]+=airR[i];lr[i]+=airXR[i];rl[i]+=airXL[i];}
+   normalizeStereo(ll,rr,lr,rl);
+   return new Impulse(ll,lr,rl,rr);
+  }
+  if(preset==PRESET_DMPZ1){
+   // Flagship Golden Reference Mastering Console (Sony DMP-Z1 inspired): pitch-black depth, velvety vocal density, abyssal tight bass
+   int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*2,(int)Math.round(rate*0.055)));
+   double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
+   double[] voice=buildMinPhaseTargetFir(rate,
+    new double[]{25,48,95,210,550,1250,2600,4500,6800,8200,11500,15500},
+    new double[]{3.6,3.2,1.6,-1.4,0.8,2.2,1.8,1.2,-2.2,-2.6,2.4,3.2},512);
+   for(int i=0;i<voice.length && i<len;i++){ll[i]+=voice[i]*0.92;rr[i]+=voice[i]*0.92;}
+   // Subtle analog console depth micro-space (6-32ms tight mastering room cue, ultra-clean)
+   double[] ms={6.8,13.4,21.9,31.5};
+   double[] amp={0.085,-0.062,0.042,-0.025};
+   double[] spL=new double[len],spR=new double[len],spX=new double[len];
+   for(int i=0;i<ms.length;i++){
+    addTap(spL,(int)Math.round(rate*ms[i]/1000.0),amp[i],rate,0.22);
+    addTap(spR,(int)Math.round(rate*(ms[i]+0.7)/1000.0),amp[i],rate,0.22);
+    addTap(spX,(int)Math.round(rate*(ms[i]+1.9)/1000.0),amp[i]*0.55,rate,0.28);
+   }
+   onePoleLowPass(spL,rate,5600.0);onePoleHighPass(spL,rate,180.0);
+   onePoleLowPass(spR,rate,5600.0);onePoleHighPass(spR,rate,180.0);
+   onePoleLowPass(spX,rate,3400.0);onePoleHighPass(spX,rate,200.0);
+   for(int i=0;i<len;i++){ll[i]+=spL[i];rr[i]+=spR[i];lr[i]+=spX[i];rl[i]-=spX[i]*0.85;}
+   normalizeStereo(ll,rr,lr,rl);
+   return new Impulse(ll,lr,rl,rr);
+  }
+  if(preset==PRESET_LIVE_STADIUM){
+   // Front-Row Live Stadium Concert: punchy direct PA clarity + huge lateral arena space + crisp airy bloom
+   int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*6,(int)Math.round(rate*0.32)));
+   double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
+   double[] pa=buildMinPhaseTargetFir(rate,
+    new double[]{30,65,160,400,1400,3200,6800,12000,16500},
+    new double[]{2.8,2.2,-1.5,0.4,1.6,2.0,-1.8,2.4,2.0},256);
+   for(int i=0;i<pa.length && i<len;i++){ll[i]+=pa[i]*0.82;rr[i]+=pa[i]*0.82;}
+   double[] wetLL=new double[len],wetRR=new double[len],wetLR=new double[len],wetRL=new double[len];
+   double[] erMs={18.5,29.4,42.8,58.2,76.0,95.5};
+   double[] erAmp={0.15,-0.13,0.115,-0.095,0.080,-0.064};
+   for(int i=0;i<erMs.length;i++){
+    int pL=(int)Math.round(rate*erMs[i]/1000.0);
+    int pR=(int)Math.round(rate*(erMs[i]+2.3)/1000.0);
+    int pX=(int)Math.round(rate*(erMs[i]+4.8)/1000.0);
+    if(pL<len)wetLL[pL]+=erAmp[i];
+    if(pR<len)wetRR[pR]+=erAmp[i];
+    if(pX<len){wetLR[pX]+=erAmp[i]*0.78;wetRL[pX]-=erAmp[i]*0.78;}
+   }
+   int startTail=(int)Math.round(rate*0.045);
+   int step=Math.max(8,rate/1600);
+   long seed=0x7a3d91b5c4e21f09L;
+   for(int i=startTail;i<len-16;i+=step){
+    seed=seed*6364136223846793005L+1442695040888963407L;
+    int idx=i+(int)((seed>>>40)&0x7fff)%step;if(idx>=len)break;
+    double tSec=(double)(idx-startTail)/rate;
+    double env=0.052*Math.exp(-tSec*11.0)*(1.0-Math.exp(-tSec*35.0));
+    double fade=(idx>len-rate/20)?((double)(len-idx)/(rate/20.0)):1.0;
+    wetLL[idx]+=((seed&1)==0?1.0:-1.0)*env*fade;
+    wetRR[idx]+=(((seed>>>1)&1)==0?1.0:-1.0)*env*fade;
+    wetLR[idx]+=(((seed>>>2)&1)==0?1.0:-1.0)*env*fade*0.72;
+    wetRL[idx]+=(((seed>>>3)&1)==0?1.0:-1.0)*env*fade*0.72;
+   }
+   onePoleLowPass(wetLL,rate,4200.0);onePoleHighPass(wetLL,rate,185.0);
+   onePoleLowPass(wetRR,rate,4200.0);onePoleHighPass(wetRR,rate,185.0);
+   onePoleLowPass(wetLR,rate,3500.0);onePoleHighPass(wetLR,rate,210.0);
+   onePoleLowPass(wetRL,rate,3500.0);onePoleHighPass(wetRL,rate,210.0);
+   for(int i=0;i<len;i++){ll[i]+=wetLL[i];rr[i]+=wetRR[i];lr[i]+=wetLR[i];rl[i]+=wetRL[i];}
+   normalizeStereo(ll,rr,lr,rl);
+   return new Impulse(ll,lr,rl,rr);
+  }
   return null;
  }
 
@@ -448,6 +551,7 @@ public final class Convolver {
  private double[][] fdlLRe,fdlLIm,fdlRRe,fdlRIm;
  private int fdlPos=0;
  private final double[] inL=new double[BLOCK],inR=new double[BLOCK];
+ private final double[] dryL=new double[BLOCK],dryR=new double[BLOCK];
  private final double[] outL=new double[BLOCK],outR=new double[BLOCK];
  private final double[] ovL=new double[BLOCK],ovR=new double[BLOCK];
  private final double[] fftRe=new double[FFT_N],fftIm=new double[FFT_N];
@@ -461,6 +565,7 @@ public final class Convolver {
 
  public void reset(){
   Arrays.fill(inL,0.0);Arrays.fill(inR,0.0);
+  Arrays.fill(dryL,0.0);Arrays.fill(dryR,0.0);
   Arrays.fill(outL,0.0);Arrays.fill(outR,0.0);
   Arrays.fill(ovL,0.0);Arrays.fill(ovR,0.0);
   inPos=0;fdlPos=0;
@@ -520,6 +625,9 @@ public final class Convolver {
  }
 
  private void processBlock(){
+  // Snapshot exact BLOCK-delayed dry audio for zero-skew Wet/Dry blending
+  System.arraycopy(inL,0,dryL,0,BLOCK);
+  System.arraycopy(inR,0,dryR,0,BLOCK);
   // Forward FFT of Left input block into FDL slot fdlPos
   double[] xlRe=fdlLRe[fdlPos],xlIm=fdlLIm[fdlPos];
   System.arraycopy(inL,0,xlRe,0,BLOCK);
@@ -584,11 +692,22 @@ public final class Convolver {
 
  /** Processes stereo arrays in-place with constant BLOCK-frame latency and zero chunk-boundary glitches. */
  public void processStereo(double[] lBuf,double[] rBuf,int frames){
+  processStereo(lBuf,rBuf,frames,1.0);
+ }
+ /** Sample-exact time-aligned Wet/Dry stereo convolution (wetMix in [0.0..1.0], zero slapback skew). */
+ public void processStereo(double[] lBuf,double[] rBuf,int frames,double wetMix){
   if(!ready || frames<=0)return;
+  final double w=Math.max(0.0,Math.min(1.0,wetMix)),d=1.0-w;
+  final boolean blend=(w<0.999);
   for(int i=0;i<frames;i++){
    double curL=lBuf[i],curR=rBuf[i];
-   lBuf[i]=outL[inPos];
-   rBuf[i]=outR[inPos];
+   if(blend){
+    lBuf[i]=dryL[inPos]*d+outL[inPos]*w;
+    rBuf[i]=dryR[inPos]*d+outR[inPos]*w;
+   }else{
+    lBuf[i]=outL[inPos];
+    rBuf[i]=outR[inPos];
+   }
    inL[inPos]=curL;
    inR[inPos]=curR;
    inPos++;

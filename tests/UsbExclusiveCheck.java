@@ -755,7 +755,95 @@ public final class UsbExclusiveCheck {
   expect("abc%2C123".equals(BiliClient.normalizeSessdata("buvid3=X; SESSDATA=abc%2C123; bili_jct=Y")),"BiliClient extracts SESSDATA cleanly from full browser cookie");
   expect("buvid3=X; SESSDATA=abc%2C123".equals(BiliClient.composeCookie("buvid3=X","SESSDATA=abc%2C123")),"BiliClient composes merged Bilibili cookie cleanly");
 
-  System.out.println("PASS: v0.60 Flagship Acoustic Engine (2x2 UPOLA FFT Convolver + IRS/WAV Loader + Target IEM FIR + Transient Designer + MaxxBass Harmonics + Auto Loudness Makeup/Limiter + Bili SESSDATA)");
+  // 0.70 Mastering Suite: Phase-Coherent LR4 3-Band Crossover, Micro-Detail Lift + Silence Gate, Holographic Separation, DSEE Dual-Octave, 3ms Lookahead Limiter, Zero-Skew Wet/Dry Convolver, HD800S/DMPZ1/Live
+  MasteringEngine me=new MasteringEngine();
+  me.ensureRate(48000);
+  double[] testFreqs={60.0,200.0,1000.0,2800.0,10000.0};
+  for(double tf:testFreqs){
+   me.reset();
+   double[] flL=new double[8192],flR=new double[8192];
+   for(int f=0;f<8192;f++){double s=0.5*Math.sin(2.0*Math.PI*tf*f/48000.0);flL[f]=s;flR[f]=s;}
+   me.processMultiband(flL,flR,8192,0);
+   double pk=0;for(int f=4096;f<8192;f++)pk=Math.max(pk,Math.abs(flL[f]));
+   expect(Math.abs(pk-0.5)<0.008,"LR4 3-band crossover sums flat (<0.13dB) at "+tf+"Hz: peak="+pk);
+  }
+  // Micro-detail upward lift vs pitch-black silence gate
+  me.reset();
+  double[] qL=new double[12000],qR=new double[12000];
+  for(int f=0;f<12000;f++){double s=0.025*Math.sin(2.0*Math.PI*1000.0*f/48000.0);qL[f]=s;qR[f]=s;}
+  me.processMultiband(qL,qR,12000,2);
+  double qLiftPk=0;for(int f=8000;f<12000;f++)qLiftPk=Math.max(qLiftPk,Math.abs(qL[f]));
+  expect(qLiftPk>0.034,"3-band mastering lifts quiet vocal/instrument micro-details: "+qLiftPk);
+  me.reset();
+  double[] silL=new double[8192],silR=new double[8192];
+  for(int f=0;f<8192;f++){double s=0.0005*Math.sin(2.0*Math.PI*1000.0*f/48000.0);silL[f]=s;silR[f]=s;}
+  me.processMultiband(silL,silR,8192,2);
+  double silPk=0;for(int f=4096;f<8192;f++)silPk=Math.max(silPk,Math.abs(silL[f]));
+  expect(silPk<0.00055,"3-band mastering noise gate keeps silence floor pitch-black: "+silPk);
+
+  // Holographic separation: mono-locks <140Hz sub-bass, keeps centered vocal rock-solid, expands stereo instruments
+  me.reset();
+  double[] hSubL=new double[8192],hSubR=new double[8192];
+  for(int f=0;f<8192;f++){double s=0.4*Math.sin(2.0*Math.PI*60.0*f/48000.0);hSubL[f]=s;hSubR[f]=-s;}
+  me.processHolographic(hSubL,hSubR,8192,2);
+  double subSideOut=0;for(int f=4096;f<8192;f++)subSideOut=Math.max(subSideOut,0.5*Math.abs(hSubL[f]-hSubR[f]));
+  expect(subSideOut<0.24,"Holographic engine mono-locks muddy <140Hz out-of-phase sub-bass: "+subSideOut);
+  me.reset();
+  double[] hVocL=new double[4096],hVocR=new double[4096];
+  for(int f=0;f<4096;f++){double s=0.3*Math.sin(2.0*Math.PI*1500.0*f/48000.0);hVocL[f]=s;hVocR[f]=s;}
+  me.processHolographic(hVocL,hVocR,4096,2);
+  double vocSkew=0;for(int f=1024;f<4096;f++)vocSkew=Math.max(vocSkew,Math.abs(hVocL[f]-hVocR[f]));
+  expect(vocSkew<1e-6,"Holographic engine keeps centered lead vocal 100% locked dead-center");
+
+  // DSEE Dual-Octave Spectral Reconstructor: restores 14kHz air from 7kHz lossy carrier, bypasses lossless in smart mode
+  me.reset();
+  double[] dsL=new double[8192],dsR=new double[8192];
+  for(int f=0;f<8192;f++){double s=0.35*Math.sin(2.0*Math.PI*7000.0*f/48000.0);dsL[f]=s;dsR[f]=s;}
+  double[] dsLossless=dsL.clone(),dsLosslessR=dsR.clone();
+  me.processDsee(dsLossless,dsLosslessR,8192,1,true);
+  expect(Arrays.equals(dsL,dsLossless),"DSEE Smart mode stays 100% bit-identical on lossless FLAC/WAV");
+  me.reset();
+  me.processDsee(dsL,dsR,8192,1,false);
+  float[] dsInt=new float[8192*2];for(int f=0;f<8192;f++){dsInt[f*2]=(float)dsL[f];dsInt[f*2+1]=(float)dsR[f];}
+  double air14k=dftAmp(dsInt,4096,4096,48000,14000.0);
+  expect(air14k>0.015,"DSEE Dual-Octave reconstructs crystalline 14kHz harmonic shimmer from 7kHz lossy carrier: "+air14k);
+
+  // True 3ms Lookahead Brickwall Limiter: anticipates sudden +6dB burst with zero first-sample overshoot
+  me.reset();
+  double[] laL=new double[4096],laR=new double[4096];
+  for(int f=0;f<4096;f++){double s=(f>=1000 && f<2500)?2.0*Math.sin(2.0*Math.PI*1000.0*f/48000.0):0.05*Math.sin(2.0*Math.PI*1000.0*f/48000.0);laL[f]=s;laR[f]=s;}
+  me.processLookaheadLimiter(laL,laR,4096,0.96);
+  double laMax=0;for(double v:laL)laMax=Math.max(laMax,Math.abs(v));
+  expect(laMax<0.975 && laMax>0.80,"3ms Lookahead Brickwall Limiter catches +6dB burst cleanly with zero overshoot: max="+laMax);
+
+  // Sample-exact time-aligned Convolver Wet/Dry blend + 3 new flagship 2x2 impulses (HD800S, DMPZ1, Live Stadium)
+  Convolver mixConv=new Convolver();
+  double[] delImp=new double[Convolver.BLOCK];delImp[100]=1.0;
+  mixConv.loadImpulse(new Convolver.Impulse(delImp,delImp.clone()));
+  double[] mL=new double[Convolver.BLOCK*2],mR=new double[Convolver.BLOCK*2];
+  mL[0]=1.0;mR[0]=1.0;
+  mixConv.processStereo(mL,mR,mL.length,0.50);
+  expect(Math.abs(mL[Convolver.BLOCK]-0.50)<1e-6 && Math.abs(mL[Convolver.BLOCK+100]-0.50)<1e-6,"Convolver Wet/Dry blend has 0.000 sample dry/wet skew");
+  for(int p:new int[]{Convolver.PRESET_HD800S,Convolver.PRESET_DMPZ1,Convolver.PRESET_LIVE_STADIUM}){
+   Convolver.Impulse imp=Convolver.buildPreset(p,48000);
+   expect(imp!=null && imp.trueStereo && imp.length>=Convolver.BLOCK*2,"Flagship 2x2 impulse preset #"+p+" builds cleanly");
+  }
+
+  // Full v0.70 Golden Remaster stack clip-free & 100% bit-identical A/B bypass
+  HiFiDsp.Config goldCfg=new HiFiDsp.Config(0,0,0,0,0,false,0,1,0,-2,true,true,false,ParametricEq.EMPTY,Convolver.PRESET_DMPZ1,2,1,true,2,2,2,90);
+  float[] goldBuf=new float[8192*2];
+  for(int f=0;f<8192;f++){float s=(float)(0.95*Math.sin(2.0*Math.PI*1000.0*f/48000.0));goldBuf[f*2]=s;goldBuf[f*2+1]=(float)(0.85*Math.cos(2.0*Math.PI*1000.0*f/48000.0));}
+  v60Dsp.reset();v60Dsp.process(goldBuf,0,goldBuf.length,2,48000,goldCfg,false,false,1.0f);
+  double goldMax=0;for(float v:goldBuf)goldMax=Math.max(goldMax,Math.abs(v));
+  expect(goldMax<0.9999 && goldMax>0.60,"v0.70 Golden Remaster full stack stays clip-free and lush: max="+goldMax);
+  float[] ab70=goldBuf.clone();
+  HiFiDsp.setAbBypass(true);
+  try{
+   v60Dsp.reset();v60Dsp.process(ab70,0,ab70.length,2,48000,goldCfg,true,false,0.20f);
+   expect(Arrays.equals(goldBuf,ab70),"A/B bypass stays 100% bit-identical with all v0.70 mastering engines active");
+  }finally{HiFiDsp.setAbBypass(false);}
+
+  System.out.println("PASS: v0.70 Golden Mastering Suite (LR4 3-Band + Holographic AllPass + DSEE Dual-Octave + 3ms Lookahead Limiter + Zero-Skew Wet/Dry Convolver + HD800S/DMPZ1/Live + Bili SESSDATA)");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;
