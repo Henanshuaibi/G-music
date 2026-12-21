@@ -31,7 +31,13 @@ public final class HiFiDsp {
   "旗舰揭纱解析",
   "录音棚音箱",
   "万人演唱会",
-  "甲类胆机"
+  "甲类胆机",
+  "维也纳音乐厅",
+  "女毒清甜贴耳",
+  "黑胶模拟怀旧",
+  "电音重低音炮",
+  "爵士深夜酒馆",
+  "ACG二次元燃"
  };
  public static final String[] MULTIBAND_NAMES={
   "关闭（原始动态）",
@@ -253,9 +259,27 @@ public final class HiFiDsp {
   }else if(mode==5){
    // 万人演唱会前排 Live：耳机校准 + 震撼大体育场 3D 声场 + 砸胸口现场低音炮 + 全息环绕
    next=new Config(iemEq,0,iemEq==1?3:4,1,2,false,0,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_LIVE_STADIUM,1,2,true,1,1,2,95);
-  }else{
+  }else if(mode==6){
    // 甲类胆机毒人声：耳机校准 + 2x零混叠单端三极管偶次谐波 + 厚润贴耳人声零齿音
    next=new Config(iemEq,0,iemEq==1?2:3,4,-2,false,1,2,cur.balanceSteps,iemEq>0?-1:-3,true,false,true,cur.peq,Convolver.PRESET_TUBE_CONSOLE,0,1,true,1,0,0,100);
+  }else if(mode==7){
+   // 维也纳金色大厅 3D：耳机校准 + 260ms 丝绒厅堂 2x2 交响声场 + 自然微细节 + 宽广脱塞
+   next=new Config(iemEq,0,iemEq==1?-1:0,1,2,false,0,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_HALL,1,0,true,1,1,1,92);
+  }else if(mode==8){
+   // 女毒清甜贴耳：耳机校准 + 512阶甜润人声浮雕 FIR + 精准斩齿音 + 轻度零混叠电子管水润光泽
+   next=new Config(iemEq,0,iemEq==1?-1:0,3,2,false,0,1,cur.balanceSteps,iemEq>0?-1:-2,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_FEMALE_VOCAL,1,0,true,2,1,2,100);
+  }else if(mode==9){
+   // 黑胶模拟怀旧：耳机校准 + 2x2 盘带黑胶暖声底 + 浓郁 2x 零混叠偶次谐波 + 亲密耐听微声场
+   next=new Config(iemEq,0,iemEq==1?1:2,2,-2,false,1,2,cur.balanceSteps,iemEq>0?-1:-2,true,false,cur.nightLoudness,cur.peq,Convolver.PRESET_VINYL_MASTER,0,1,true,1,0,0,100);
+  }else if(mode==10){
+   // 电音重低音炮：耳机校准 + 2x2 紧致超低潜箱体 + 澎湃虚拟低音炮 + 刀刻瞬态鼓点 + 全息空间
+   next=new Config(iemEq,0,iemEq==1?4:5,0,2,false,0,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_CLUB_SUB,2,2,true,2,1,2,100);
+  }else if(mode==11){
+   // 爵士深夜小酒馆：耳机校准 + 2x2 暖木早反射近场氛围 + 轻度零混叠胆味 + 深夜小音量等响补偿
+   next=new Config(iemEq,0,iemEq==1?1:2,2,0,false,0,1,cur.balanceSteps,iemEq>0?-1:-2,true,false,true,cur.peq,Convolver.PRESET_JAZZ_CLUB,0,1,true,1,0,0,92);
+  }else{
+   // ACG 二次元高速燃曲：耳机校准 + 512阶密集编曲分层 FIR + 刀刻高速瞬态 + 强效 DSEE 空气感
+   next=new Config(iemEq,0,iemEq==1?1:2,2,3,false,0,0,cur.balanceSteps,iemEq>0?-1:-2,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_ACG_ANISONG,2,1,true,2,1,2,100);
   }
   saveProfile(c,prof,next,mode);
   return next;

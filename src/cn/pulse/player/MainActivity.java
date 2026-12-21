@@ -747,6 +747,12 @@ public class MainActivity extends Activity {
    case 4:return "真双耳 HRTF 录音棚近场音箱外化，把声音从脑门正中推到面前";
    case 5:return "万人体育场前排 Live 震撼声场 + 澎湃虚拟低音炮，听现场起鸡皮疙瘩";
    case 6:return "甲类单端电子管胆味 + 深夜小音量补偿，温润厚实久听不累";
+   case 7:return "维也纳金色大厅 260ms 丝绒交响声场，钢琴/纯音乐/古典/影视原声神器";
+   case 8:return "清胸闷 · 丝绒喉韵贴耳 · 精准斩齿音 + 银铃水润泛音，女声与日系清唱绝配";
+   case 9:return "模拟黑胶唱头与盘带机温暖低频 + 浓郁偶次谐波，老歌/民谣/港台胶片感拉满";
+   case 10:return "挖掉 210Hz 桶音不糊人声 + 极深潜低音炮 + 刀刻鼓点，EDM/说唱/摇滚爽感爆棚";
+   case 11:return "暖木小酒馆近场早反射 + 温柔胆味 + 深夜小音量补偿，晚上关灯听爵士/R&B 超沉浸";
+   case 12:return "高速双踩不拖泥带水 + 密集编曲拎人声 + 护耳防刺，B站动漫 OP/ED 与 J-Rock 专属";
    default:return dc.isBitPerfectBypass()?"零算术纯原声直通":("当前自定义组合："+dc.shortTag());
   }
  }
@@ -792,11 +798,15 @@ public class MainActivity extends Activity {
    profBtns[p]=pb;addButton(profRow,pb);
   }
 
-  TextView masterTitle=text("2. 一键选听感（全引擎自动配齐，无需手动调参）",12,0xffaaaaaa);
+  TextView masterTitle=text("2. 一键选听感（十二大师声学矩阵，自动叠加当前耳机校准）",12,0xffaaaaaa);
   masterTitle.setGravity(Gravity.LEFT);masterTitle.setPadding(dp(6),dp(2),dp(6),dp(4));box.addView(masterTitle);
-  LinearLayout masterRow1=new LinearLayout(this),masterRow2=new LinearLayout(this);
-  box.addView(masterRow1,new LinearLayout.LayoutParams(-1,-2));
-  box.addView(masterRow2,new LinearLayout.LayoutParams(-1,-2));
+  int masterCount=HiFiDsp.MASTER_MODE_NAMES.length-1;
+  int rowCount=(masterCount+2)/3;
+  LinearLayout[] masterRows=new LinearLayout[rowCount];
+  for(int r=0;r<rowCount;r++){
+   masterRows[r]=new LinearLayout(this);
+   box.addView(masterRows[r],new LinearLayout.LayoutParams(-1,-2));
+  }
   final Button[] modeBtns=new Button[HiFiDsp.MASTER_MODE_NAMES.length];
   for(int m=1;m<HiFiDsp.MASTER_MODE_NAMES.length;m++){
    final int mIdx=m;
@@ -806,9 +816,9 @@ public class MainActivity extends Activity {
     refreshUi[0].run();refresh();
     toast("已切为「"+HiFiDsp.MASTER_MODE_NAMES[mIdx]+"」· 实时生效");
    });
-   mb.setTextSize(12);
+   mb.setTextSize(11.5f);
    modeBtns[m]=mb;
-   addButton(m<=3?masterRow1:masterRow2,mb);
+   addButton(masterRows[(m-1)/3],mb);
   }
 
   TextView modeDesc=text("",12,0xffa1a1aa);modeDesc.setGravity(Gravity.LEFT);modeDesc.setLineSpacing(0,1.2f);

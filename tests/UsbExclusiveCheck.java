@@ -1099,7 +1099,36 @@ public final class UsbExclusiveCheck {
    expect(AudioDiskCache.getFromDir(cacheTestDir,"bili:BV2222222222?cid=2")==null && AudioDiskCache.getFromDir(cacheTestDir,"bili:BV1111111111?cid=1")!=null && AudioDiskCache.getFromDir(cacheTestDir,"auto:ne:333")!=null,"LRU evicts oldest track B while retaining recently played A & C");
   }finally{AudioDiskCache.clearDir(cacheTestDir);cacheTestDir.delete();}
 
-  System.out.println("PASS: v1.10 Multi-CDN Failover + Bounded LRU Offline Cache + EBU R128 + 0ms True Gapless");
+  // 1.20 Six New Master Sound Modes & Five New Physical 2x2 / Min-Phase FIR Acoustic Impulses
+  expect(HiFiDsp.MASTER_MODE_NAMES.length==13,"12 flagship Master Sound Modes + Pure Bit-Perfect Bypass");
+  expect(Convolver.PRESET_NAMES.length==15 && Convolver.PRESET_SHORT.length==15,"Convolver preset metadata arrays aligned");
+  Convolver.Impulse femImp=Convolver.buildPreset(Convolver.PRESET_FEMALE_VOCAL,48000);
+  double f2k8=firMagAt(femImp.ll,48000,2850.0),f7k3=firMagAt(femImp.ll,48000,7300.0);
+  expect(f2k8>f7k3*1.6,"Female Vocal FIR lifts 2.85kHz intimacy while carving 7.3kHz sibilance: "+f2k8+"/"+f7k3);
+  Convolver.Impulse subImp=Convolver.buildPreset(Convolver.PRESET_CLUB_SUB,48000);
+  expect(subImp!=null && subImp.trueStereo && subImp.length>=Convolver.BLOCK*2,"Club Sub 2x2 impulse builds cleanly");
+  double s42=firMagAt(subImp.ll,48000,42.0),s210=firMagAt(subImp.ll,48000,210.0);
+  expect(s42>s210*1.7,"Club Sub 2x2 delivers deep 42Hz sub punch while scooping 210Hz mud: "+s42+"/"+s210);
+  Convolver.Impulse vinImp=Convolver.buildPreset(Convolver.PRESET_VINYL_MASTER,48000);
+  double v95=firMagAt(vinImp.ll,48000,95.0),v18k=firMagAt(vinImp.ll,48000,18000.0);
+  expect(vinImp!=null && vinImp.trueStereo && v95>v18k*1.8,"Vinyl Master 2x2 delivers warm 95Hz analog body with silky HF roll-off: "+v95+"/"+v18k);
+  Convolver.Impulse jazzImp=Convolver.buildPreset(Convolver.PRESET_JAZZ_CLUB,48000);
+  expect(jazzImp!=null && jazzImp.trueStereo && jazzImp.length>=Convolver.BLOCK*3,"Jazz Lounge 2x2 warm wood room impulse builds cleanly");
+  Convolver.Impulse acgImp=Convolver.buildPreset(Convolver.PRESET_ACG_ANISONG,48000);
+  double a2k8=firMagAt(acgImp.ll,48000,2800.0),a7k4=firMagAt(acgImp.ll,48000,7400.0);
+  expect(acgImp!=null && a2k8>a7k4*1.5,"ACG Anisong FIR keeps forward energetic vocals with fatigue-free 7.4kHz carve: "+a2k8+"/"+a7k4);
+
+  // Stress-test all 5 new presets on hot 0.95 full-scale master with full DSP stack: zero clipping guaranteed
+  for(int p:new int[]{Convolver.PRESET_FEMALE_VOCAL,Convolver.PRESET_VINYL_MASTER,Convolver.PRESET_CLUB_SUB,Convolver.PRESET_JAZZ_CLUB,Convolver.PRESET_ACG_ANISONG}){
+   HiFiDsp.Config c120=new HiFiDsp.Config(1,0,3,2,2,false,0,p==Convolver.PRESET_VINYL_MASTER?2:1,0,-1,true,true,false,ParametricEq.EMPTY,p,2,p==Convolver.PRESET_CLUB_SUB?2:1,true,2,1,2,100);
+   float[] sb=new float[4096*2];
+   for(int f=0;f<4096;f++){float s=(float)(0.95*Math.sin(2.0*Math.PI*1000.0*f/48000.0));sb[f*2]=s;sb[f*2+1]=(float)(0.90*Math.cos(2.0*Math.PI*1000.0*f/48000.0));}
+   v60Dsp.reset();v60Dsp.process(sb,0,sb.length,2,48000,c120,false,false,1.0f);
+   double pk=0;for(float v:sb)pk=Math.max(pk,Math.abs(v));
+   expect(pk<0.9999 && pk>0.50,"v1.20 new preset #"+p+" stays completely clip-free & vibrant on 0.95 hot signal: max="+pk);
+  }
+
+  System.out.println("PASS: v1.20 12 Master Sound Modes (Vienna/FemaleVocal/Vinyl/ClubSub/JazzLounge/ACG) + Zero-Clip Verification");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;

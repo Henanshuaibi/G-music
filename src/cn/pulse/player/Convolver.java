@@ -22,6 +22,11 @@ public final class Convolver {
  public static final int PRESET_HD800S=7;
  public static final int PRESET_DMPZ1=8;
  public static final int PRESET_LIVE_STADIUM=9;
+ public static final int PRESET_FEMALE_VOCAL=10;
+ public static final int PRESET_VINYL_MASTER=11;
+ public static final int PRESET_CLUB_SUB=12;
+ public static final int PRESET_JAZZ_CLUB=13;
+ public static final int PRESET_ACG_ANISONG=14;
 
  public static final String[] PRESET_NAMES={
   "关闭（原生无卷积）",
@@ -33,10 +38,15 @@ public final class Convolver {
   "自定义外部脉冲（.irs / .wav · 兼容蝰蛇 / JamesDSP）",
   "森海 HD 800S 开放大耳幻境（2×2 广角外化 + 厅堂级通透解析）",
   "万元金砖母带台（黑背景 · 丝绒人声密度 · 深海极低频）",
-  "万人演唱会前排 Live（真实舞台爆发力 + 体育场级纵深声场）"
+  "万人演唱会前排 Live（真实舞台爆发力 + 体育场级纵深声场）",
+  "女毒清甜贴耳声底（512阶人声浮雕 + 精准护耳斩齿音）",
+  "黑胶模拟母带唱机（2×2 盘带温润微空间 + 丝滑高频自然滚降）",
+  "柏林夜店重低音炮（2×2 超低潜箱体弹力 + 210Hz 去糊不闷）",
+  "深夜木质爵士小酒馆（2×2 暖木早反射近场氛围 + 温柔余韵）",
+  "ACG 二次元高速燃曲（512阶密集编曲分离 + 高音女声防刺耳）"
  };
  public static final String[] PRESET_SHORT={
-  "关","录音棚音箱","音乐厅3D","IE900声底","美人鱼旗舰","甲类胆机","自定义IRS","HD800S幻境","万元金砖","万人Live"
+  "关","录音棚音箱","音乐厅3D","IE900声底","美人鱼旗舰","甲类胆机","自定义IRS","HD800S幻境","万元金砖","万人Live","女毒贴耳","黑胶模拟","电音低音炮","爵士酒馆","ACG燃曲"
  };
 
  public static final int BLOCK=1024;
@@ -540,6 +550,108 @@ public final class Convolver {
    for(int i=0;i<len;i++){ll[i]+=wetLL[i];rr[i]+=wetRR[i];lr[i]+=wetLR[i];rl[i]+=wetRL[i];}
    normalizeStereo(ll,rr,lr,rl);
    return new Impulse(ll,lr,rl,rr);
+  }
+  if(preset==PRESET_FEMALE_VOCAL){
+   // Intimate Sweet Female Vocal FIR: clean chest mud (210Hz), velvety breath/throat bloom (1.8-3.4kHz), razor sibilance carve (7.2kHz), silver air (13.5kHz)
+   double[] h=buildMinPhaseTargetFir(rate,
+    new double[]{28,65,190,340,900,1750,2850,4100,6200,7300,9800,13200,16800},
+    new double[]{0.8,0.4,-2.4,-1.2,1.2,2.6,3.4,1.6,-1.4,-4.2,1.2,3.8,3.0},512);
+   return new Impulse(h,h.clone());
+  }
+  if(preset==PRESET_VINYL_MASTER){
+   // Analog Vinyl Phono + Tape Master 2x2: lush 90Hz analog warmth, silky midbody, gentle natural HF roll-off >13.5kHz + intimate room glue
+   int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*2,(int)Math.round(rate*0.048)));
+   double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
+   double[] vinyl=buildMinPhaseTargetFir(rate,
+    new double[]{25,52,95,210,550,1200,2600,4800,7600,11500,15000,18500},
+    new double[]{1.2,2.4,3.0,1.4,0.6,1.6,0.4,-1.2,-2.2,-1.6,-3.8,-6.2},512);
+   for(int i=0;i<vinyl.length && i<len;i++){ll[i]+=vinyl[i]*0.90;rr[i]+=vinyl[i]*0.90;}
+   // Subtle vintage cartridge crosstalk & warm wood-room micro-space (4-26ms)
+   int itd=Math.max(1,(int)Math.round(rate*0.00018));
+   double[] cross=new double[Math.min(len,itd+160)];cross[itd]=0.18;onePoleLowPass(cross,rate,1800.0);
+   for(int i=0;i<cross.length && i<len;i++){lr[i]+=cross[i];rl[i]+=cross[i];}
+   double[] ms={7.5,14.8,23.2,32.6};double[] amp={0.075,-0.055,0.038,-0.022};
+   double[] wL=new double[len],wR=new double[len];
+   for(int i=0;i<ms.length;i++){
+    addTap(wL,(int)Math.round(rate*ms[i]/1000.0),amp[i],rate,0.30);
+    addTap(wR,(int)Math.round(rate*(ms[i]+1.1)/1000.0),amp[i],rate,0.30);
+   }
+   onePoleLowPass(wL,rate,2800.0);onePoleHighPass(wL,rate,140.0);
+   onePoleLowPass(wR,rate,2800.0);onePoleHighPass(wR,rate,140.0);
+   for(int i=0;i<len;i++){ll[i]+=wL[i];rr[i]+=wR[i];}
+   normalizeStereo(ll,rr,lr,rl);
+   return new Impulse(ll,lr,rl,rr);
+  }
+  if(preset==PRESET_CLUB_SUB){
+   // Tight Berlin Club Subwoofer 2x2: seismic clean 35-70Hz sub-bass impact, deep 210Hz anti-mud scoop, crisp hi-hat snap & energetic wide club air
+   int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*2,(int)Math.round(rate*0.072)));
+   double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
+   double[] sub=buildMinPhaseTargetFir(rate,
+    new double[]{24,42,68,120,210,420,1200,3200,6800,11500,16000},
+    new double[]{4.6,5.2,3.4,-0.8,-3.2,-0.6,0.8,1.8,-1.2,2.6,2.8},512);
+   for(int i=0;i<sub.length && i<len;i++){ll[i]+=sub[i]*0.90;rr[i]+=sub[i]*0.90;}
+   double[] ms={9.2,17.4,28.5,41.2,56.0};double[] amp={0.13,-0.10,0.078,-0.052,0.032};
+   double[] cL=new double[len],cR=new double[len],cX=new double[len];
+   for(int i=0;i<ms.length;i++){
+    addTap(cL,(int)Math.round(rate*ms[i]/1000.0),amp[i],rate,0.30);
+    addTap(cR,(int)Math.round(rate*(ms[i]+1.3)/1000.0),amp[i],rate,0.30);
+    addTap(cX,(int)Math.round(rate*(ms[i]+2.9)/1000.0),amp[i]*0.62,rate,0.35);
+   }
+   onePoleLowPass(cL,rate,5200.0);onePoleHighPass(cL,rate,260.0); // keep sub-bass 100% dry & tight!
+   onePoleLowPass(cR,rate,5200.0);onePoleHighPass(cR,rate,260.0);
+   onePoleLowPass(cX,rate,4000.0);onePoleHighPass(cX,rate,300.0);
+   for(int i=0;i<len;i++){ll[i]+=cL[i];rr[i]+=cR[i];lr[i]+=cX[i];rl[i]-=cX[i]*0.90;}
+   normalizeStereo(ll,rr,lr,rl);
+   return new Impulse(ll,lr,rl,rr);
+  }
+  if(preset==PRESET_JAZZ_CLUB){
+   // Intimate Late-Night Wood Jazz Lounge 2x2: front-row warmth, cozy wood early reflections (14-95ms), velvety saxophone/vocal richness
+   int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*3,(int)Math.round(rate*0.145)));
+   double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
+   double[] wood=buildMinPhaseTargetFir(rate,
+    new double[]{28,60,130,280,850,1650,3100,5800,8000,12000,16500},
+    new double[]{1.8,2.2,1.4,-0.6,1.2,2.2,0.8,-1.8,-2.4,0.8,-0.4},256);
+   for(int i=0;i<wood.length && i<len;i++){ll[i]+=wood[i]*0.84;rr[i]+=wood[i]*0.84;}
+   int itd=Math.max(1,(int)Math.round(rate*0.00024));
+   double[] cross=new double[Math.min(len,itd+200)];cross[itd]=0.30;onePoleLowPass(cross,rate,1450.0);
+   for(int i=0;i<cross.length && i<len;i++){lr[i]+=cross[i];rl[i]+=cross[i];}
+   double[] wetL=new double[len],wetR=new double[len],wetXL=new double[len],wetXR=new double[len];
+   double[] erMs={12.4,19.8,28.6,39.2,52.5,68.4,86.0};
+   double[] erAmp={0.185,-0.15,0.125,-0.098,0.075,-0.052,0.034};
+   for(int i=0;i<erMs.length;i++){
+    addTap(wetL,(int)Math.round(rate*erMs[i]/1000.0),erAmp[i],rate,0.38);
+    addTap(wetR,(int)Math.round(rate*(erMs[i]+1.6)/1000.0),erAmp[i],rate,0.38);
+    addTap(wetXL,(int)Math.round(rate*(erMs[i]+3.1)/1000.0),erAmp[i]*0.68,rate,0.42);
+    addTap(wetXR,(int)Math.round(rate*(erMs[i]+3.9)/1000.0),-erAmp[i]*0.68,rate,0.42);
+   }
+   int startTail=(int)Math.round(rate*0.028);
+   int step=Math.max(8,rate/1900);
+   long seed=0x2d9b7e114c6a3f05L;
+   for(int i=startTail;i<len-16;i+=step){
+    seed=seed*6364136223846793005L+1442695040888963407L;
+    int idx=i+(int)((seed>>>40)&0x7fff)%step;if(idx>=len)break;
+    double tSec=(double)(idx-startTail)/rate;
+    double env=0.058*Math.exp(-tSec*21.0)*(1.0-Math.exp(-tSec*55.0));
+    double fade=(idx>len-rate/30)?((double)(len-idx)/(rate/30.0)):1.0;
+    wetL[idx]+=((seed&1)==0?1.0:-1.0)*env*fade;
+    wetR[idx]+=(((seed>>>1)&1)==0?1.0:-1.0)*env*fade;
+    wetXL[idx]+=(((seed>>>2)&1)==0?1.0:-1.0)*env*fade*0.60;
+    wetXR[idx]+=(((seed>>>3)&1)==0?1.0:-1.0)*env*fade*0.60;
+   }
+   onePoleLowPass(wetL,rate,3400.0);onePoleHighPass(wetL,rate,155.0);
+   onePoleLowPass(wetR,rate,3400.0);onePoleHighPass(wetR,rate,155.0);
+   onePoleLowPass(wetXL,rate,2900.0);onePoleHighPass(wetXL,rate,180.0);
+   onePoleLowPass(wetXR,rate,2900.0);onePoleHighPass(wetXR,rate,180.0);
+   for(int i=0;i<len;i++){ll[i]+=wetL[i];rr[i]+=wetR[i];lr[i]+=wetXR[i];rl[i]+=wetXL[i];}
+   normalizeStereo(ll,rr,lr,rl);
+   return new Impulse(ll,lr,rl,rr);
+  }
+  if(preset==PRESET_ACG_ANISONG){
+   // High-Speed ACG / J-Rock / Anisong FIR: agile tight kick (60Hz), zero-bloat 220Hz, forward energetic vocal & guitar (2-4.5kHz), fatigue-free 7.4kHz carve, sparkling synth air (12-16kHz)
+   double[] h=buildMinPhaseTargetFir(rate,
+    new double[]{28,58,120,230,520,1450,2800,4400,6400,7400,10200,13500,17000},
+    new double[]{1.8,2.6,0.4,-2.6,-0.6,1.6,2.8,2.4,-1.0,-3.6,1.8,3.6,3.2},512);
+   return new Impulse(h,h.clone());
   }
   return null;
  }
