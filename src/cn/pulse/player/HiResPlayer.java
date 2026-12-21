@@ -19,10 +19,12 @@ final class HiResPlayer implements AudioPlayer {
   final int trackIndex,bitrateKbps,expectedMs;
   final String trackUrl,mediaUrl;
   final Map<String,String> headers;
+  final List<String> backupUrls;
   final HttpSupplier httpSupplier;
-  GaplessNext(int trackIndex,String trackUrl,String mediaUrl,Map<String,String> headers,int bitrateKbps,int expectedMs,HttpSupplier httpSupplier){
+  GaplessNext(int trackIndex,String trackUrl,String mediaUrl,Map<String,String> headers,List<String> backupUrls,int bitrateKbps,int expectedMs,HttpSupplier httpSupplier){
    this.trackIndex=trackIndex;this.trackUrl=trackUrl==null?"":trackUrl;this.mediaUrl=mediaUrl==null?"":mediaUrl;
    this.headers=headers==null?Collections.emptyMap():new HashMap<>(headers);
+   this.backupUrls=backupUrls==null?Collections.emptyList():new ArrayList<>(backupUrls);
    this.bitrateKbps=Math.max(0,bitrateKbps);this.expectedMs=Math.max(0,expectedMs);this.httpSupplier=httpSupplier;
   }
  }
@@ -49,6 +51,7 @@ final class HiResPlayer implements AudioPlayer {
  private volatile boolean gaplessActive;
  private final Handler main=new Handler(Looper.getMainLooper());private final Object lock=new Object();
  private Context sourceContext;private String uri;private Map<String,String> headers=Collections.emptyMap();
+ private volatile List<String> backupUrls=Collections.emptyList();
  private volatile String trackKey="";
  private volatile AudioPlayer fallback;private volatile AudioTrack track;private Thread worker;
  private volatile boolean prepared,released,wantPlay,fadingPause;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0,hintedBitrateKbps=0;
@@ -88,7 +91,15 @@ final class HiResPlayer implements AudioPlayer {
   if(!prepared || released)return "";
   String pk=meterPeakDb<=-90f?"静音":String.format(Locale.US,"%.1f dBFS",meterPeakDb);
   HttpAudioSource hs=activeHttp;
-  String srcTag=hs!=null?(hs.isFullyCachedInRam()?"整曲已常驻内存（100% · 网卡静默）":("内存预载 "+hs.cachedPercent()+"%")):"本地直读";
+  String srcTag;
+  if(hs!=null){
+   String cdn=hs.activeNodeIndex()>0?" · CDN备线":"";
+   srcTag=(hs.isFullyCachedInRam()?"整曲已常驻内存（100% · 网卡静默）":("内存预载 "+hs.cachedPercent()+"%"))+cdn;
+  }else if(AudioDiskCache.isCacheFile(app,uri)){
+   srcTag="已离线缓存（0流量直读）";
+  }else{
+   srcTag="本地直读";
+  }
   StringBuilder sb=new StringBuilder("峰值 ").append(pk).append(" · ").append(meterClipCount).append(" 次削波");
   if(r128Applied){
    double db=r128.currentGainDb();
@@ -117,6 +128,7 @@ final class HiResPlayer implements AudioPlayer {
   return lim;
  }
  void setBitrateHint(int kbps){this.hintedBitrateKbps=Math.max(0,kbps);}
+ void setBackupUrls(List<String> list){this.backupUrls=list==null?Collections.emptyList():new ArrayList<>(list);}
  void setTrackKey(String key){this.trackKey=key==null?"":key;}
  void setGaplessCallback(GaplessCallback cb){this.gaplessCallback=cb;}
  void setGaplessNext(GaplessNext next){synchronized(lock){this.gaplessNext=next;}}
@@ -624,10 +636,15 @@ final class HiResPlayer implements AudioPlayer {
    if(uri.startsWith("content:"))extractor.setDataSource(ctx,Uri.parse(uri),headers);
    else if(uri.startsWith("https://")){
     HttpAudioSource warm=preWarmedHttp;
-    if(warm!=null && uri.equals(preWarmedUrl) && !warm.isClosed()){preWarmedHttp=null;preWarmedUrl="";http=warm;activeHttp=warm;}
-    else{if(warm!=null){preWarmedHttp=null;preWarmedUrl="";warm.close();}HttpAudioSource hs=new HttpAudioSource(uri,headers);http=hs;activeHttp=hs;}
+    HttpAudioSource hs;
+    if(warm!=null && uri.equals(preWarmedUrl) && !warm.isClosed()){preWarmedHttp=null;preWarmedUrl="";hs=warm;}
+    else{if(warm!=null){preWarmedHttp=null;preWarmedUrl="";warm.close();}hs=new HttpAudioSource(uri,backupUrls,headers);}
+    String cacheKey=(trackKey!=null && !trackKey.isEmpty())?trackKey:uri;
+    hs.setDiskCacheSink(app,cacheKey);
+    http=hs;activeHttp=hs;
     extractor.setDataSource(http);
-   }else extractor.setDataSource(uri,headers);
+   }else if(uri.startsWith("/"))extractor.setDataSource(uri);
+   else extractor.setDataSource(uri,headers);
    MediaFormat trackFormat=null;
    for(int i=0;i<extractor.getTrackCount();i++){MediaFormat f=extractor.getTrackFormat(i);String m=f.getString(MediaFormat.KEY_MIME);if(m!=null && m.startsWith("audio/")){extractor.selectTrack(i);trackFormat=f;break;}}
    if(trackFormat==null)throw new IllegalStateException("no audio track");
@@ -908,10 +925,12 @@ final class HiResPlayer implements AudioPlayer {
         if(gNext.mediaUrl.startsWith("content:"))nxEx.setDataSource(ctx,Uri.parse(gNext.mediaUrl),gNext.headers);
         else if(gNext.mediaUrl.startsWith("https://")){
          HttpAudioSource warm=gNext.httpSupplier!=null?gNext.httpSupplier.take(gNext.mediaUrl):null;
-         if(warm!=null && !warm.isClosed())nxHttp=warm;
-         else nxHttp=new HttpAudioSource(gNext.mediaUrl,gNext.headers);
+         HttpAudioSource nxHs=(warm!=null && !warm.isClosed())?warm:new HttpAudioSource(gNext.mediaUrl,gNext.backupUrls,gNext.headers);
+         nxHs.setDiskCacheSink(app,gNext.trackUrl.isEmpty()?gNext.mediaUrl:gNext.trackUrl);
+         nxHttp=nxHs;
          nxEx.setDataSource(nxHttp);
-        }else nxEx.setDataSource(gNext.mediaUrl,gNext.headers);
+        }else if(gNext.mediaUrl.startsWith("/"))nxEx.setDataSource(gNext.mediaUrl);
+        else nxEx.setDataSource(gNext.mediaUrl,gNext.headers);
         MediaFormat nxFmt=null;
         for(int ti=0;ti<nxEx.getTrackCount();ti++){MediaFormat tf=nxEx.getTrackFormat(ti);String tm=tf.getString(MediaFormat.KEY_MIME);if(tm!=null && tm.startsWith("audio/")){nxEx.selectTrack(ti);nxFmt=tf;break;}}
         if(nxFmt!=null){

@@ -1,4 +1,5 @@
 package cn.pulse.player;
+import android.content.Context;
 import android.media.MediaDataSource;
 import java.net.*;
 import java.io.*;
@@ -14,8 +15,10 @@ public final class HttpAudioSource extends MediaDataSource {
  private static final int BLOCK=256*1024;
  private static final long MAX_FULL_RAM_BYTES=48L*1024L*1024L;
  private static final int SLIDING_BLOCKS=32; // 8 MB sliding window when track > 48 MB
- private final String url;private final Map<String,String> headers;private volatile long length=-1;
- private volatile boolean closed,fullRamStarted,fullyCached;
+ private final String[] urls;private volatile int activeUrlIdx=0;
+ private final Map<String,String> headers;private volatile long length=-1;
+ private volatile boolean closed,fullRamStarted,fullyCached,diskPersisted;
+ private volatile Context diskCacheCtx;private volatile String diskCacheKey="";
  private final Object lock=new Object();
  private final Set<HttpURLConnection> connections=new HashSet<>();
  private final Map<Long,FutureTask<byte[]>> pending=new HashMap<>();
@@ -28,7 +31,24 @@ public final class HttpAudioSource extends MediaDataSource {
  };
  private final ExecutorService ahead=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"pulse-audio-ram");t.setDaemon(true);return t;});
 
- public HttpAudioSource(String u,Map<String,String> h){url=u;headers=new HashMap<>(h);}
+ public HttpAudioSource(String u,Map<String,String> h){this(u,null,h);}
+ public HttpAudioSource(String u,List<String> backupUrls,Map<String,String> h){
+  ArrayList<String> list=new ArrayList<>();
+  if(u!=null && !u.isEmpty())list.add(u);
+  if(backupUrls!=null){
+   for(String b:backupUrls)if(b!=null && !b.isEmpty() && !list.contains(b))list.add(b);
+  }
+  this.urls=list.toArray(new String[0]);
+  this.headers=h==null?Collections.emptyMap():new HashMap<>(h);
+ }
+ public void setDiskCacheSink(Context ctx,String trackKey){
+  if(ctx!=null && AudioDiskCache.isCacheableKey(trackKey)){
+   this.diskCacheCtx=ctx.getApplicationContext();this.diskCacheKey=trackKey;
+   maybePersistToDisk();
+  }
+ }
+ public int activeNodeIndex(){return activeUrlIdx;}
+ public int nodeCount(){return urls.length;}
  public boolean isClosed(){return closed;}
  public boolean isFullyCachedInRam(){return fullyCached;}
  /** Pre-warms the opening 512 KB into RAM in the background so gapless next-track handoff starts in <50ms. */
@@ -91,25 +111,50 @@ public final class HttpAudioSource extends MediaDataSource {
   catch(ExecutionException e){Throwable cause=e.getCause();if(cause instanceof IOException)throw (IOException)cause;throw new IOException("audio read failed",cause);}
   catch(CancellationException e){throw new IOException("source closed",e);}
  }
+ private void maybePersistToDisk(){
+  Context ctx=diskCacheCtx;String key=diskCacheKey;
+  if(ctx==null || key.isEmpty() || !fullyCached || diskPersisted || closed)return;
+  long totalLen=length;
+  if(totalLen<=0 || totalLen>MAX_FULL_RAM_BYTES)return;
+  HashMap<Long,byte[]> snap;
+  synchronized(lock){
+   if(closed || !fullyCached || diskPersisted)return;
+   long totalBlocks=(totalLen+BLOCK-1)/BLOCK;
+   if(cache.size()<totalBlocks)return;
+   diskPersisted=true;
+   snap=new HashMap<>(cache);
+  }
+  AudioDiskCache.putFromRamAsync(ctx,key,totalLen,BLOCK,snap);
+ }
  private byte[] fetchAndCache(long start)throws IOException{
   try{
    byte[] data=null;
-   for(int attempt=0;attempt<3;attempt++){
-    try{data=fetch(start);break;}
-    catch(IOException e){
-     if(closed || attempt==2)throw e;
-     try{Thread.sleep(attempt==0?250L:600L);}catch(InterruptedException ie){Thread.currentThread().interrupt();throw e;}
+   int nodeCnt=Math.max(1,urls.length);
+   int maxAttempts=Math.max(3,Math.min(6,nodeCnt*2));
+   int baseIdx=activeUrlIdx%nodeCnt;
+   for(int attempt=0;attempt<maxAttempts;attempt++){
+    int idx=(baseIdx+attempt)%nodeCnt;
+    try{
+     data=fetch(urls[idx],start);
+     if(idx!=activeUrlIdx)activeUrlIdx=idx; // lock onto healthy backup CDN immediately
+     break;
+    }catch(IOException e){
+     if(closed || attempt==maxAttempts-1)throw e;
+     long pauseMs=(nodeCnt>1 && attempt<nodeCnt-1)?80L:(attempt==0?250L:600L);
+     try{Thread.sleep(pauseMs);}catch(InterruptedException ie){Thread.currentThread().interrupt();throw e;}
     }
    }
+   boolean becameFull=false;
    synchronized(lock){
     if(closed)throw new IOException("source closed");
     cache.put(start,data);
     long len=length;
     if(len>0 && len<=MAX_FULL_RAM_BYTES){
      long totalBlocks=(len+BLOCK-1)/BLOCK;
-     if(cache.size()>=totalBlocks)fullyCached=true;
+     if(cache.size()>=totalBlocks && !fullyCached){fullyCached=true;becameFull=true;}
     }
    }
+   if(becameFull)maybePersistToDisk();
    return data;
   }finally{synchronized(lock){pending.remove(start);}}
  }
@@ -130,10 +175,12 @@ public final class HttpAudioSource extends MediaDataSource {
        try{block(pos);}catch(IOException ignored){break;}
        if(pos>=BLOCK*4L){try{Thread.sleep(12L);}catch(InterruptedException ie){break;}}
       }
+      boolean becameFull=false;
       synchronized(lock){
        long totalBlocks=(totalLen+BLOCK-1)/BLOCK;
-       if(!closed && cache.size()>=totalBlocks)fullyCached=true;
+       if(!closed && cache.size()>=totalBlocks && !fullyCached){fullyCached=true;becameFull=true;}
       }
+      if(becameFull)maybePersistToDisk();
      });
     }catch(RejectedExecutionException ignored){fullRamStarted=false;}
    }else{
@@ -154,8 +201,8 @@ public final class HttpAudioSource extends MediaDataSource {
    }
   }
  }
- private byte[] fetch(long start)throws IOException{
-  HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();
+ private byte[] fetch(String targetUrl,long start)throws IOException{
+  HttpURLConnection c=(HttpURLConnection)new URL(targetUrl).openConnection();
   synchronized(lock){if(closed)throw new IOException("source closed");connections.add(c);}
   c.setConnectTimeout(8000);c.setReadTimeout(10000);
   for(Map.Entry<String,String> h:headers.entrySet())c.setRequestProperty(h.getKey(),h.getValue());

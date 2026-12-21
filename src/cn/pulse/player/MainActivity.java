@@ -1063,8 +1063,20 @@ public class MainActivity extends Activity {
   final Runnable[] sync=new Runnable[1];
   Button osBtn=button("",()->showStyled(new AlertDialog.Builder(this).setTitle("整数倍软件升频").setSingleChoiceItems(UsbExclusive.OVERSAMPLE_NAMES,UsbExclusive.oversampleMode(this),(d,w)->{UsbExclusive.setOversampleMode(this,w);if(service!=null)service.outputModeChanged();d.dismiss();sync[0].run();if(onUpdated!=null)onUpdated.run();}).setNegativeButton("取消",null).create()));
   Button fltBtn=button("",()->showStyled(new AlertDialog.Builder(this).setTitle("数字重采样滤波器").setSingleChoiceItems(UsbExclusive.FILTER_NAMES,UsbExclusive.filterMode(this),(d,w)->{UsbExclusive.setFilterMode(this,w);if(service!=null && UsbExclusive.oversampleMode(this)>0)service.outputModeChanged();d.dismiss();sync[0].run();if(onUpdated!=null)onUpdated.run();}).setNegativeButton("取消",null).create()));
+  Button cacheBtn=button("",()->{
+   int curMb=AudioDiskCache.limitMb(this),sel=2;
+   for(int i=0;i<AudioDiskCache.LIMIT_MB_OPTIONS.length;i++)if(AudioDiskCache.LIMIT_MB_OPTIONS[i]==curMb){sel=i;break;}
+   showStyled(new AlertDialog.Builder(this).setTitle("自动离线听歌缓存（地铁/无网秒开）")
+    .setSingleChoiceItems(AudioDiskCache.LIMIT_LABELS,sel,(d,w)->{
+     AudioDiskCache.setLimitMb(this,AudioDiskCache.LIMIT_MB_OPTIONS[w]);
+     d.dismiss();sync[0].run();if(onUpdated!=null)onUpdated.run();
+     toast(AudioDiskCache.LIMIT_MB_OPTIONS[w]==0?"已关闭并清空离线缓存":"离线缓存上限已设为 "+AudioDiskCache.LIMIT_MB_OPTIONS[w]+" MB");
+    })
+    .setNeutralButton("立即清空缓存",(d,w)->{AudioDiskCache.clearAll(this);sync[0].run();if(onUpdated!=null)onUpdated.run();toast("已清空离线歌曲缓存");})
+    .setNegativeButton("取消",null).create());
+  });
   Button bgBtn=button("打开系统应用耗电设置（确认开启后台高耗电）",this::openAppBatterySettings);
-  for(Button b:new Button[]{osBtn,fltBtn,bgBtn}){box.addView(b,new LinearLayout.LayoutParams(-1,dp(42)){{setMargins(dp(4),dp(2),dp(4),dp(4));}});}
+  for(Button b:new Button[]{osBtn,fltBtn,cacheBtn,bgBtn}){box.addView(b,new LinearLayout.LayoutParams(-1,dp(42)){{setMargins(dp(4),dp(2),dp(4),dp(4));}});}
 
   String[] pTitles={
    "EBU R128 跨曲自动响度统一（不同歌曲音量齐平，纯直通自动旁路）",
@@ -1096,6 +1108,7 @@ public class MainActivity extends Activity {
   sync[0]=()->{
    osBtn.setText("整数升频："+UsbExclusive.OVERSAMPLE_NAMES[UsbExclusive.oversampleMode(this)]);
    fltBtn.setText("数字滤波："+UsbExclusive.FILTER_NAMES[UsbExclusive.filterMode(this)]);
+   cacheBtn.setText(AudioDiskCache.summary(this));
    pRows[0].setChecked(UsbExclusive.loudnessMatch(this));
    pRows[1].setChecked(UsbExclusive.uacHwVolume(this));
    pRows[2].setChecked(UsbExclusive.uacUltraFineVol(this));

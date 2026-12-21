@@ -19,7 +19,7 @@ interface AudioPlayer {
    media.setOnPreparedListener(p->listener.prepared());media.setOnCompletionListener(p->listener.completed());
    media.setOnSeekCompleteListener(p->listener.seekCompleted());media.setOnErrorListener((p,w,e)->{listener.failed();return true;});
   }
-  public void source(Context context,String uri,Map<String,String> headers)throws Exception{media.setDataSource(context,Uri.parse(uri),headers);}
+  public void source(Context context,String uri,Map<String,String> headers)throws Exception{if(uri!=null && uri.startsWith("/"))media.setDataSource(uri);else media.setDataSource(context,Uri.parse(uri),headers);}
   public void prepare(){media.prepareAsync();}public void start(){media.start();}public void pause(){media.pause();}
   public void seek(int position){media.seekTo(position,MediaPlayer.SEEK_CLOSEST);}
   public void volume(float value){media.setVolume(value,value);}public void release(){media.release();}

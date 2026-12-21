@@ -11,7 +11,20 @@ public final class BiliClient {
  private static volatile String userSessdata="";
  private static volatile boolean sessLoaded=false;
 
- public static final class Result {public final ArrayList<PlayerService.Track> parts=new ArrayList<>();public int selected;public String media,mime="video/mp4",pic="";public int expectedMs,bitrateKbps;}
+ public static final class Result {public final ArrayList<PlayerService.Track> parts=new ArrayList<>();public final ArrayList<String> backupUrls=new ArrayList<>();public int selected;public String media,mime="video/mp4",pic="";public int expectedMs,bitrateKbps;}
+
+ /** Extracts deduplicated HTTPS backup CDN URLs from a Bilibili DASH stream node (backupUrl / backup_url). */
+ static void collectBackupUrls(JSONObject node,String primaryUrl,List<String> out){
+  if(node==null || out==null)return;
+  for(String field:new String[]{"backupUrl","backup_url"}){
+   JSONArray arr=node.optJSONArray(field);
+   if(arr==null)continue;
+   for(int i=0;i<arr.length() && out.size()<3;i++){
+    String u=arr.optString(i,"").trim();
+    if(u.startsWith("https://") && !u.equals(primaryUrl) && !out.contains(u))out.add(u);
+   }
+  }
+ }
 
  /** Extracts a clean SESSDATA token from either a raw token or a full browser Cookie header string. */
  public static String normalizeSessdata(String raw){
@@ -177,9 +190,9 @@ public final class BiliClient {
   JSONObject dash=media.optJSONObject("dash");
   JSONObject flacObj=dash==null?null:dash.optJSONObject("flac");
   JSONObject flacAud=flacObj==null?null:flacObj.optJSONObject("audio");
-  if(flacAud!=null){String u=flacAud.optString("baseUrl",flacAud.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=flacAud.optString("mimeType",flacAud.optString("mime_type","audio/flac"));result.bitrateKbps=(flacAud.optInt("bandwidth",0)+500)/1000;}}
+  if(flacAud!=null){String u=flacAud.optString("baseUrl",flacAud.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=flacAud.optString("mimeType",flacAud.optString("mime_type","audio/flac"));result.bitrateKbps=(flacAud.optInt("bandwidth",0)+500)/1000;collectBackupUrls(flacAud,u,result.backupUrls);}}
   JSONArray audio=dash==null?null:dash.optJSONArray("audio");
-  if(result.media==null && audio!=null && audio.length()>0){JSONObject best=audio.getJSONObject(0);for(int i=1;i<audio.length();i++){JSONObject item=audio.getJSONObject(i);if(item.optInt("bandwidth")>best.optInt("bandwidth"))best=item;}String u=best.optString("baseUrl",best.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=best.optString("mimeType",best.optString("mime_type","audio/mp4"));result.bitrateKbps=(best.optInt("bandwidth",0)+500)/1000;}}
+  if(result.media==null && audio!=null && audio.length()>0){JSONObject best=audio.getJSONObject(0);for(int i=1;i<audio.length();i++){JSONObject item=audio.getJSONObject(i);if(item.optInt("bandwidth")>best.optInt("bandwidth"))best=item;}String u=best.optString("baseUrl",best.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=best.optString("mimeType",best.optString("mime_type","audio/mp4"));result.bitrateKbps=(best.optInt("bandwidth",0)+500)/1000;collectBackupUrls(best,u,result.backupUrls);}}
   JSONArray direct=media.optJSONArray("durl");if(result.media==null && direct!=null && direct.length()==1){String u=direct.getJSONObject(0).optString("url");if(u.startsWith("https://"))result.media=u;}
   if(result.media==null)throw new IOException("该视频没有可播放的公开音频，请换一个结果");return result;
  }

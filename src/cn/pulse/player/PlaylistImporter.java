@@ -67,14 +67,19 @@ public final class PlaylistImporter {
   public final String resolvedUrl,mediaUrl,mime,picUrl;
   public final int bitrateKbps;
   public final Map<String,String> headers;
+  public final List<String> backupUrls;
   public ResolvedMedia(String resolvedUrl,String mediaUrl,String mime,Map<String,String> headers,String picUrl){
-   this(resolvedUrl,mediaUrl,mime,headers,picUrl,0);
+   this(resolvedUrl,mediaUrl,mime,headers,picUrl,0,Collections.emptyList());
   }
   public ResolvedMedia(String resolvedUrl,String mediaUrl,String mime,Map<String,String> headers,String picUrl,int bitrateKbps){
+   this(resolvedUrl,mediaUrl,mime,headers,picUrl,bitrateKbps,Collections.emptyList());
+  }
+  public ResolvedMedia(String resolvedUrl,String mediaUrl,String mime,Map<String,String> headers,String picUrl,int bitrateKbps,List<String> backupUrls){
    this.resolvedUrl=resolvedUrl;this.mediaUrl=mediaUrl;this.mime=mime;
    this.headers=headers==null?Collections.emptyMap():headers;
    this.picUrl=picUrl==null?"":picUrl;
    this.bitrateKbps=Math.max(0,bitrateKbps);
+   this.backupUrls=backupUrls==null?Collections.emptyList():new ArrayList<>(backupUrls);
   }
  }
 
@@ -1362,7 +1367,7 @@ public final class PlaylistImporter {
   if(source.startsWith("bili:")){
    BiliClient.Result res=BiliClient.open(source.substring(5));
    String resolved=res.parts.isEmpty()?source:res.parts.get(res.selected).url;
-   return new ResolvedMedia(resolved,res.media,res.mime,BiliClient.headers(),res.pic,res.bitrateKbps);
+   return new ResolvedMedia(resolved,res.media,res.mime,BiliClient.headers(),res.pic,res.bitrateKbps,res.backupUrls);
   }
   throw new IOException("不支持的音源格式");
  }

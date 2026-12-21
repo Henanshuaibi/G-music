@@ -1031,7 +1031,75 @@ public final class UsbExclusiveCheck {
   expect(HiResPlayer.computeGaplessPositionMs(boundary,boundary,0,210000,48000)==0,"Gapless timeline resets cleanly to 0ms on exact boundary frame");
   expect(HiResPlayer.computeGaplessPositionMs(boundary+48000L*5L,boundary,0,210000,48000)==5000,"Gapless timeline advances smoothly into Track B after splice");
 
-  System.out.println("PASS: v1.00 EBU R128 Cross-Track Loudness + 0ms True Gapless + 39-Tap 2x Anti-Aliasing + 4x True-Peak Limiter");
+  // 1.10 Bilibili Multi-CDN Backup URL Extraction & Real Local Dual-Node HTTP Failover
+  org.json.JSONObject dashNode=new org.json.JSONObject("{\"baseUrl\":\"https://cdn1.example/a.m4s\",\"backupUrl\":[\"https://cdn1.example/a.m4s\",\"http://insecure.example/x\",\"https://cdn2.example/a.m4s\"],\"backup_url\":[\"https://cdn3.example/a.m4s\",\"https://cdn2.example/a.m4s\"]}");
+  ArrayList<String> bUrls=new ArrayList<>();
+  BiliClient.collectBackupUrls(dashNode,"https://cdn1.example/a.m4s",bUrls);
+  expect(bUrls.size()==2 && "https://cdn2.example/a.m4s".equals(bUrls.get(0)) && "https://cdn3.example/a.m4s".equals(bUrls.get(1)),"BiliClient extracts deduplicated HTTPS backup CDN URLs cleanly: "+bUrls);
+
+  final byte[] mockAudio=new byte[12000];
+  for(int i=0;i<mockAudio.length;i++)mockAudio[i]=(byte)((i*31+7)&0xff);
+  try(java.net.ServerSocket badSrv=new java.net.ServerSocket(0);java.net.ServerSocket goodSrv=new java.net.ServerSocket(0)){
+   badSrv.setSoTimeout(3000);goodSrv.setSoTimeout(3000);
+   Thread badTh=new Thread(()->{
+    for(int c=0;c<4;c++){
+     try(java.net.Socket s=badSrv.accept()){
+      java.io.BufferedReader br=new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream()));
+      String ln;while((ln=br.readLine())!=null && !ln.isEmpty()){}
+      s.getOutputStream().write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes());
+      s.getOutputStream().flush();
+     }catch(Exception ignored){break;}
+    }
+   });
+   Thread goodTh=new Thread(()->{
+    for(int c=0;c<4;c++){
+     try(java.net.Socket s=goodSrv.accept()){
+      java.io.BufferedReader br=new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream()));
+      String ln;while((ln=br.readLine())!=null && !ln.isEmpty()){}
+      String hdr="HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-"+(mockAudio.length-1)+"/"+mockAudio.length+"\r\nContent-Length: "+mockAudio.length+"\r\nConnection: close\r\n\r\n";
+      java.io.OutputStream os=s.getOutputStream();os.write(hdr.getBytes());os.write(mockAudio);os.flush();
+     }catch(Exception ignored){break;}
+    }
+   });
+   badTh.setDaemon(true);goodTh.setDaemon(true);badTh.start();goodTh.start();
+   String badUrl="http://127.0.0.1:"+badSrv.getLocalPort()+"/a.m4s";
+   String goodUrl="http://127.0.0.1:"+goodSrv.getLocalPort()+"/a.m4s";
+   HttpAudioSource failSrc=new HttpAudioSource(badUrl,Collections.singletonList(goodUrl),Collections.emptyMap());
+   try{
+    expect(failSrc.getSize()==mockAudio.length,"Multi-CDN HttpAudioSource fails over from 503 primary to healthy backup CDN");
+    byte[] gotBytes=new byte[mockAudio.length];
+    int nr=failSrc.readAt(0,gotBytes,0,gotBytes.length);
+    expect(nr==mockAudio.length && Arrays.equals(mockAudio,gotBytes) && failSrc.activeNodeIndex()==1,"Multi-CDN failover reads 100% exact bytes and locks onto healthy backup node");
+   }finally{failSrc.close();}
+  }
+
+  // 1.10 Bounded LRU Offline AudioDiskCache: key safety, partial-block rejection, atomic commit & LRU eviction
+  expect(AudioDiskCache.isCacheableKey("bili:BV1aa411c7mD?cid=123") && AudioDiskCache.isCacheableKey("yt:abc") && AudioDiskCache.isCacheableKey("auto:ne:186016"),"AudioDiskCache allows unambiguous online single-track keys");
+  expect(!AudioDiskCache.isCacheableKey("bili:BV1aa411c7mD") && !AudioDiskCache.isCacheableKey("bili-link:abc") && !AudioDiskCache.isCacheableKey("content://media/1"),"AudioDiskCache refuses unexpanded multi-part Bili collections & local URIs");
+  File cacheTestDir=new File(dir,"disk_cache_test");
+  AudioDiskCache.clearDir(cacheTestDir);
+  try{
+   byte[] bA=new byte[6000],bB=new byte[6000],bC=new byte[6000];
+   Arrays.fill(bA,(byte)0x11);Arrays.fill(bB,(byte)0x22);Arrays.fill(bC,(byte)0x33);
+   Map<Long,byte[]> partial=new HashMap<>();partial.put(0L,new byte[3000]);
+   expect(!AudioDiskCache.putFromBlocks(cacheTestDir,"yt:partial",6000,4096,partial,20000),"AudioDiskCache rejects incomplete/missing blocks");
+   Map<Long,byte[]> mA=new HashMap<>();mA.put(0L,Arrays.copyOfRange(bA,0,4096));mA.put(4096L,Arrays.copyOfRange(bA,4096,6000));
+   Map<Long,byte[]> mB=new HashMap<>();mB.put(0L,Arrays.copyOfRange(bB,0,4096));mB.put(4096L,Arrays.copyOfRange(bB,4096,6000));
+   Map<Long,byte[]> mC=new HashMap<>();mC.put(0L,Arrays.copyOfRange(bC,0,4096));mC.put(4096L,Arrays.copyOfRange(bC,4096,6000));
+   expect(AudioDiskCache.putFromBlocks(cacheTestDir,"bili:BV1111111111?cid=1",6000,4096,mA,13000),"Cache stores track A");
+   File fA=AudioDiskCache.getFromDir(cacheTestDir,"bili:BV1111111111?cid=1");
+   expect(fA!=null && fA.length()==6000,"Cache hits track A with exact byte size");
+   fA.setLastModified(System.currentTimeMillis()-50000L);
+   expect(AudioDiskCache.putFromBlocks(cacheTestDir,"bili:BV2222222222?cid=2",6000,4096,mB,13000),"Cache stores track B");
+   File fB=AudioDiskCache.getFromDir(cacheTestDir,"bili:BV2222222222?cid=2");
+   fB.setLastModified(System.currentTimeMillis()-100000L); // make B oldest so LRU must evict B (not A)
+   fA.setLastModified(System.currentTimeMillis()-5000L);
+   expect(AudioDiskCache.putFromBlocks(cacheTestDir,"auto:ne:333",6000,4096,mC,13000),"Cache stores track C under 13KB cap");
+   expect(AudioDiskCache.dirBytes(cacheTestDir)<=13000L,"LRU eviction keeps disk usage strictly within cap");
+   expect(AudioDiskCache.getFromDir(cacheTestDir,"bili:BV2222222222?cid=2")==null && AudioDiskCache.getFromDir(cacheTestDir,"bili:BV1111111111?cid=1")!=null && AudioDiskCache.getFromDir(cacheTestDir,"auto:ne:333")!=null,"LRU evicts oldest track B while retaining recently played A & C");
+  }finally{AudioDiskCache.clearDir(cacheTestDir);cacheTestDir.delete();}
+
+  System.out.println("PASS: v1.10 Multi-CDN Failover + Bounded LRU Offline Cache + EBU R128 + 0ms True Gapless");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;
