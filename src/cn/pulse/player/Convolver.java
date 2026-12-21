@@ -351,17 +351,17 @@ public final class Convolver {
    // Cross-ear HRTF head-shadow + 250us ITD delay (key physical cue pushing soundstage in front of head)
    int itd=Math.max(1,(int)Math.round(rate*0.00025));
    double[] cross=new double[Math.min(len,itd+256)];
-   cross[itd]=0.38;
+   cross[itd]=0.48;
    onePoleLowPass(cross,rate,1350.0);
    onePoleLowPass(cross,rate,2600.0);
    for(int i=0;i<cross.length && i<len;i++){lr[i]+=cross[i];rl[i]+=cross[i];}
    // Asymmetric treated studio early reflections (desk bounce, side absorbers, ceiling cloud, rear diffuser)
    double[] lMs={5.3,9.7,14.2,21.5,31.4,43.8,57.2};
-   double[] lAmp={0.145,-0.115,0.092,-0.068,0.048,-0.032,0.020};
+   double[] lAmp={0.22,-0.175,0.14,-0.105,0.075,-0.050,0.032};
    double[] rMs={5.9,10.6,15.1,22.8,33.1,46.4,60.5};
-   double[] rAmp={0.142,-0.112,0.088,-0.066,0.046,-0.031,0.019};
+   double[] rAmp={0.215,-0.17,0.135,-0.10,0.072,-0.048,0.030};
    double[] xMs={8.1,16.4,26.3,38.7,51.6};
-   double[] xAmp={0.105,-0.078,0.055,-0.036,0.022};
+   double[] xAmp={0.16,-0.12,0.085,-0.058,0.036};
    double[] reflL=new double[len],reflR=new double[len],reflXL=new double[len],reflXR=new double[len];
    for(int i=0;i<lMs.length;i++)addTap(reflL,(int)Math.round(rate*lMs[i]/1000.0),lAmp[i],rate,0.35);
    for(int i=0;i<rMs.length;i++)addTap(reflR,(int)Math.round(rate*rMs[i]/1000.0),rAmp[i],rate,0.35);
@@ -459,7 +459,7 @@ public final class Convolver {
    // Ultra-clean open-baffle airy chamber reflections (11-62ms, high-passed >220Hz for crystal zero-mud imaging)
    double[] lMs={11.4,18.9,27.3,37.8,49.2,63.5};
    double[] rMs={12.3,20.1,28.8,39.6,51.7,66.2};
-   double[] amps={0.11,-0.088,0.070,-0.052,0.036,-0.022};
+   double[] amps={0.18,-0.145,0.115,-0.088,0.062,-0.040};
    double[] airL=new double[len],airR=new double[len],airXL=new double[len],airXR=new double[len];
    for(int i=0;i<lMs.length;i++){
     addTap(airL,(int)Math.round(rate*lMs[i]/1000.0),amps[i],rate,0.28);
@@ -509,23 +509,23 @@ public final class Convolver {
    for(int i=0;i<pa.length && i<len;i++){ll[i]+=pa[i]*0.82;rr[i]+=pa[i]*0.82;}
    double[] wetLL=new double[len],wetRR=new double[len],wetLR=new double[len],wetRL=new double[len];
    double[] erMs={18.5,29.4,42.8,58.2,76.0,95.5};
-   double[] erAmp={0.15,-0.13,0.115,-0.095,0.080,-0.064};
+   double[] erAmp={0.26,-0.22,0.19,-0.155,0.125,-0.095};
    for(int i=0;i<erMs.length;i++){
     int pL=(int)Math.round(rate*erMs[i]/1000.0);
     int pR=(int)Math.round(rate*(erMs[i]+2.3)/1000.0);
     int pX=(int)Math.round(rate*(erMs[i]+4.8)/1000.0);
     if(pL<len)wetLL[pL]+=erAmp[i];
     if(pR<len)wetRR[pR]+=erAmp[i];
-    if(pX<len){wetLR[pX]+=erAmp[i]*0.78;wetRL[pX]-=erAmp[i]*0.78;}
+    if(pX<len){wetLR[pX]+=erAmp[i]*0.82;wetRL[pX]-=erAmp[i]*0.82;}
    }
-   int startTail=(int)Math.round(rate*0.045);
+   int startTail=(int)Math.round(rate*0.040);
    int step=Math.max(8,rate/1600);
    long seed=0x7a3d91b5c4e21f09L;
    for(int i=startTail;i<len-16;i+=step){
     seed=seed*6364136223846793005L+1442695040888963407L;
     int idx=i+(int)((seed>>>40)&0x7fff)%step;if(idx>=len)break;
     double tSec=(double)(idx-startTail)/rate;
-    double env=0.052*Math.exp(-tSec*11.0)*(1.0-Math.exp(-tSec*35.0));
+    double env=0.115*Math.exp(-tSec*8.5)*(1.0-Math.exp(-tSec*32.0));
     double fade=(idx>len-rate/20)?((double)(len-idx)/(rate/20.0)):1.0;
     wetLL[idx]+=((seed&1)==0?1.0:-1.0)*env*fade;
     wetRR[idx]+=(((seed>>>1)&1)==0?1.0:-1.0)*env*fade;

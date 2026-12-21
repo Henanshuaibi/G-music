@@ -85,8 +85,10 @@ public final class HiFiDsp {
 
  // Instant zero-glitch A/B comparison toggle (true = 100% Bit-Perfect bypass without losing saved tuning)
  private static volatile boolean abBypass;
+ private static volatile int abVer;
  public static boolean isAbBypass(){return abBypass;}
- public static void setAbBypass(boolean on){abBypass=on;}
+ public static int abVersion(){return abVer;}
+ public static void setAbBypass(boolean on){abBypass=on;abVer++;}
 
  public static final class Config {
   public final int eqPreset,stage3d,bassDb,vocalDb,airDb,crossfeed,warmth,balanceSteps,deessDb;
@@ -223,7 +225,7 @@ public final class HiFiDsp {
 
  /** Applies one of the 7 flagship one-tap Master Sound Modes tailored to the active headphone profile. */
  public static Config applyMasterMode(Context c,int mode){
-  abBypass=false;
+  abBypass=false;abVer++;
   int prof=activeProfile(c);
   Config cur=load(c);
   int iemDeess=(prof==PROFILE_IE200 || prof==PROFILE_MERMAID)?-2:0;
@@ -232,27 +234,27 @@ public final class HiFiDsp {
    ParametricEq.clear(c);
    next=new Config(0,0,0,0,0,false,0,0,cur.balanceSteps,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100);
   }else if(mode==1){
-   // 万元金砖母带重制（黑背景 + 3段微细节 + 全息脱塞 + DSEE 全频 + 瞬态揭纱 + 弹性低音炮 + 3ms 前瞻限幅）
-   next=new Config(0,0,0,0,0,false,0,1,cur.balanceSteps,iemDeess,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_DMPZ1,2,1,true,2,2,2,90);
+   // 万元金砖母带重制：深潜重低音 + 前凸立体人声 + 3段母带微细节 + 刀刻瞬态 + 全息脱塞 + 3ms前瞻限幅
+   next=new Config(0,0,4,2,2,false,0,1,cur.balanceSteps,iemDeess,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_DMPZ1,2,2,true,2,1,2,95);
   }else if(mode==2){
-   // 森海 HD 800S 开放大耳幻境（广角厅堂声场 + 全息脱塞 + 3段微细节 + DSEE 全频）
-   next=new Config(0,0,0,0,0,false,0,0,cur.balanceSteps,iemDeess,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_HD800S,1,1,true,1,2,2,88);
+   // 森海 HD 800S 开放大耳幻境：收紧低频不发闷 + 超宽开放厅堂声场 + 通透极高频空气感（单开全息避免叠乘压人声）
+   next=new Config(0,0,-2,1,4,false,0,0,cur.balanceSteps,iemDeess,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_HD800S,1,0,true,1,2,2,95);
   }else if(mode==3){
-   // 旗舰揭纱高解析（耳机专属 1024 阶旗舰 FIR + 3段微细节 + 全息脱塞 + 2 档瞬态揭纱）
+   // 旗舰揭纱高解析：耳机专属 1024 阶旗舰 FIR + 暴力去雾揭纱 + 清晰人声与高频细节
    int conv=prof==PROFILE_IE200?Convolver.PRESET_IE200_FLAGSHIP:(prof==PROFILE_MERMAID?Convolver.PRESET_MERMAID_FLAGSHIP:Convolver.PRESET_OFF);
    int eq=conv==0?4:0;
-   next=new Config(eq,0,0,0,0,false,0,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,conv,2,1,true,1,1,1,100);
+   next=new Config(eq,0,1,2,3,false,0,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,conv,2,1,true,2,1,2,100);
   }else if(mode==4){
-   // 录音棚近场音箱外化（真 HRTF 推离颅外）
+   // 录音棚近场音箱外化：真 2x2 HRTF + 精准平衡人声与监听低频，把声场真实推到面前音箱位置
    int eq=prof==PROFILE_IE200?1:(prof==PROFILE_MERMAID?2:0);
-   next=new Config(eq,0,0,0,0,false,0,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_STUDIO,1,1,true,1,1,1,90);
+   next=new Config(eq,0,0,2,1,false,1,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_STUDIO,1,0,true,1,0,1,100);
   }else if(mode==5){
-   // 万人演唱会前排 Live（震撼体育场声场 + 澎湃低音炮 + 全息 3D）
+   // 万人演唱会前排 Live：震撼大体育场 3D 声场 + 砸胸口现场低音炮 + 全息环绕
    int eq=prof==PROFILE_IE200?1:(prof==PROFILE_MERMAID?2:0);
-   next=new Config(eq,0,0,0,0,false,0,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_LIVE_STADIUM,1,2,true,1,2,2,76);
+   next=new Config(eq,0,4,1,2,false,0,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_LIVE_STADIUM,1,2,true,1,1,2,95);
   }else{
-   // 甲类胆机毒人声
-   next=new Config(0,0,0,1,0,false,1,2,cur.balanceSteps,-1,true,true,true,cur.peq,Convolver.PRESET_TUBE_CONSOLE,1,1,true,1,1,1,95);
+   // 甲类胆机毒人声：厚润暖底 + 饱满贴耳人声 + 柔滑高频零齿音 + 浓郁单端偶次谐波
+   next=new Config(0,0,3,4,-2,false,1,2,cur.balanceSteps,-3,true,false,true,cur.peq,Convolver.PRESET_TUBE_CONSOLE,0,1,true,1,0,0,100);
   }
   saveProfile(c,prof,next,mode);
   return next;

@@ -803,6 +803,7 @@ public class MainActivity extends Activity {
     HiFiDsp.applyMasterMode(this,mIdx);
     if(service!=null)service.refreshDsp();
     refreshUi[0].run();refresh();
+    toast("已切为「"+HiFiDsp.MASTER_MODE_NAMES[mIdx]+"」· 实时生效");
    });
    mb.setTextSize(12);
    modeBtns[m]=mb;
@@ -881,8 +882,10 @@ public class MainActivity extends Activity {
   refreshUi[0]=()->{
    int v=UsbExclusive.uacVolume(this);HiFiDsp.Config dc=HiFiDsp.load(this);int activeProf=HiFiDsp.activeProfile(this);
    int activeMode=HiFiDsp.activeMasterMode(this);
-   int accent=lastUiAccent!=0?lastUiAccent:0xffe4e4e7;
-   int selText=(Color.red(accent)*299+Color.green(accent)*587+Color.blue(accent)*114)/1000>155?0xff0a0a0c:Color.WHITE;
+   int accent=lastUiAccent!=0?lastUiAccent:0xfff0f0f4;
+   int luma=(Color.red(accent)*299+Color.green(accent)*587+Color.blue(accent)*114)/1000;
+   if(luma<145)accent=0xfff0f0f4;
+   int selText=0xff0a0a0c;
    for(int p=0;p<profBtns.length;p++){
     boolean sel=(p==activeProf);
     profBtns[p].setTextColor(sel?selText:Color.WHITE);
@@ -912,7 +915,7 @@ public class MainActivity extends Activity {
    usbRow.setChecked(UsbExclusive.enabled(this));
    nightRow.setChecked(dc.nightLoudness);
    biliSessBtn.setText(BiliClient.hasUserSessdata(this)?"B站无损凭证（SESSDATA）：已启用 · 管理":"配置 B站无损凭证（解锁 24bit/96kHz FLAC）");
-   statusInfo.setText(UsbExclusive.compactSummary(this,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.audioTelemetry())+"\n点此查看完整硬件链路与峰值诊断 ›");
+   statusInfo.setText(UsbExclusive.compactSummary(this,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.engineNote(),service==null?"":service.audioTelemetry())+"\n点此查看完整硬件链路与峰值诊断 ›");
   };
   refreshUi[0].run();
   Runnable liveSync=refreshUi[0]::run;
@@ -920,7 +923,7 @@ public class MainActivity extends Activity {
   final Runnable[] meterTick=new Runnable[1];
   meterTick[0]=()->{
    if(isFinishing() || isDestroyed() || dlgRef[0]==null || !dlgRef[0].isShowing())return;
-   statusInfo.setText(UsbExclusive.compactSummary(this,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.audioTelemetry())+"\n点此查看完整硬件链路与峰值诊断 ›");
+   statusInfo.setText(UsbExclusive.compactSummary(this,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.engineNote(),service==null?"":service.audioTelemetry())+"\n点此查看完整硬件链路与峰值诊断 ›");
    handler.postDelayed(meterTick[0],1000L);
   };
   if(service!=null)service.addListener(liveSync);

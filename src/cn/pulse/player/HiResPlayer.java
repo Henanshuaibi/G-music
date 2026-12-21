@@ -16,6 +16,8 @@ final class HiResPlayer implements AudioPlayer {
  private final Context app;private final Listener listener;
  private volatile UsbExclusive.Target usbTarget;private volatile UsbDacDriver.Session uacSession;
  private volatile HiFiDsp.Config dspConfig;private final HiFiDsp.Processor dsp=new HiFiDsp.Processor();
+ private volatile long dspInteractiveUntilMs=0L;
+ private volatile int lastSeenAbVer=0;
  private final SpecCallback specCallback;
  private final Handler main=new Handler(Looper.getMainLooper());private final Object lock=new Object();
  private Context sourceContext;private String uri;private Map<String,String> headers=Collections.emptyMap();
@@ -45,7 +47,12 @@ final class HiResPlayer implements AudioPlayer {
  void setUacSession(UsbDacDriver.Session session){this.uacSession=session;}
  void setUacGain(float g){this.uacGain=Math.max(0f,Math.min(1f,g));}
  void setListeningVolume(float level){this.listeningVolLevel=Math.max(0f,Math.min(1f,level));}
- void setDspConfig(HiFiDsp.Config cfg){this.dspConfig=cfg;}
+ void setDspConfig(HiFiDsp.Config cfg){
+  this.dspConfig=cfg;
+  this.dspInteractiveUntilMs=SystemClock.elapsedRealtime()+15000L;
+  synchronized(lock){lock.notifyAll();}
+ }
+ boolean isUsingFallback(){return fallback!=null;}
  String telemetrySummary(){
   if(!prepared || released)return "";
   String pk=meterPeakDb<=-90f?"静音":String.format(Locale.US,"%.1f dBFS",meterPeakDb);
@@ -610,7 +617,14 @@ final class HiResPlayer implements AudioPlayer {
       }
      }
      float curVolLvl=listeningVolLevel;
+     int abVer=HiFiDsp.abVersion();
+     if(abVer!=lastSeenAbVer){lastSeenAbVer=abVer;dspInteractiveUntilMs=SystemClock.elapsedRealtime()+15000L;}
+     boolean interactiveDsp=SystemClock.elapsedRealtime()<dspInteractiveUntilMs;
      if(useUac){
+      if(interactiveDsp && uac.bufferedFrames()>Math.max(2048,outSampleRate/7)){
+       synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(12);}catch(InterruptedException ignored){}}
+       continue;
+      }
       if(packedLen==0){
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
@@ -633,6 +647,10 @@ final class HiResPlayer implements AudioPlayer {
        if(packedOff>=packedLen){packedOff=0;packedLen=0;packedBps=0;}
       }else{synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(8);}catch(InterruptedException ignored){}}}
      }else{
+      if(interactiveDsp && writtenFrames-playedFrames(builtTrack)>Math.max(2048,outSampleRate/7)){
+       synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(12);}catch(InterruptedException ignored){}}
+       continue;
+      }
       int framesDone=0;
       float swScale=usbBitPerfect?sleepGain:1f;
       if(outEnc==AudioFormat.ENCODING_PCM_FLOAT){
