@@ -843,7 +843,11 @@ public final class UsbExclusiveCheck {
    expect(Arrays.equals(goldBuf,ab70),"A/B bypass stays 100% bit-identical with all v0.70 mastering engines active");
   }finally{HiFiDsp.setAbBypass(false);}
 
-  System.out.println("PASS: v0.70 Golden Mastering Suite (LR4 3-Band + Holographic AllPass + DSEE Dual-Octave + 3ms Lookahead Limiter + Zero-Skew Wet/Dry Convolver + HD800S/DMPZ1/Live + Bili SESSDATA)");
+  expect(HiResPlayer.computeDrainWaitMs(86400,48000,1800)>=3600L,"USB 1.8s ring buffer drain wait never cuts off song ending");
+  expect(HiResPlayer.computeDrainWaitMs(36000,48000,1600)>=2350L,"Bluetooth/AudioTrack drain wait covers full hardware buffer + A2DP tail");
+  expect(HiResPlayer.computeDrainWaitMs(0,48000,1200)==1200L,"Drain wait respects safety margin when buffer empty");
+
+  System.out.println("PASS: v0.73 Golden Mastering Suite + Complete Ending Drain (LR4 3-Band + Holographic AllPass + DSEE + 3ms Limiter + Zero-Cut EOF Drain)");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;
