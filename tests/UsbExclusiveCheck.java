@@ -895,7 +895,87 @@ public final class UsbExclusiveCheck {
   expect(HiFiDsp.resolveAutoProfile(HiFiDsp.PROFILE_BT,HiFiDsp.PROFILE_MERMAID,false,true)==HiFiDsp.PROFILE_MERMAID,"Wired/USB plug restores remembered Mermaid profile");
   expect(HiFiDsp.resolveAutoProfile(HiFiDsp.PROFILE_MERMAID,HiFiDsp.PROFILE_MERMAID,false,false)==HiFiDsp.PROFILE_MERMAID,"Phone speaker preserves user saved headphone profile");
 
-  System.out.println("PASS: v0.80 Two-for-One FFT + 12ms Zero-Click + Smart BT/Speaker Auto-Profile + Gapless Pre-Warm");
+  // 0.90 True Overlap-Save 32-Tap streaming resampler: arbitrary fragmented chunks match whole-file offline resampling to < 1e-5
+  int rsTotalF=4096;
+  float[] rsFullIn=new float[rsTotalF*2];
+  for(int f=0;f<rsTotalF;f++){
+   float l=(float)(0.55*Math.sin(2.0*Math.PI*10000.0*f/44100.0));
+   float r=(float)(0.55*Math.cos(2.0*Math.PI*6500.0*f/44100.0));
+   rsFullIn[f*2]=l;rsFullIn[f*2+1]=r;
+  }
+  HiResPlayer.ResamplerState refSt=new HiResPlayer.ResamplerState();
+  float[] refOut=new float[24000];
+  int refN=HiResPlayer.resampleStream(rsFullIn,rsFullIn.length,2,44100,96000,UsbExclusive.FILTER_LINEAR,refSt,false,refOut);
+  float[] refTail=new float[2048];
+  int refTn=HiResPlayer.resampleStream(null,0,2,44100,96000,UsbExclusive.FILTER_LINEAR,refSt,true,refTail);
+  System.arraycopy(refTail,0,refOut,refN,refTn);refN+=refTn;
+
+  HiResPlayer.ResamplerState segSt=new HiResPlayer.ResamplerState();
+  float[] segOut=new float[24000],segTmp=new float[12000];
+  int[] splits={317,11,513,1024,7,1200,1024};
+  int segPos=0,segN=0;
+  for(int sp:splits){
+   float[] piece=Arrays.copyOfRange(rsFullIn,segPos*2,(segPos+sp)*2);
+   int gn=HiResPlayer.resampleStream(piece,piece.length,2,44100,96000,UsbExclusive.FILTER_LINEAR,segSt,false,segTmp);
+   System.arraycopy(segTmp,0,segOut,segN,gn);segN+=gn;segPos+=sp;
+  }
+  int segTn=HiResPlayer.resampleStream(null,0,2,44100,96000,UsbExclusive.FILTER_LINEAR,segSt,true,segTmp);
+  System.arraycopy(segTmp,0,segOut,segN,segTn);segN+=segTn;
+  double maxSpliceErr=0.0;
+  for(int i=0;i<Math.min(refN,segN);i++)maxSpliceErr=Math.max(maxSpliceErr,Math.abs(refOut[i]-segOut[i]));
+  expect(refN==segN && refN>17600 && maxSpliceErr<1e-5,"Overlap-Save 32-Tap streaming resampler matches whole-file reference with zero splice clicks: n="+segN+" err="+maxSpliceErr);
+
+  // 0.90 2x Half-Band Anti-Aliased Class-A Tube Warmth: rejects 14kHz cubic foldback (6kHz) & quadratic foldback (20kHz) by >45dB while preserving lush 1kHz->2kHz even harmonic
+  me.reset();
+  double[] hfL=new double[8192],hfR=new double[8192];
+  for(int f=0;f<8192;f++){double s=0.65*Math.sin(2.0*Math.PI*14000.0*f/48000.0);hfL[f]=s;hfR[f]=s;}
+  me.processTubeWarmth2x(hfL,hfR,8192,2);
+  float[] hfInt=new float[8192*2];for(int f=0;f<8192;f++){hfInt[f*2]=(float)hfL[f];hfInt[f*2+1]=(float)hfR[f];}
+  double alias6k=dftAmp(hfInt,2048,4096,48000,6000.0);
+  double alias20k=dftAmp(hfInt,2048,4096,48000,20000.0);
+  expect(alias6k<0.0005 && alias20k<0.0005,"2x Half-Band Tube Warmth crushes 14kHz foldback aliasing grit (>50dB): 6k="+alias6k+" 20k="+alias20k);
+
+  me.reset();
+  double[] lfL=new double[8192],lfR=new double[8192];
+  for(int f=0;f<8192;f++){double s=0.55*Math.sin(2.0*Math.PI*1000.0*f/48000.0);lfL[f]=s;lfR[f]=s;}
+  me.processTubeWarmth2x(lfL,lfR,8192,2);
+  float[] lfInt=new float[8192*2];for(int f=0;f<8192;f++){lfInt[f*2]=(float)lfL[f];lfInt[f*2+1]=(float)lfR[f];}
+  double even2k=dftAmp(lfInt,2048,4096,48000,2000.0);
+  expect(even2k>0.015,"2x Half-Band Tube Warmth preserves lush 2nd-order Class-A even harmonic at 2kHz: "+even2k);
+
+  // 0.90 4x Oversampled Inter-Sample True-Peak (ITU-R BS.1770) Lookahead Limiter catches worst-case fs/4 +45deg +2.6dBTP peak cleanly
+  me.reset();
+  double[] ispL=new double[4096],ispR=new double[4096];
+  for(int f=0;f<4096;f++){
+   double s=0.95*Math.sqrt(2.0)*Math.sin(2.0*Math.PI*0.25*f+Math.PI*0.25); // discrete samples = +-0.95, true peak = 1.3435 (+2.56 dBTP!)
+   ispL[f]=s;ispR[f]=s;
+  }
+  me.processLookaheadLimiter(ispL,ispR,4096,0.96);
+  double maxTruePk=0.0;double[] scanH=new double[6];
+  for(int f=512;f<4096;f++){
+   scanH[0]=scanH[1];scanH[1]=scanH[2];scanH[2]=scanH[3];scanH[3]=scanH[4];scanH[4]=scanH[5];scanH[5]=ispL[f];
+   if(f>=520)maxTruePk=Math.max(maxTruePk,MasteringEngine.evalTruePeak4x(scanH));
+  }
+  expect(maxTruePk<=0.985 && maxTruePk>0.82,"4x True-Peak Lookahead Limiter catches +2.56dBTP inter-sample clipping cleanly: tp="+maxTruePk);
+
+  // 0.90 Real-playback forceBypass + trackBypassEdge bidirectional zero-click switching & zero-CPU steady bypass
+  HiFiDsp.Processor rtDsp=new HiFiDsp.Processor();
+  float[] rtLive=new float[2048*2];
+  for(int f=0;f<2048;f++){float s=(float)(0.45*Math.sin(2.0*Math.PI*800.0*f/48000.0));rtLive[f*2]=s;rtLive[f*2+1]=s;}
+  rtDsp.process(rtLive,0,rtLive.length,2,48000,activeModeCfg,false,true,1.0f,false);
+  expect(rtDsp.needsBypassProcess(),"Active DSP flags needsBypassProcess=true for real-playback fade-out");
+  float[] rtFade=new float[1024*2];Arrays.fill(rtFade,-0.35f);
+  rtDsp.process(rtFade,0,rtFade.length,2,48000,activeModeCfg,false,true,1.0f,true);
+  expect(!rtDsp.needsBypassProcess(),"After 12ms bypass fade completes, needsBypassProcess returns false for 0-CPU passthrough");
+  float[] rtRaw=new float[512*2];Arrays.fill(rtRaw,0.60f);
+  float[] rtRawOrig=rtRaw.clone();
+  rtDsp.trackBypassEdge(rtRaw,0,rtRaw.length,2);
+  expect(Arrays.equals(rtRaw,rtRawOrig),"trackBypassEdge is 100% read-only bit-identical");
+  float[] rtBack=new float[1024*2];Arrays.fill(rtBack,-0.40f);
+  rtDsp.process(rtBack,0,rtBack.length,2,48000,activeModeCfg,false,true,1.0f,false);
+  expect(Math.abs(rtBack[0]-0.60f)<0.02,"Re-entering DSP after long bypass fades smoothly from tracked latest passthrough sample: first="+rtBack[0]);
+
+  System.out.println("PASS: v0.90 Overlap-Save 32-Tap + 2x Half-Band Anti-Aliasing + 4x True-Peak Limiter + Real-Playback Zero-Click");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;

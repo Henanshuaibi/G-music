@@ -230,33 +230,32 @@ public final class HiFiDsp {
   abBypass=false;abVer++;
   int prof=activeProfile(c);
   Config cur=load(c);
+  int iemEq=prof==PROFILE_IE200?1:(prof==PROFILE_MERMAID?2:(prof==PROFILE_BT?6:0));
   int iemDeess=(prof==PROFILE_IE200 || prof==PROFILE_MERMAID)?-2:0;
   Config next;
   if(mode==0){
    ParametricEq.clear(c);
    next=new Config(0,0,0,0,0,false,0,0,cur.balanceSteps,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100);
   }else if(mode==1){
-   // 万元金砖母带重制：深潜重低音 + 前凸立体人声 + 3段母带微细节 + 刀刻瞬态 + 全息脱塞 + 3ms前瞻限幅
-   next=new Config(0,0,4,2,2,false,0,1,cur.balanceSteps,iemDeess,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_DMPZ1,2,2,true,2,1,2,95);
+   // 万元金砖母带重制：双层叠加耳机物理校准 + 深潜重低音 + 前凸人声 + 3段母带微细节 + 2x零混叠胆味 + 4x真峰值限幅
+   next=new Config(iemEq,0,iemEq==1?3:4,2,2,false,0,1,cur.balanceSteps,iemEq>0?0:iemDeess,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_DMPZ1,2,2,true,2,1,2,95);
   }else if(mode==2){
-   // 森海 HD 800S 开放大耳幻境：收紧低频不发闷 + 超宽开放厅堂声场 + 通透极高频空气感（单开全息避免叠乘压人声）
-   next=new Config(0,0,-2,1,4,false,0,0,cur.balanceSteps,iemDeess,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_HD800S,1,0,true,1,2,2,95);
+   // 森海 HD 800S 开放大耳幻境：先校平耳机齿音峰，再叠开放厅堂 2x2 声场与通透极高频空气感
+   next=new Config(iemEq,0,iemEq==1?-3:-2,1,3,false,0,0,cur.balanceSteps,iemEq>0?0:iemDeess,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_HD800S,1,0,true,1,2,2,95);
   }else if(mode==3){
    // 旗舰揭纱高解析：耳机专属 1024 阶旗舰 FIR + 暴力去雾揭纱 + 清晰人声与高频细节
    int conv=prof==PROFILE_IE200?Convolver.PRESET_IE200_FLAGSHIP:(prof==PROFILE_MERMAID?Convolver.PRESET_MERMAID_FLAGSHIP:Convolver.PRESET_OFF);
-   int eq=conv==0?4:0;
+   int eq=conv==0?(prof==PROFILE_BT?6:4):0;
    next=new Config(eq,0,1,2,3,false,0,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,conv,2,1,true,2,1,2,100);
   }else if(mode==4){
-   // 录音棚近场音箱外化：真 2x2 HRTF + 精准平衡人声与监听低频，把声场真实推到面前音箱位置
-   int eq=prof==PROFILE_IE200?1:(prof==PROFILE_MERMAID?2:0);
-   next=new Config(eq,0,0,2,1,false,1,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_STUDIO,1,0,true,1,0,1,100);
+   // 录音棚近场音箱外化：耳机校准 + 真 2x2 HRTF + 精准平衡人声与监听低频
+   next=new Config(iemEq,0,0,2,1,false,1,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_STUDIO,1,0,true,1,0,1,100);
   }else if(mode==5){
-   // 万人演唱会前排 Live：震撼大体育场 3D 声场 + 砸胸口现场低音炮 + 全息环绕
-   int eq=prof==PROFILE_IE200?1:(prof==PROFILE_MERMAID?2:0);
-   next=new Config(eq,0,4,1,2,false,0,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_LIVE_STADIUM,1,2,true,1,1,2,95);
+   // 万人演唱会前排 Live：耳机校准 + 震撼大体育场 3D 声场 + 砸胸口现场低音炮 + 全息环绕
+   next=new Config(iemEq,0,iemEq==1?3:4,1,2,false,0,0,cur.balanceSteps,0,true,true,cur.nightLoudness,cur.peq,Convolver.PRESET_LIVE_STADIUM,1,2,true,1,1,2,95);
   }else{
-   // 甲类胆机毒人声：厚润暖底 + 饱满贴耳人声 + 柔滑高频零齿音 + 浓郁单端偶次谐波
-   next=new Config(0,0,3,4,-2,false,1,2,cur.balanceSteps,-3,true,false,true,cur.peq,Convolver.PRESET_TUBE_CONSOLE,0,1,true,1,0,0,100);
+   // 甲类胆机毒人声：耳机校准 + 2x零混叠单端三极管偶次谐波 + 厚润贴耳人声零齿音
+   next=new Config(iemEq,0,iemEq==1?2:3,4,-2,false,1,2,cur.balanceSteps,iemEq>0?-1:-3,true,false,true,cur.peq,Convolver.PRESET_TUBE_CONSOLE,0,1,true,1,0,0,100);
   }
   saveProfile(c,prof,next,mode);
   return next;
@@ -651,14 +650,34 @@ public final class HiFiDsp {
    xfadePos+=todo;
   }
 
+  /** True while transitioning into pure bypass (so real playback completes 12ms cosine zero-click ramp, then returns to 0-op passthrough). */
+  public boolean needsBypassProcess(){return hadLiveOutput || xfadePos<xfadeLen;}
+
+  /** Read-only 2-op tracker during steady-state bypass so re-enabling DSP after any duration crossfades seamlessly from the exact latest passthrough sample. */
+  public void trackBypassEdge(float[] buf,int offset,int sampleCount,int channels){
+   if(sampleCount<=0 || channels<=0)return;
+   int frames=sampleCount/channels;
+   if(frames<=0)return;
+   int last=offset+(frames-1)*channels;
+   prevOutL=buf[last];prevOutR=channels>=2?buf[last+1]:prevOutL;
+   hadBypassOutput=true;
+  }
+
   private void finishBypassFade(float[] buf,int offset,int frames,int channels,int sampleRate){
+   boolean started=false;
    if(hadLiveOutput){
     xfadeLen=Math.max(64,Math.min(1024,sampleRate*12/1000));xfadePos=0;
-    hadLiveOutput=false;lastConfigHash=0;
+    hadLiveOutput=false;lastConfigHash=0;started=true;
    }
    if(xfadePos<xfadeLen){
     applyZeroClickFade(buf,offset,frames,channels);
-    if(xfadePos>=xfadeLen){xfadeLen=0;xfadePos=0;}
+    if(xfadePos>=xfadeLen){
+     xfadeLen=0;xfadePos=0;
+     // Clear stale convolver/limiter rings once settled into bypass so re-enabling DSP has zero ghost echo
+     convolver.reset();mastering.reset();
+    }
+   }else if(started){
+    convolver.reset();mastering.reset();
    }
    int last=offset+(frames-1)*channels;
    prevOutL=buf[last];prevOutR=channels>=2?buf[last+1]:prevOutL;
@@ -666,10 +685,13 @@ public final class HiFiDsp {
   }
 
   public void process(float[] buf,int offset,int sampleCount,int channels,int sampleRate,Config cfg,boolean btAuto,boolean sourceLossless,float volumeLevel){
+   process(buf,offset,sampleCount,channels,sampleRate,cfg,btAuto,sourceLossless,volumeLevel,false);
+  }
+  public void process(float[] buf,int offset,int sampleCount,int channels,int sampleRate,Config cfg,boolean btAuto,boolean sourceLossless,float volumeLevel,boolean forceBypass){
    if(sampleCount<=0 || channels<=0)return;
    final int frames=sampleCount/channels;
    if(frames<=0)return;
-   if(abBypass){
+   if(abBypass || forceBypass){
     finishBypassFade(buf,offset,frames,channels,sampleRate);
     return;
    }
@@ -710,7 +732,7 @@ public final class HiFiDsp {
    final boolean doMakeup=eff.loudnessMakeup;
    final boolean useLookahead=doMakeup || doMultiband || doHolo || runConv;
    final boolean useFastLimiter=!useLookahead && (doClarity || doSub || doDsee);
-   final boolean useScratch=runConv || doMultiband || doHolo || doDsee || useLookahead;
+   final boolean useScratch=runConv || doMultiband || doHolo || doDsee || doWarmth || useLookahead;
 
    final double ispHeadroom=0.841395; // -1.5 dB True-Peak ISP headroom
    final double cfFeed=eff.crossfeed==2?0.38:0.25;
@@ -719,7 +741,6 @@ public final class HiFiDsp {
    final double width=eff.stage3d==2?1.58:(eff.stage3d==1?1.30:1.15);
    final double haasMix=eff.stage3d==2?0.18:(eff.stage3d==1?0.10:0.05);
    final double trim=eff.stage3d==2?0.90:(eff.stage3d==1?0.95:0.97);
-   final double warmK=eff.warmth==2?0.165:0.085;
    final double subMix=eff.subBass==2?0.65:0.40;
    final double clarityStr=eff.clarity==2?1.25:0.72;
    final double balAtt=doBal?Math.pow(10.0,-Math.abs(eff.balanceSteps)*0.2/20.0):1.0;
@@ -811,44 +832,48 @@ public final class HiFiDsp {
    if(runConv)convolver.processStereo(scratchL,scratchR,frames,eff.convMix/100.0);
    if(doHolo)mastering.processHolographic(scratchL,scratchR,frames,eff.holographic);
 
-   // Stage 3: Crossfeed / Stage3D / Class-A Tube Warmth / Loudness Makeup / Balance
+   // Stage 3a: Crossfeed / Stage3D (linear stereo stage)
    final double ceiling=doIsp?0.966:0.955;
+   if(doCf || do3d){
+    for(int f=0;f<frames;f++){
+     int idx=offset+f*channels;
+     double l=useScratch?scratchL[f]:buf[idx];
+     double r=useScratch?scratchR[f]:(channels>=2?buf[idx+1]:l);
+     if(doCf){
+      cfLpL+=cfAlpha*(l-cfLpL);
+      cfLpR+=cfAlpha*(r-cfLpR);
+      double delL=cfBufL[cfIdx],delR=cfBufR[cfIdx];
+      cfBufL[cfIdx]=cfLpL;cfBufR[cfIdx]=cfLpR;
+      if(++cfIdx>=cfLen)cfIdx=0;
+      double nl=(l+cfHfComp*(l-cfLpL)+cfFeed*delR)*cfNorm;
+      double nr=(r+cfHfComp*(r-cfLpR)+cfFeed*delL)*cfNorm;
+      l=nl;r=nr;
+     }
+     if(do3d){
+      double mid=0.5*(l+r),side=0.5*(l-r);
+      sideLowState+=bassAlpha*(side-sideLowState);
+      double sideHigh=side-sideLowState;
+      midLpState+=airAlpha*(mid-midLpState);
+      double midAir=mid-midLpState;
+      double delayedAir=haasBuf[haasIdx];
+      haasBuf[haasIdx]=midAir;
+      if(++haasIdx>=haasLen)haasIdx=0;
+      double newSide=sideLowState+sideHigh*width+delayedAir*haasMix;
+      l=(mid+newSide)*trim;r=(mid-newSide)*trim;
+     }
+     if(useScratch){scratchL[f]=l;scratchR[f]=r;}
+     else{buf[idx]=(float)l;if(channels>=2)buf[idx+1]=(float)r;}
+    }
+   }
+
+   // Stage 3b: 2x Half-Band Anti-Aliased Class-A Triode Tube Warmth (>70 dB foldback rejection)
+   if(doWarmth)mastering.processTubeWarmth2x(scratchL,scratchR,frames,eff.warmth);
+
+   // Stage 3c: Loudness Makeup / Balance / Fallback Limiter
    for(int f=0;f<frames;f++){
     int idx=offset+f*channels;
     double l=useScratch?scratchL[f]:buf[idx];
     double r=useScratch?scratchR[f]:(channels>=2?buf[idx+1]:l);
-    if(doCf){
-     cfLpL+=cfAlpha*(l-cfLpL);
-     cfLpR+=cfAlpha*(r-cfLpR);
-     double delL=cfBufL[cfIdx],delR=cfBufR[cfIdx];
-     cfBufL[cfIdx]=cfLpL;cfBufR[cfIdx]=cfLpR;
-     if(++cfIdx>=cfLen)cfIdx=0;
-     double nl=(l+cfHfComp*(l-cfLpL)+cfFeed*delR)*cfNorm;
-     double nr=(r+cfHfComp*(r-cfLpR)+cfFeed*delL)*cfNorm;
-     l=nl;r=nr;
-    }
-    if(do3d){
-     double mid=0.5*(l+r),side=0.5*(l-r);
-     sideLowState+=bassAlpha*(side-sideLowState);
-     double sideHigh=side-sideLowState;
-     midLpState+=airAlpha*(mid-midLpState);
-     double midAir=mid-midLpState;
-     double delayedAir=haasBuf[haasIdx];
-     haasBuf[haasIdx]=midAir;
-     if(++haasIdx>=haasLen)haasIdx=0;
-     double newSide=sideLowState+sideHigh*width+delayedAir*haasMix;
-     l=(mid+newSide)*trim;r=(mid-newSide)*trim;
-    }
-    if(doWarmth){
-     l=l+warmK*(l*l)-(warmK*0.32)*(l*l*l);
-     dcL+=dcAlpha*(l-dcL);l-=dcL;
-     if(eff.warmth==2){warmSilkL+=warmSilkAlpha*(l-warmSilkL);l=l*0.72+warmSilkL*0.28;}
-     if(channels>=2){
-      r=r+warmK*(r*r)-(warmK*0.32)*(r*r*r);
-      dcR+=dcAlpha*(r-dcR);r-=dcR;
-      if(eff.warmth==2){warmSilkR+=warmSilkAlpha*(r-warmSilkR);r=r*0.72+warmSilkR*0.28;}
-     }
-    }
     if(doMakeup){l*=makeupGain;r*=makeupGain;}
     if(doBal){
      if(balRightAtt)r*=balAtt;else l*=balAtt;

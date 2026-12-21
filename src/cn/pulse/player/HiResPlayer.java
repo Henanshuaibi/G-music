@@ -410,6 +410,98 @@ final class HiResPlayer implements AudioPlayer {
  }
 
  /**
+  * Streaming Overlap-Save state for 32-tap Kaiser-Bessel Sinc resampler.
+  * Guarantees every output sample has ALL 16 past and 16 future true samples across arbitrary chunk boundaries
+  * (eliminates periodic ~350ms splice clicks to < 1e-6 vs offline whole-file resampling).
+  */
+ static final class ResamplerState {
+  float[] tail=new float[0];
+  int tailFrames=0;
+  double phase=0.0;
+  boolean started=false;
+  void reset(){tailFrames=0;phase=0.0;started=false;}
+  boolean hasPending(){return started && tailFrames>RS_HALF-1;}
+ }
+
+ static int resampleStream(float[] in,int inSamples,int ch,int inRate,int outRate,int filterMode,ResamplerState st,boolean flush,float[] out){
+  if(inRate==outRate || inRate<=0 || outRate<=0 || ch<=0)return inSamples;
+  final int half=RS_HALF,inFrames=in==null?0:(inSamples/ch);
+  if(!st.started){
+   if(inFrames<=0)return 0;
+   int need=(RS_TAPS+4)*ch;
+   if(st.tail.length<need)st.tail=new float[need];
+   Arrays.fill(st.tail,0,(half-1)*ch,0f);
+   st.tailFrames=half-1;
+   st.phase=half-1;
+   st.started=true;
+  }
+  final int padFrames=flush?half:0;
+  final int dataFrames=st.tailFrames+inFrames;
+  final int totalFrames=dataFrames+padFrames;
+  final double limit=flush?(double)dataFrames:(double)(totalFrames-half);
+  final double step=(double)inRate/outRate;
+  double cutoff=inRate>outRate?((double)outRate/inRate)*0.93:(filterMode==UsbExclusive.FILTER_MIN_PHASE?0.92:0.96);
+  final float[] lut=getSincTable(cutoff,filterMode).weights;
+  double pos=st.phase;
+  int outIdx=0;
+  final int tailF=st.tailFrames;
+  final float[] tail=st.tail;
+  while(pos<limit && outIdx+ch<=out.length){
+   int center=(int)Math.floor(pos);double frac=pos-center;
+   double fIdx=frac*RS_PHASES;
+   int p0=(int)fIdx;
+   if(p0>=RS_PHASES){p0=RS_PHASES-1;fIdx=RS_PHASES;}
+   float alpha=(float)(fIdx-p0);
+   int b0=p0*RS_TAPS,b1=b0+RS_TAPS;
+   int start=center-half+1;
+   if(start>=tailF && start+RS_TAPS<=dataFrames){
+    int frameBase=(start-tailF)*ch;
+    for(int c=0;c<ch;c++){
+     float acc=0f;int sIdx=frameBase+c;
+     for(int t=0;t<RS_TAPS;t++){
+      float w0=lut[b0+t];
+      acc+=in[sIdx]*(w0+(lut[b1+t]-w0)*alpha);
+      sIdx+=ch;
+     }
+     out[outIdx++]=acc;
+    }
+   }else{
+    for(int c=0;c<ch;c++){
+     float acc=0f;
+     for(int t=0;t<RS_TAPS;t++){
+      int idx=start+t;
+      float sample;
+      if(idx<0 || idx>=dataFrames)sample=0f;
+      else if(idx<tailF)sample=tail[idx*ch+c];
+      else sample=in[(idx-tailF)*ch+c];
+      float w0=lut[b0+t];
+      acc+=sample*(w0+(lut[b1+t]-w0)*alpha);
+     }
+     out[outIdx++]=acc;
+    }
+   }
+   pos+=step;
+  }
+  if(flush){
+   st.reset();
+   return outIdx;
+  }
+  int consumed=Math.max(0,(int)Math.floor(pos)-(half-1));
+  if(consumed>dataFrames)consumed=dataFrames;
+  int remain=dataFrames-consumed;
+  if(st.tail.length<remain*ch)st.tail=new float[Math.max(remain*ch,(RS_TAPS+4)*ch)];
+  for(int f=0;f<remain;f++){
+   int src=consumed+f;
+   int dstOff=f*ch;
+   if(src<tailF)System.arraycopy(tail,src*ch,st.tail,dstOff,ch);
+   else System.arraycopy(in,(src-tailF)*ch,st.tail,dstOff,ch);
+  }
+  st.tailFrames=remain;
+  st.phase=Math.max(0.0,pos-consumed);
+  return outIdx;
+ }
+
+ /**
   * 32-tap Kaiser-Bessel Linear-Phase / Spectral-Factored Minimum-Phase Sinc mastering resampler
   * backed by a 512-phase linear-interpolated LUT (zero per-sample allocation on realtime audio thread);
   * 100% bypassed when inRate == outRate.
@@ -544,12 +636,12 @@ final class HiResPlayer implements AudioPlayer {
    String note=useUac?(uac.profile.bitResolution+"bit 原生 USB 直驱 · "+osTag):(UsbExclusive.encodingName(outEnc)+(inRate!=outSampleRate?(" · "+osTag):"")+(outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16?" · 5阶噪形抖动":""));
    if(specCallback!=null){final UsbExclusive.SourceSpec s=spec;final String n=note;main.post(()->{if(!released)specCallback.onSpec(s,n);});}
 
-   double[] rsPhase={0.0};float[] rsPrev=new float[Math.max(2,outCh)*RS_HALF];float[] nsState=new float[Math.max(2,outCh)*5];
+   ResamplerState rsState=new ResamplerState();float[] nsState=new float[Math.max(2,outCh)*5];
    float[] pending;int floatOff=0,floatLim;
    if(inRate!=outSampleRate && decLim>0){
-    int est=(int)((long)decLim*outSampleRate/inRate)+outCh*32;
+    int est=(int)((long)(decLim/outCh+RS_TAPS)*outSampleRate/inRate+64)*outCh;
     pending=new float[Math.max(8192,est)];
-    floatLim=resampleIfNeeded(decoded,decLim,outCh,inRate,outSampleRate,rsPhase,rsPrev,pending,fltMode);
+    floatLim=resampleStream(decoded,decLim,outCh,inRate,outSampleRate,fltMode,rsState,false,pending);
    }else{
     pending=decoded;floatLim=decLim;
    }
@@ -560,7 +652,7 @@ final class HiResPlayer implements AudioPlayer {
    int dspDone=0,packedOff=0,packedLen=0,packedBps=0;
    byte[] byteBuf=(!useUac && outEnc==AudioFormat.ENCODING_PCM_FLOAT)?null:new byte[Math.max(16384,pending.length*4)];
    int[] rngHolder={ditherState};long skipUntilUs=0L,drainDeadline=0L,drainTailUntilMs=0L,lastVolPollMs=0L;
-   boolean firstAudioSeen=(anchorMs>0),tailFlushed=false;
+   boolean firstAudioSeen=(anchorMs>0),rsFlushed=false,tailFlushed=false;
    long skippedLeadFrames=0L,trailingSilentFrames=0L;
    AudioManager sysAm=(AudioManager)app.getSystemService(Context.AUDIO_SERVICE);
    prepared=true;
@@ -573,8 +665,8 @@ final class HiResPlayer implements AudioPlayer {
     if(seekTarget>=0){
      if(useUac){uac.setPlaying(false);uac.flush();}
      else{if(builtTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)builtTrack.pause();builtTrack.flush();headZero=builtTrack.getPlaybackHeadPosition()&0xffffffffL;}
-     writtenFrames=0;anchorMs=seekTarget;rsPhase[0]=0.0;Arrays.fill(rsPrev,0f);Arrays.fill(nsState,0f);dsp.reset();
-     floatOff=0;floatLim=0;dspDone=0;packedOff=0;packedLen=0;packedBps=0;inputEnd=false;outputEnd=false;completionSent=false;tailFlushed=false;
+     writtenFrames=0;anchorMs=seekTarget;rsState.reset();Arrays.fill(nsState,0f);dsp.reset();
+     floatOff=0;floatLim=0;dspDone=0;packedOff=0;packedLen=0;packedBps=0;inputEnd=false;outputEnd=false;completionSent=false;rsFlushed=false;tailFlushed=false;
      drainDeadline=0L;drainTailUntilMs=0L;
      firstAudioSeen=true;skippedLeadFrames=0L;trailingSilentFrames=0L;
      rampTotal=Math.max(1,outSampleRate*(seekTarget>0?18:6)/1000);rampPos=0;
@@ -625,7 +717,9 @@ final class HiResPlayer implements AudioPlayer {
      HiFiDsp.Config cfg=dspConfig;boolean btAuto=!useUac && btOutputActive;
      boolean abBypass=HiFiDsp.isAbBypass();
      boolean spkSafe=!useUac && speakerSafeActive;
-     boolean runDsp=!abBypass && !spkSafe && ((cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+     boolean forceBypass=abBypass || spkSafe;
+     boolean runDsp=!forceBypass && ((cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+     boolean callDsp=runDsp || dsp.needsBypassProcess();
      if(!useUac && cfg!=null && cfg.nightLoudness && sysAm!=null){
       long nowMs=SystemClock.elapsedRealtime();
       if(nowMs-lastVolPollMs>1200L){
@@ -645,12 +739,13 @@ final class HiResPlayer implements AudioPlayer {
       if(packedLen==0){
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
-        if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass);
+        else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         dspDone=wantDspEnd;
        }
        float scale=uacGain*focusGain*sleepGain;
-       boolean needDither=runDsp || inRate!=outSampleRate || scale<0.9999f || rampPos<rampTotal || (outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16);
+       boolean needDither=callDsp || inRate!=outSampleRate || scale<0.9999f || rampPos<rampTotal || (outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16);
        if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
        packedLen=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,scale,needDither,rngHolder,nsState,byteBuf);
        packedOff=0;packedBps=packedLen/chunk;
@@ -673,7 +768,8 @@ final class HiResPlayer implements AudioPlayer {
       if(outEnc==AudioFormat.ENCODING_PCM_FLOAT){
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
-        if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass);
+        else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         dspDone=wantDspEnd;
        }
@@ -689,11 +785,12 @@ final class HiResPlayer implements AudioPlayer {
        if(packedLen==0){
         int wantDspEnd=floatOff+chunk;
         if(dspDone<wantDspEnd){
-         if(runDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl);
+         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass);
+         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
          sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
          dspDone=wantDspEnd;
         }
-        boolean needDither=runDsp || inRate!=outSampleRate || swScale<0.9999f || (outEnc==AudioFormat.ENCODING_PCM_16BIT && (!lossless16 || (!usbBitPerfect && focusGain<0.9999f) || rampPos<rampTotal));
+        boolean needDither=callDsp || inRate!=outSampleRate || swScale<0.9999f || (outEnc==AudioFormat.ENCODING_PCM_16BIT && (!lossless16 || (!usbBitPerfect && focusGain<0.9999f) || rampPos<rampTotal));
         if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
         packedLen=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,swScale,needDither,rngHolder,nsState,byteBuf);
         packedOff=0;packedBps=packedLen/chunk;
@@ -713,10 +810,20 @@ final class HiResPlayer implements AudioPlayer {
     }
 
     if(outputEnd){
+     if(!rsFlushed){
+      rsFlushed=true;
+      if(inRate!=outSampleRate && rsState.hasPending()){
+       int need=(int)((long)(rsState.tailFrames+RS_TAPS)*outSampleRate/Math.max(1,inRate)+64)*outCh;
+       if(pending==decoded || pending.length<need)pending=new float[Math.max(4096,need)];
+       int got=resampleStream(null,0,outCh,inRate,outSampleRate,fltMode,rsState,true,pending);
+       if(got>0){floatOff=0;floatLim=got;dspDone=0;packedOff=0;packedLen=0;packedBps=0;continue;}
+      }
+     }
      if(!tailFlushed){
       tailFlushed=true;
       HiFiDsp.Config cfg=dspConfig;boolean btAuto=!useUac && btOutputActive;
-      boolean hasDsp=!HiFiDsp.isAbBypass() && ((cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+      boolean spkSafe=!useUac && speakerSafeActive;
+      boolean hasDsp=!HiFiDsp.isAbBypass() && !spkSafe && ((cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
       int tailFrames=hasDsp?(Convolver.BLOCK+384):0;
       if(!useUac && btOutputActive)tailFrames=Math.max(tailFrames,Math.min(16384,Math.max(1024,outSampleRate/4)));
       if(tailFrames>0 && outCh>0){
@@ -792,9 +899,9 @@ final class HiResPlayer implements AudioPlayer {
     floatOff=0;dspDone=0;packedOff=0;packedLen=0;packedBps=0;
     if(batchSamples>0){
      if(inRate!=outSampleRate){
-      int need=(int)((long)batchSamples*outSampleRate/inRate)+outCh*32;
+      int need=(int)((long)(batchSamples/outCh+RS_TAPS)*outSampleRate/inRate+64)*outCh;
       if(pending==decoded || pending.length<need)pending=new float[Math.max(16384,need)];
-      floatLim=resampleIfNeeded(decoded,batchSamples,outCh,inRate,outSampleRate,rsPhase,rsPrev,pending,fltMode);
+      floatLim=resampleStream(decoded,batchSamples,outCh,inRate,outSampleRate,fltMode,rsState,false,pending);
      }else{
       pending=decoded;floatLim=batchSamples;
      }
@@ -885,6 +992,20 @@ final class HiResPlayer implements AudioPlayer {
    }else if(inCh==2 && outCh==1){
     float l=readSample(ob,enc),r=readSample(ob,enc);
     out[outIdx++]=(l+r)*0.5f;
+   }else if(inCh==6){
+    // ITU-R BS.775 5.1 downmix (FL, FR, FC, LFE, BL, BR): rock-solid center vocal & clean surround fold
+    float fl=readSample(ob,enc),fr=readSample(ob,enc),fc=readSample(ob,enc);readSample(ob,enc);
+    float bl=readSample(ob,enc),br=readSample(ob,enc);
+    float l=(fl+0.70710678f*fc+0.70710678f*bl)*0.62f;
+    float r=(fr+0.70710678f*fc+0.70710678f*br)*0.62f;
+    out[outIdx++]=l;if(outCh==2)out[outIdx++]=r;
+   }else if(inCh==8){
+    // ITU-R BS.775 7.1 downmix (FL, FR, FC, LFE, BL, BR, SL, SR)
+    float fl=readSample(ob,enc),fr=readSample(ob,enc),fc=readSample(ob,enc);readSample(ob,enc);
+    float bl=readSample(ob,enc),br=readSample(ob,enc),sl=readSample(ob,enc),sr=readSample(ob,enc);
+    float l=(fl+0.70710678f*fc+0.70710678f*bl+0.70710678f*sl)*0.52f;
+    float r=(fr+0.70710678f*fc+0.70710678f*br+0.70710678f*sr)*0.52f;
+    out[outIdx++]=l;if(outCh==2)out[outIdx++]=r;
    }else{
     float l=readSample(ob,enc),r=readSample(ob,enc),extra=0f;
     for(int c=2;c<inCh;c++)extra+=readSample(ob,enc);
