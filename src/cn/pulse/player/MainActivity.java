@@ -1067,6 +1067,7 @@ public class MainActivity extends Activity {
   for(Button b:new Button[]{osBtn,fltBtn,bgBtn}){box.addView(b,new LinearLayout.LayoutParams(-1,dp(42)){{setMargins(dp(4),dp(2),dp(4),dp(4));}});}
 
   String[] pTitles={
+   "EBU R128 跨曲自动响度统一（不同歌曲音量齐平，纯直通自动旁路）",
    "USB 硬件音量直控（DAC 芯片级衰减，保持满幅位深）",
    "超精细音量键（0.5 dB/格 · 100 级，高敏入耳塞防跳响）",
    "智能跳过曲首 / 曲尾长静音（盲听零冷场）",
@@ -1080,12 +1081,13 @@ public class MainActivity extends Activity {
    final int idx=i;CheckedTextView r=(CheckedTextView)getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,box,false);
    r.setText(pTitles[i]);r.setTextColor(Color.WHITE);r.setTextSize(13);r.setPadding(dp(8),dp(8),dp(8),dp(8));
    r.setOnClickListener(v->{
-    if(idx==0){boolean n=!UsbExclusive.uacHwVolume(this);UsbExclusive.setUacHwVolume(this,n);if(service!=null)service.refreshUacVolume();}
-    else if(idx==1){boolean n=!UsbExclusive.uacUltraFineVol(this);UsbExclusive.setUacUltraFineVol(this,n);if(service!=null)service.rebuildVolumeRouting();}
-    else if(idx==2){UsbExclusive.setSkipSilence(this,!UsbExclusive.skipSilence(this));}
-    else if(idx==3){UsbExclusive.setAutoResumeOnPlug(this,!UsbExclusive.autoResumeOnPlug(this));}
-    else if(idx==4){UsbExclusive.setIgnoreFocusLoss(this,!UsbExclusive.ignoreFocusLoss(this));}
-    else if(idx==5){boolean n=!UsbExclusive.pureFocus(this);UsbExclusive.setPureFocus(this,n);if(n && service!=null)service.restoreUnityVolume();}
+    if(idx==0){UsbExclusive.setLoudnessMatch(this,!UsbExclusive.loudnessMatch(this));if(service!=null)service.refreshDsp();}
+    else if(idx==1){boolean n=!UsbExclusive.uacHwVolume(this);UsbExclusive.setUacHwVolume(this,n);if(service!=null)service.refreshUacVolume();}
+    else if(idx==2){boolean n=!UsbExclusive.uacUltraFineVol(this);UsbExclusive.setUacUltraFineVol(this,n);if(service!=null)service.rebuildVolumeRouting();}
+    else if(idx==3){UsbExclusive.setSkipSilence(this,!UsbExclusive.skipSilence(this));}
+    else if(idx==4){UsbExclusive.setAutoResumeOnPlug(this,!UsbExclusive.autoResumeOnPlug(this));}
+    else if(idx==5){UsbExclusive.setIgnoreFocusLoss(this,!UsbExclusive.ignoreFocusLoss(this));}
+    else if(idx==6){boolean n=!UsbExclusive.pureFocus(this);UsbExclusive.setPureFocus(this,n);if(n && service!=null)service.restoreUnityVolume();}
     else{UsbExclusive.setBtEnhance(this,!UsbExclusive.btEnhance(this));if(service!=null)service.refreshDsp();}
     sync[0].run();if(onUpdated!=null)onUpdated.run();
    });
@@ -1094,13 +1096,14 @@ public class MainActivity extends Activity {
   sync[0]=()->{
    osBtn.setText("整数升频："+UsbExclusive.OVERSAMPLE_NAMES[UsbExclusive.oversampleMode(this)]);
    fltBtn.setText("数字滤波："+UsbExclusive.FILTER_NAMES[UsbExclusive.filterMode(this)]);
-   pRows[0].setChecked(UsbExclusive.uacHwVolume(this));
-   pRows[1].setChecked(UsbExclusive.uacUltraFineVol(this));
-   pRows[2].setChecked(UsbExclusive.skipSilence(this));
-   pRows[3].setChecked(UsbExclusive.autoResumeOnPlug(this));
-   pRows[4].setChecked(UsbExclusive.ignoreFocusLoss(this));
-   pRows[5].setChecked(UsbExclusive.pureFocus(this));
-   pRows[6].setChecked(UsbExclusive.btEnhance(this));
+   pRows[0].setChecked(UsbExclusive.loudnessMatch(this));
+   pRows[1].setChecked(UsbExclusive.uacHwVolume(this));
+   pRows[2].setChecked(UsbExclusive.uacUltraFineVol(this));
+   pRows[3].setChecked(UsbExclusive.skipSilence(this));
+   pRows[4].setChecked(UsbExclusive.autoResumeOnPlug(this));
+   pRows[5].setChecked(UsbExclusive.ignoreFocusLoss(this));
+   pRows[6].setChecked(UsbExclusive.pureFocus(this));
+   pRows[7].setChecked(UsbExclusive.btEnhance(this));
   };
   sync[0].run();
   showStyled(new AlertDialog.Builder(this).setTitle("USB 高级设置与播放偏好").setView(scroll).setPositiveButton("完成",null).create());

@@ -237,7 +237,41 @@ public class PlayerService extends Service {
   boolean btEnh=audio!=null && UsbExclusive.hasBluetoothOutput(audio) && UsbExclusive.btEnhance(this);
   if(!UsbExclusive.hiResEngine(this) && !UsbExclusive.enabled(this) && !btEnh && HiFiDsp.load(this).isBitPerfectBypass())return new AudioPlayer.Native(this,listener);
   final int ticket=generation;
-  return new HiResPlayer(this,listener,(spec,note)->{if(ticket!=generation)return;sourceSpec=spec;engineNote=note;update();});
+  HiResPlayer hp=new HiResPlayer(this,listener,(spec,note)->{if(ticket!=generation)return;sourceSpec=spec;engineNote=note;update();});
+  hp.setGaplessCallback((next,spec,note)->onGaplessAdvanced(ticket,next,spec,note));
+  return hp;
+ }
+ private void onGaplessAdvanced(int ticket,HiResPlayer.GaplessNext next,UsbExclusive.SourceSpec spec,String note){
+  if(ticket!=generation || !(player instanceof HiResPlayer) || next==null)return;
+  if(next.trackIndex<0 || next.trackIndex>=tracks.size())return;
+  Track t=tracks.get(next.trackIndex);
+  if(t==null || !t.url.equals(next.trackUrl))return;
+  if(listening!=null)listening.end(SystemClock.elapsedRealtime(),System.currentTimeMillis());
+  autoRecoverCount=0;consecutiveLoadErrors=0;
+  index=next.trackIndex;
+  savedPosition=0;
+  savedDuration=Math.max(player.duration(),Math.max(0,t.expectedMs));
+  mediaSource=next.mediaUrl;
+  mediaHeaders=new HashMap<>(next.headers);
+  sourceSpec=spec!=null?spec:UsbExclusive.SourceSpec.UNKNOWN;
+  engineNote=note==null?"":note;
+  preProbedKey="";clearPrePicked();
+  currentLyrics=LrcLyrics.EMPTY;lyricsTrackUrl="";
+  currentCover=null;coverTrackUrl="";
+  reloadLyrics();reloadCover();
+  bookmark(getSharedPreferences("MainActivity",0).edit()).apply();
+  update();
+ }
+ private void clearPlayerGapless(){
+  if(player instanceof HiResPlayer)((HiResPlayer)player).clearGaplessNext();
+ }
+ private void queueGaplessOnPlayer(int genSnap,int nextIdx,Track nextTrack,String mediaUrl,Map<String,String> headers,int bitrateKbps){
+  if(mediaUrl==null || mediaUrl.isEmpty())return;
+  main.post(()->{
+   if(genSnap!=generation || stopAfterCurrent || playbackMode==1 || !(player instanceof HiResPlayer))return;
+   if(nextIdx<0 || nextIdx>=tracks.size() || tracks.get(nextIdx)!=nextTrack)return;
+   ((HiResPlayer)player).setGaplessNext(new HiResPlayer.GaplessNext(nextIdx,nextTrack.url,mediaUrl,headers,bitrateKbps,nextTrack.expectedMs,this::takeWarmedHttp));
+  });
  }
  void ensureForeground(){
   Intent svc=new Intent(this,PlayerService.class);
@@ -604,6 +638,7 @@ public class PlayerService extends Service {
  public void startSleepTimer(int minutes,boolean afterTrack){
   main.removeCallbacks(sleepTick);applySleepGain(1f);
   stopAfterCurrent=afterTrack;
+  if(afterTrack)clearPlayerGapless();
   sleepDeadlineElapsed=(!afterTrack && minutes>0)?SystemClock.elapsedRealtime()+minutes*60000L:0L;
   lastSleepSummary=sleepTimerSummary();
   if(sleepDeadlineElapsed>0)main.postDelayed(sleepTick,200L);
@@ -720,10 +755,10 @@ public class PlayerService extends Service {
   return nextIdx;
  }
  private void preProbeNext(){
-  if(audio==null || tracks.size()<2 || playbackMode==1)return;
+  if(audio==null || tracks.size()<2 || playbackMode==1 || stopAfterCurrent)return;
   int dur=duration(),pos=position();
   if(dur<=0 || dur-pos>15000)return;
-  int nextIdx=pickOrReuseNextIdx();
+  final int nextIdx=pickOrReuseNextIdx();
   if(nextIdx<0 || nextIdx>=tracks.size())return;
   final Track nextTrack=tracks.get(nextIdx);
   final String nextUrl=nextTrack.url;
@@ -731,12 +766,14 @@ public class PlayerService extends Service {
   String probeKey=index+"|"+playbackMode+"|"+nextIdx+"|"+nextUrl;
   if(probeKey.equals(preProbedKey))return;
   preProbedKey=probeKey;
+  final int genSnap=generation;
   if(nextUrl.startsWith("auto:")){
    resolver.execute(()->{
     try{
      PlaylistImporter.ResolvedMedia rm=PlaylistImporter.resolveAutoTrack(this,nextTrack,false);
      putPreResolved(nextUrl,new PreResolved(rm.mediaUrl,rm.headers,rm.bitrateKbps,rm.picUrl,null,null,120000L));
      warmNextHttp(rm.mediaUrl,rm.headers);
+     queueGaplessOnPlayer(genSnap,nextIdx,nextTrack,rm.mediaUrl,rm.headers,rm.bitrateKbps);
     }catch(Exception ignored){}
    });
    return;
@@ -748,6 +785,7 @@ public class PlayerService extends Service {
      if(res.parts.size()==1 && res.media!=null){
       putPreResolved(nextUrl,new PreResolved(res.media,BiliClient.headers(),res.bitrateKbps,res.pic,res,null,120000L));
       warmNextHttp(res.media,BiliClient.headers());
+      queueGaplessOnPlayer(genSnap,nextIdx,nextTrack,res.media,BiliClient.headers(),res.bitrateKbps);
      }
     }catch(Exception ignored){}
    });
@@ -760,6 +798,7 @@ public class PlayerService extends Service {
      if(res.media!=null){
       putPreResolved(nextUrl,new PreResolved(res.media,res.headers,res.bitrateKbps,"",null,res,120000L));
       warmNextHttp(res.media,res.headers);
+      queueGaplessOnPlayer(genSnap,nextIdx,nextTrack,res.media,res.headers,res.bitrateKbps);
      }
     }catch(Exception ignored){}
    });
@@ -767,6 +806,7 @@ public class PlayerService extends Service {
   }
   if(nextUrl.startsWith("bili-link:"))return;
   warmNextHttp(nextUrl,Collections.emptyMap());
+  queueGaplessOnPlayer(genSnap,nextIdx,nextTrack,nextUrl,Collections.emptyMap(),0);
   resolver.execute(()->{UsbExclusive.SourceSpec s=UsbExclusive.probe(this,nextUrl,Collections.emptyMap());if(s!=UsbExclusive.SourceSpec.UNKNOWN){preProbedUrl=nextUrl;preProbedSpec=s;}});
  }
 
@@ -802,6 +842,8 @@ public class PlayerService extends Service {
   if(ticket!=generation)return;
   try{
    if(target instanceof HiResPlayer){
+    Track cur=current();
+    ((HiResPlayer)target).setTrackKey(cur!=null?cur.url:source);
     HttpAudioSource warm=takeWarmedHttp(source);
     if(warm!=null)((HiResPlayer)target).setPreWarmedSource(source,warm);
    }
@@ -966,6 +1008,7 @@ public class PlayerService extends Service {
  private void persistRemoved(){getSharedPreferences("favorites",0).edit().putStringSet("removedFromQueue",new HashSet<>(removedFromQueue)).apply();}
  public boolean removeTrack(Track target){
   boolean continuing=playWhenReady;QueueEdits.Removal removal=QueueEdits.remove(tracks,index,target);if(removal==null)return false;
+  clearPrePicked();clearPlayerGapless();preProbedKey="";
   removedFromQueue.add(removal.track.url);persistRemoved();index=removal.nextIndex;
   if(removal.currentRemoved || tracks.isEmpty()){
    resetPlayer();if(current()!=null)savedDuration=current().expectedMs;
@@ -976,15 +1019,15 @@ public class PlayerService extends Service {
  }
  public boolean moveTrack(Track source,Track anchor,boolean after){
   QueueEdits.Movement result=QueueEdits.move(tracks,index,source,anchor,after);if(result==null)return false;
-  index=result.currentIndex;if(result.changed)persistQueue();return true;
+  index=result.currentIndex;if(result.changed){clearPrePicked();clearPlayerGapless();preProbedKey="";persistQueue();}return true;
  }
  public int[] restoreLibrary(LibraryBackup.Data data){musicStores();try{playlists.merge(data.playlists);history.merge(data.history);}catch(Exception e){throw new IllegalArgumentException("歌单或播放记录合并失败："+e.getMessage());}int queued=LibraryBackup.mergeQueue(tracks,data.queue),liked=favorites.merge(data.favorites);playbackMode=data.mode;getSharedPreferences("playback",0).edit().putInt("mode",playbackMode).apply();if(data.visuals!=null)data.visuals.save(this);persistQueue();update();return new int[]{queued,liked};}
  public int playbackMode(){return playbackMode;}
- public void cyclePlaybackMode(){playbackMode=PlaybackOrder.nextMode(playbackMode);getSharedPreferences("playback",0).edit().putInt("mode",playbackMode).apply();update();}
+ public void cyclePlaybackMode(){playbackMode=PlaybackOrder.nextMode(playbackMode);clearPrePicked();clearPlayerGapless();preProbedKey="";getSharedPreferences("playback",0).edit().putInt("mode",playbackMode).apply();update();}
  public void setPlaybackMode(int mode){
   int clamped=(mode==PlaybackOrder.ONE || mode==PlaybackOrder.SHUFFLE)?mode:PlaybackOrder.LIST;
   if(playbackMode==clamped)return;
-  playbackMode=clamped;
+  playbackMode=clamped;clearPrePicked();clearPlayerGapless();preProbedKey="";
   getSharedPreferences("playback",0).edit().putInt("mode",playbackMode).apply();
   update();
  }

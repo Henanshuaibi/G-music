@@ -975,7 +975,63 @@ public final class UsbExclusiveCheck {
   rtDsp.process(rtBack,0,rtBack.length,2,48000,activeModeCfg,false,true,1.0f,false);
   expect(Math.abs(rtBack[0]-0.60f)<0.02,"Re-entering DSP after long bypass fades smoothly from tracked latest passthrough sample: first="+rtBack[0]);
 
-  System.out.println("PASS: v0.90 Overlap-Save 32-Tap + 2x Half-Band Anti-Aliasing + 4x True-Peak Limiter + Real-Playback Zero-Click");
+  // 1.00 ITU-R BS.1770-4 / EBU R128 K-Weighting Calibration, Cross-Rate Consistency & Dual-Gated Loudness
+  LoudnessEngine.Tracker lt0=new LoudnessEngine.Tracker();
+  lt0.beginTrack("t0",null,48000,true,false);
+  float[] tone0=new float[48000*2*2]; // 2s 0 dBFS 1kHz stereo sine -> exact 0.00 LUFS
+  for(int f=0;f<48000*2;f++){float s=(float)Math.sin(2.0*Math.PI*1000.0*f/48000.0);tone0[f*2]=s;tone0[f*2+1]=s;}
+  float[] tone0Copy=tone0.clone();
+  lt0.process(tone0,0,tone0.length,2,48000,false,true);
+  double lufs0=lt0.integratedLufs();
+  expect(Arrays.equals(tone0,tone0Copy),"EBU R128 observe-only mode (apply=false) stays 100% bit-identical");
+  expect(Math.abs(lufs0-0.0)<0.15,"ITU-R BS.1770-4 0 dBFS 1kHz stereo sine calibrates to 0.00 LUFS: "+lufs0);
+
+  double[] rates={44100.0,48000.0,96000.0},rateLufs=new double[3];
+  double ampM14=Math.pow(10.0,-14.0/20.0);
+  for(int ri=0;ri<rates.length;ri++){
+   int fs=(int)rates[ri];
+   LoudnessEngine.Tracker ltr=new LoudnessEngine.Tracker();
+   ltr.beginTrack("r"+fs,null,fs,true,false);
+   float[] b=new float[fs*2*2];
+   for(int f=0;f<fs*2;f++){float s=(float)(ampM14*Math.sin(2.0*Math.PI*1000.0*f/fs));b[f*2]=s;b[f*2+1]=s;}
+   ltr.process(b,0,b.length,2,fs,false,true);
+   rateLufs[ri]=ltr.integratedLufs();
+   expect(Math.abs(rateLufs[ri]-(-14.0))<0.18,"EBU R128 K-Weighting accurate at "+fs+"Hz: "+rateLufs[ri]);
+  }
+  expect(Math.abs(rateLufs[0]-rateLufs[2])<0.18,"EBU R128 cross-sample-rate 44.1k vs 96k matches within 0.18 LU");
+
+  // Dual-gating (-70 LUFS abs & -10 LU rel) ignores long silence and quiet noise floor
+  LoudnessEngine.Tracker ltGate=new LoudnessEngine.Tracker();
+  ltGate.beginTrack("gate",null,48000,true,false);
+  float[] gBuf=new float[48000*6*2];
+  double ampM36=Math.pow(10.0,-36.0/20.0);
+  for(int f=0;f<48000*6;f++){
+   float s=f<48000*2?(float)(ampM14*Math.sin(2.0*Math.PI*1000.0*f/48000.0)):(f<48000*4?0f:(float)(ampM36*Math.sin(2.0*Math.PI*1000.0*f/48000.0)));
+   gBuf[f*2]=s;gBuf[f*2+1]=s;
+  }
+  ltGate.process(gBuf,0,gBuf.length,2,48000,false,true);
+  double gateLufs=ltGate.integratedLufs();
+  expect(gateLufs>-14.6 && gateLufs<-13.9,"EBU R128 -70/-10 LU dual gating ignores silence & quiet intros (ungated would be ~-17.2): "+gateLufs);
+
+  // Safe gain calculation & 0ms cached loudness alignment
+  double gHot=LoudnessEngine.computeSafeGain(-6.0,0.99,true);
+  double gQuietNoLim=LoudnessEngine.computeSafeGain(-22.0,0.85,false);
+  double gQuietLim=LoudnessEngine.computeSafeGain(-22.0,0.85,true);
+  expect(Math.abs(20.0*Math.log10(gHot)-(-8.0))<0.05,"Hot -6 LUFS track trimmed by exact -8.0 dB to -14 LUFS: "+gHot);
+  expect(gQuietNoLim*0.85<=0.961 && gQuietLim>2.4,"No-limiter peak guard prevents clipping while limiter-backed path delivers full +8 dB lift");
+  LoudnessEngine.Tracker ltCached=new LoudnessEngine.Tracker();
+  ltCached.beginTrack("cached",new LoudnessEngine.Entry(-6.0f,0.99f),48000,true,false);
+  float[] hotFirst=new float[]{0.8f,0.8f,0.8f,0.8f};
+  ltCached.process(hotFirst,0,hotFirst.length,2,48000,true,true);
+  expect(Math.abs(hotFirst[0]-0.8f*(float)gHot)<0.005,"Cached track loudness aligns on sample 0 with zero initial blast: "+hotFirst[0]);
+
+  // 1.00 0.000ms True Gapless continuous hardware timeline boundary math
+  long boundary=48000L*180L; // Track A = 180s @ 48kHz
+  expect(HiResPlayer.computeGaplessPositionMs(boundary-2400L,0L,0,180000,48000)==179950,"Gapless timeline tracks Track A down to final 50ms before cutover");
+  expect(HiResPlayer.computeGaplessPositionMs(boundary,boundary,0,210000,48000)==0,"Gapless timeline resets cleanly to 0ms on exact boundary frame");
+  expect(HiResPlayer.computeGaplessPositionMs(boundary+48000L*5L,boundary,0,210000,48000)==5000,"Gapless timeline advances smoothly into Track B after splice");
+
+  System.out.println("PASS: v1.00 EBU R128 Cross-Track Loudness + 0ms True Gapless + 39-Tap 2x Anti-Aliasing + 4x True-Peak Limiter");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;
