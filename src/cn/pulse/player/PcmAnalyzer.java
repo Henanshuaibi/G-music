@@ -41,7 +41,7 @@ public final class PcmAnalyzer implements AutoCloseable {
  private void decodeOnce(Context context,String source,Map<String,String> headers,SourceFactory factory)throws Exception{
   MediaExtractor extractor=new MediaExtractor();MediaCodec codec=null;
   try{
-   if(factory!=null){remoteSource=factory.open();if(closed)return;extractor.setDataSource(remoteSource);}else if(source.startsWith("content:"))extractor.setDataSource(context,Uri.parse(source),headers);else if(source.startsWith("https://")){remoteSource=new HttpAudioSource(source,headers);if(closed)return;extractor.setDataSource(remoteSource);}else if(source.startsWith("/"))extractor.setDataSource(source);else extractor.setDataSource(source,headers);MediaFormat format=null;
+   if(factory!=null){remoteSource=factory.open();if(closed)return;extractor.setDataSource(remoteSource);}else if(source.startsWith("content:"))extractor.setDataSource(context,Uri.parse(source),headers);else if(source.startsWith("https://")){HttpAudioSource hs=new HttpAudioSource(source,headers);hs.setDisableFullPreload(true);remoteSource=hs;if(closed)return;extractor.setDataSource(remoteSource);}else if(source.startsWith("/"))extractor.setDataSource(source);else extractor.setDataSource(source,headers);MediaFormat format=null;
    for(int i=0;i<extractor.getTrackCount();i++){MediaFormat f=extractor.getTrackFormat(i);if(f.getString(MediaFormat.KEY_MIME).startsWith("audio/")){extractor.selectTrack(i);format=f;break;}}
    if(format==null)throw new IllegalStateException("没有音频轨道");
    codec=MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));codec.configure(format,null,null,0);codec.start();

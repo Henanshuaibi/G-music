@@ -14,16 +14,46 @@ import java.util.concurrent.*;
 public final class HttpAudioSource extends MediaDataSource {
  private static final int BLOCK=256*1024;
  private static final long MAX_FULL_RAM_BYTES=48L*1024L*1024L;
- private static final int SLIDING_BLOCKS=32; // 8 MB sliding window when track > 48 MB
- private final String[] urls;private volatile int activeUrlIdx=0;
- private final Map<String,String> headers;private volatile long length=-1;
- private volatile boolean closed,fullRamStarted,fullyCached,diskPersisted;
+ private static final int SLIDING_BLOCKS=48; // 12 MB sliding window when track > 48 MB
+ private static final int OVERSIZED_PREFETCH_BLOCKS=16; // 4 MB lookahead (~2-3 min buffer for long mixes)
+ private static final int LIGHT_SLIDING_BLOCKS=8; // 2 MB cap for analyzer / header probe
+ private static final long REFRESH_OK_COOLDOWN_NS=15_000_000_000L;
+ private static final long REFRESH_FAIL_COOLDOWN_NS=2_000_000_000L;
+ private static final long PRELOAD_COOLDOWN_NS=3_000_000_000L;
+
+ public static final class RefreshedUrls {
+  public final String[] urls;
+  public final Map<String,String> headers;
+  public RefreshedUrls(String primary,List<String> backups,Map<String,String> headers){
+   this.urls=dedupeUrls(primary,backups);
+   this.headers=headers==null?Collections.emptyMap():Collections.unmodifiableMap(new HashMap<>(headers));
+  }
+ }
+ public interface UrlRefresher { RefreshedUrls refresh() throws Exception; }
+
+ private static final class HttpStatusException extends IOException {
+  final int code;
+  HttpStatusException(int code){super("audio range HTTP "+code);this.code=code;}
+ }
+ private static final class StreamChangedException extends IOException {
+  StreamChangedException(String msg){super(msg);}
+ }
+
+ private volatile RefreshedUrls endpoint;
+ private volatile int activeUrlIdx=0;
+ private volatile long length=-1,maxReadEnd=0,currentReadBlock=0;
+ private volatile boolean closed,fullRamStarted,fullyCached,diskPersisted,disableFullPreload,hadIoError;
  private volatile Context diskCacheCtx;private volatile String diskCacheKey="";
+ private volatile UrlRefresher urlRefresher;
+ private final Object refreshLock=new Object();
+ private long lastRefreshNs=0L,refreshCooldownNs=REFRESH_OK_COOLDOWN_NS;
+ private volatile long preloadCooldownUntilNs=0L;
  private final Object lock=new Object();
  private final Set<HttpURLConnection> connections=new HashSet<>();
  private final Map<Long,FutureTask<byte[]>> pending=new HashMap<>();
  private final LinkedHashMap<Long,byte[]> cache=new LinkedHashMap<Long,byte[]>(16,.75f,true){
   protected boolean removeEldestEntry(Map.Entry<Long,byte[]> e){
+   if(disableFullPreload)return size()>LIGHT_SLIDING_BLOCKS;
    long len=length;
    int cap=(len>0 && len<=MAX_FULL_RAM_BYTES)?(int)((len+BLOCK-1)/BLOCK)+2:SLIDING_BLOCKS;
    return size()>cap;
@@ -31,16 +61,21 @@ public final class HttpAudioSource extends MediaDataSource {
  };
  private final ExecutorService ahead=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"pulse-audio-ram");t.setDaemon(true);return t;});
 
- public HttpAudioSource(String u,Map<String,String> h){this(u,null,h);}
- public HttpAudioSource(String u,List<String> backupUrls,Map<String,String> h){
+ private static String[] dedupeUrls(String u,List<String> backupUrls){
   ArrayList<String> list=new ArrayList<>();
   if(u!=null && !u.isEmpty())list.add(u);
   if(backupUrls!=null){
    for(String b:backupUrls)if(b!=null && !b.isEmpty() && !list.contains(b))list.add(b);
   }
-  this.urls=list.toArray(new String[0]);
-  this.headers=h==null?Collections.emptyMap():new HashMap<>(h);
+  return list.toArray(new String[0]);
  }
+
+ public HttpAudioSource(String u,Map<String,String> h){this(u,null,h);}
+ public HttpAudioSource(String u,List<String> backupUrls,Map<String,String> h){
+  this.endpoint=new RefreshedUrls(u,backupUrls,h);
+ }
+ public void setUrlRefresher(UrlRefresher refresher){this.urlRefresher=refresher;}
+ public void setDisableFullPreload(boolean disable){this.disableFullPreload=disable;}
  public void setDiskCacheSink(Context ctx,String trackKey){
   if(ctx!=null && AudioDiskCache.isCacheableKey(trackKey)){
    this.diskCacheCtx=ctx.getApplicationContext();this.diskCacheKey=trackKey;
@@ -48,9 +83,12 @@ public final class HttpAudioSource extends MediaDataSource {
   }
  }
  public int activeNodeIndex(){return activeUrlIdx;}
- public int nodeCount(){return urls.length;}
+ public int nodeCount(){return endpoint.urls.length;}
  public boolean isClosed(){return closed;}
  public boolean isFullyCachedInRam(){return fullyCached;}
+ public boolean hadIoError(){return hadIoError;}
+ public long knownLength(){return length;}
+ public long maxReadEnd(){return maxReadEnd;}
  /** Pre-warms the opening 512 KB into RAM in the background so gapless next-track handoff starts in <50ms. */
  public void preWarmAsync(){
   if(closed)return;
@@ -75,8 +113,13 @@ public final class HttpAudioSource extends MediaDataSource {
   return (int)Math.min(100L,(have*100L)/Math.max(1L,totalBlocks));
  }
  public long getSize()throws IOException{
-  if(length<0 && !closed){block(0);startRamPreload(BLOCK);}
-  return length;
+  try{
+   if(length<0 && !closed){block(0);startRamPreload(BLOCK);}
+   return length;
+  }catch(IOException e){
+   if(!closed)hadIoError=true;
+   throw e;
+  }
  }
  public int readAt(long position,byte[] buffer,int offset,int size)throws IOException{
   if(closed)throw new IOException("source closed");
@@ -84,16 +127,23 @@ public final class HttpAudioSource extends MediaDataSource {
   if(size==0)return 0;
   if(length>=0 && position>=length)return -1;
   int copied=0;
-  while(copied<size){
-   long start=(position/BLOCK)*BLOCK;
-   byte[] data=block(start);
-   startRamPreload(start+BLOCK);
-   int inside=(int)(position-start);
-   if(inside>=data.length)break;
-   int amount=Math.min(size-copied,data.length-inside);
-   System.arraycopy(data,inside,buffer,offset+copied,amount);
-   position+=amount;copied+=amount;
-   if(data.length<BLOCK)break;
+  try{
+   while(copied<size){
+    long start=(position/BLOCK)*BLOCK;
+    currentReadBlock=start;
+    byte[] data=block(start);
+    startRamPreload(start+BLOCK);
+    int inside=(int)(position-start);
+    if(inside>=data.length)break;
+    int amount=Math.min(size-copied,data.length-inside);
+    System.arraycopy(data,inside,buffer,offset+copied,amount);
+    position+=amount;copied+=amount;
+    if(position>maxReadEnd)maxReadEnd=position;
+    if(data.length<BLOCK)break;
+   }
+  }catch(IOException e){
+   if(!closed)hadIoError=true;
+   throw e;
   }
   return copied==0?-1:copied;
  }
@@ -113,7 +163,7 @@ public final class HttpAudioSource extends MediaDataSource {
  }
  private void maybePersistToDisk(){
   Context ctx=diskCacheCtx;String key=diskCacheKey;
-  if(ctx==null || key.isEmpty() || !fullyCached || diskPersisted || closed)return;
+  if(ctx==null || key.isEmpty() || !fullyCached || diskPersisted || closed || disableFullPreload)return;
   long totalLen=length;
   if(totalLen<=0 || totalLen>MAX_FULL_RAM_BYTES)return;
   HashMap<Long,byte[]> snap;
@@ -126,32 +176,88 @@ public final class HttpAudioSource extends MediaDataSource {
   }
   AudioDiskCache.putFromRamAsync(ctx,key,totalLen,BLOCK,snap);
  }
+ private static boolean isAuthOrExpired(int code){return code==401 || code==403 || code==404 || code==410 || code==412;}
+ private boolean tryRefreshUrls(RefreshedUrls failedEp){
+  UrlRefresher ref=urlRefresher;
+  if(ref==null || closed)return false;
+  synchronized(refreshLock){
+   if(closed)return false;
+   if(endpoint!=failedEp)return true;
+   long now=System.nanoTime();
+   if(lastRefreshNs!=0L && now-lastRefreshNs<refreshCooldownNs)return false;
+   try{
+    RefreshedUrls fresh=ref.refresh();
+    lastRefreshNs=System.nanoTime();
+    if(fresh!=null && fresh.urls.length>0){
+     endpoint=fresh;
+     activeUrlIdx=0;
+     refreshCooldownNs=REFRESH_OK_COOLDOWN_NS;
+     return true;
+    }
+    refreshCooldownNs=REFRESH_OK_COOLDOWN_NS;
+    return false;
+   }catch(Exception ignored){
+    lastRefreshNs=System.nanoTime();
+    refreshCooldownNs=REFRESH_FAIL_COOLDOWN_NS;
+    return false;
+   }
+  }
+ }
  private byte[] fetchAndCache(long start)throws IOException{
   try{
    byte[] data=null;
-   int nodeCnt=Math.max(1,urls.length);
-   int maxAttempts=Math.max(3,Math.min(6,nodeCnt*2));
-   int baseIdx=activeUrlIdx%nodeCnt;
-   for(int attempt=0;attempt<maxAttempts;attempt++){
-    int idx=(baseIdx+attempt)%nodeCnt;
-    try{
-     data=fetch(urls[idx],start);
-     if(idx!=activeUrlIdx)activeUrlIdx=idx; // lock onto healthy backup CDN immediately
-     break;
-    }catch(IOException e){
-     if(closed || attempt==maxAttempts-1)throw e;
-     long pauseMs=(nodeCnt>1 && attempt<nodeCnt-1)?80L:(attempt==0?250L:600L);
-     try{Thread.sleep(pauseMs);}catch(InterruptedException ie){Thread.currentThread().interrupt();throw e;}
+   boolean refreshedThisCall=false;
+   IOException lastErr=null;
+   for(int round=0;round<2 && data==null;round++){
+    RefreshedUrls ep=endpoint;
+    int nodeCnt=ep.urls.length;
+    if(nodeCnt<=0)throw new IOException("no audio url");
+    int maxAttempts=round==0?Math.max(5,Math.min(8,nodeCnt*2+2)):Math.max(3,Math.min(5,nodeCnt+2));
+    int baseIdx=Math.abs(activeUrlIdx)%nodeCnt;
+    boolean sawAuthErr=false;
+    for(int attempt=0;attempt<maxAttempts;attempt++){
+     int idx=(baseIdx+attempt)%nodeCnt;
+     try{
+      data=fetch(ep,ep.urls[idx],start);
+      if(idx!=activeUrlIdx)activeUrlIdx=idx; // lock onto healthy backup CDN immediately
+      break;
+     }catch(StreamChangedException e){
+      throw e;
+     }catch(IOException e){
+      lastErr=e;
+      if(closed)throw e;
+      if(e instanceof HttpStatusException && isAuthOrExpired(((HttpStatusException)e).code)){
+       sawAuthErr=true;
+       // Once every node in this expired URL batch has been tried, refresh immediately instead of burning backoff
+       if(urlRefresher!=null && !refreshedThisCall && attempt+1>=nodeCnt)break;
+      }
+      if(attempt==maxAttempts-1)break;
+      long pauseMs;
+      if(nodeCnt>1 && attempt<nodeCnt-1)pauseMs=120L;
+      else{
+       int step=nodeCnt>1?(attempt-(nodeCnt-1)):attempt;
+       pauseMs=step<=0?250L:(step==1?600L:(step==2?1200L:(step==3?2000L:3000L)));
+      }
+      try{Thread.sleep(pauseMs);}catch(InterruptedException ie){Thread.currentThread().interrupt();throw e;}
+     }
     }
+    if(data==null && !closed && !refreshedThisCall && urlRefresher!=null && (sawAuthErr || round==0)){
+     refreshedThisCall=true;
+     if(tryRefreshUrls(ep))continue;
+    }
+    break;
    }
+   if(data==null)throw lastErr!=null?lastErr:new IOException("audio read failed");
    boolean becameFull=false;
    synchronized(lock){
     if(closed)throw new IOException("source closed");
-    cache.put(start,data);
-    long len=length;
-    if(len>0 && len<=MAX_FULL_RAM_BYTES){
-     long totalBlocks=(len+BLOCK-1)/BLOCK;
-     if(cache.size()>=totalBlocks && !fullyCached){fullyCached=true;becameFull=true;}
+    if(data.length>0){
+     cache.put(start,data);
+     long len=length;
+     if(!disableFullPreload && len>0 && len<=MAX_FULL_RAM_BYTES){
+      long totalBlocks=(len+BLOCK-1)/BLOCK;
+      if(cache.size()>=totalBlocks && !fullyCached){fullyCached=true;becameFull=true;}
+     }
     }
    }
    if(becameFull)maybePersistToDisk();
@@ -159,61 +265,108 @@ public final class HttpAudioSource extends MediaDataSource {
   }finally{synchronized(lock){pending.remove(start);}}
  }
  private void startRamPreload(long nextStart){
+  if(preloadCooldownUntilNs!=0L && System.nanoTime()<preloadCooldownUntilNs)return;
   synchronized(lock){
    if(closed || fullyCached || fullRamStarted)return;
    long len=length;
-   if(len>0 && len<=MAX_FULL_RAM_BYTES){
-    fullRamStarted=true;
-    try{
-     ahead.execute(()->{
-      long totalLen=length;
-      if(totalLen<=0 || totalLen>MAX_FULL_RAM_BYTES)return;
-      for(long pos=BLOCK;pos<totalLen && !closed;pos+=BLOCK){
-       boolean have;
-       synchronized(lock){have=cache.containsKey(pos);}
-       if(have)continue;
-       try{block(pos);}catch(IOException ignored){break;}
-       if(pos>=BLOCK*4L){try{Thread.sleep(12L);}catch(InterruptedException ie){break;}}
-      }
-      boolean becameFull=false;
-      synchronized(lock){
-       long totalBlocks=(totalLen+BLOCK-1)/BLOCK;
-       if(!closed && cache.size()>=totalBlocks && !fullyCached){fullyCached=true;becameFull=true;}
-      }
-      if(becameFull)maybePersistToDisk();
-     });
-    }catch(RejectedExecutionException ignored){fullRamStarted=false;}
-   }else{
-    // Oversized stream (>48 MB): prefetch 2 blocks ahead without growing RAM
+   if(disableFullPreload){
     if(len>=0 && nextStart>=len)return;
     if(cache.containsKey(nextStart) || pending.containsKey(nextStart))return;
     fullRamStarted=true;
     try{
      ahead.execute(()->{
-      try{
-       block(nextStart);
-       long next2=nextStart+BLOCK;
-       if(!closed && (length<0 || next2<length))block(next2);
-      }catch(IOException ignored){}
+      try{block(nextStart);}catch(IOException ignored){preloadCooldownUntilNs=System.nanoTime()+PRELOAD_COOLDOWN_NS;}
       finally{synchronized(lock){fullRamStarted=false;}}
+     });
+    }catch(RejectedExecutionException ignored){fullRamStarted=false;}
+    return;
+   }
+   if(len>0 && len<=MAX_FULL_RAM_BYTES){
+    fullRamStarted=true;
+    try{
+     ahead.execute(()->{
+      boolean failed=false;
+      try{
+       long totalLen=length;
+       if(totalLen<=0 || totalLen>MAX_FULL_RAM_BYTES)return;
+       for(long pos=0L;pos<totalLen && !closed;pos+=BLOCK){
+        boolean have;
+        synchronized(lock){have=cache.containsKey(pos);}
+        if(have)continue;
+        try{block(pos);}catch(IOException ignored){failed=true;break;}
+        if(pos>=BLOCK*4L){try{Thread.sleep(12L);}catch(InterruptedException ie){break;}}
+       }
+       boolean becameFull=false;
+       synchronized(lock){
+        long totalBlocks=(totalLen+BLOCK-1)/BLOCK;
+        if(!closed && cache.size()>=totalBlocks && !fullyCached){fullyCached=true;becameFull=true;}
+       }
+       if(becameFull)maybePersistToDisk();
+      }finally{
+       if(failed && !closed)preloadCooldownUntilNs=System.nanoTime()+PRELOAD_COOLDOWN_NS;
+       synchronized(lock){if(!fullyCached)fullRamStarted=false;}
+      }
+     });
+    }catch(RejectedExecutionException ignored){fullRamStarted=false;}
+   }else{
+    // Oversized stream (>48 MB): keep a 4 MB (16-block) lookahead reservoir inside the 12 MB sliding window
+    if(len>=0 && nextStart>=len)return;
+    long limit=len>0?Math.min(len,nextStart+(long)OVERSIZED_PREFETCH_BLOCKS*BLOCK):(nextStart+(long)OVERSIZED_PREFETCH_BLOCKS*BLOCK);
+    long firstMissing=-1L;
+    for(long p=nextStart;p<limit;p+=BLOCK){
+     if(!cache.containsKey(p) && !pending.containsKey(p)){firstMissing=p;break;}
+    }
+    if(firstMissing<0L)return;
+    final long startAt=firstMissing;
+    fullRamStarted=true;
+    try{
+     ahead.execute(()->{
+      boolean failed=false;
+      try{
+       long pos=startAt;
+       while(!closed){
+        long totalLen=length;
+        long base=currentReadBlock+BLOCK;
+        if(pos<base)pos=base;
+        long maxAhead=base+(long)OVERSIZED_PREFETCH_BLOCKS*BLOCK;
+        if(totalLen>0 && maxAhead>totalLen)maxAhead=totalLen;
+        if(pos>=maxAhead)break;
+        boolean have;
+        synchronized(lock){have=cache.containsKey(pos);}
+        if(!have){
+         try{block(pos);}catch(IOException ignored){failed=true;break;}
+         try{Thread.sleep(15L);}catch(InterruptedException ie){break;}
+        }
+        pos+=BLOCK;
+       }
+      }finally{
+       if(failed && !closed)preloadCooldownUntilNs=System.nanoTime()+PRELOAD_COOLDOWN_NS;
+       synchronized(lock){fullRamStarted=false;}
+      }
      });
     }catch(RejectedExecutionException ignored){fullRamStarted=false;}
    }
   }
  }
- private byte[] fetch(String targetUrl,long start)throws IOException{
+ private byte[] fetch(RefreshedUrls ep,String targetUrl,long start)throws IOException{
   HttpURLConnection c=(HttpURLConnection)new URL(targetUrl).openConnection();
   synchronized(lock){if(closed)throw new IOException("source closed");connections.add(c);}
-  c.setConnectTimeout(8000);c.setReadTimeout(10000);
-  for(Map.Entry<String,String> h:headers.entrySet())c.setRequestProperty(h.getKey(),h.getValue());
+  c.setConnectTimeout(8000);c.setReadTimeout(12000);
+  for(Map.Entry<String,String> h:ep.headers.entrySet())c.setRequestProperty(h.getKey(),h.getValue());
   c.setRequestProperty("Range","bytes="+start+"-"+(start+BLOCK-1));
   c.setRequestProperty("Accept-Encoding","identity");
   try{
    int code=c.getResponseCode();String range=c.getHeaderField("Content-Range");
-   if(range!=null){int slash=range.lastIndexOf('/');if(slash>=0)try{length=Long.parseLong(range.substring(slash+1));}catch(NumberFormatException ignored){}}
-   else if(code==200)length=c.getContentLengthLong();
+   long respLen=-1L;
+   if(range!=null){int slash=range.lastIndexOf('/');if(slash>=0)try{respLen=Long.parseLong(range.substring(slash+1));}catch(NumberFormatException ignored){}}
+   else if(code==200)respLen=c.getContentLengthLong();
+   if(respLen>0){
+    long prev=length;
+    if(prev>0 && respLen!=prev)throw new StreamChangedException("audio stream length changed "+prev+"->"+respLen);
+    length=respLen;
+   }
    if(code==416)return new byte[0];
-   if(code!=206 && !(code==200 && start==0))throw new IOException("audio range HTTP "+code);
+   if(code!=206 && !(code==200 && start==0))throw new HttpStatusException(code);
    if(code==206 && (range==null || !range.startsWith("bytes "+start+"-")))throw new IOException("audio range offset mismatch");
    ByteArrayOutputStream out=new ByteArrayOutputStream(BLOCK);
    try(InputStream in=c.getInputStream()){

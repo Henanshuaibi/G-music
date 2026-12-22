@@ -194,6 +194,9 @@ public final class UsbDacDriver {
   public final UsbDevice device;public final AltProfile profile;public final int sampleRate,channels,encoding,frameBytes;
   public final String summary;
   private final UsbDeviceConnection conn;private final int fd;private long handle;private boolean closed;
+  // Native stream memory is freed by nativeClose; readers hold rd so close() cannot free it mid-call (lock order: monitor -> rw).
+  private final java.util.concurrent.locks.ReentrantReadWriteLock rw=new java.util.concurrent.locks.ReentrantReadWriteLock();
+  private final java.util.concurrent.locks.Lock rd=rw.readLock(),wr=rw.writeLock();
   private final int hwVolWIndex,hwMinQ8,hwMaxQ8,hwResQ8;
   private final boolean hwVolSupported,hwVolMaster,hwHasMute;
   private volatile boolean hwVolActive;
@@ -244,23 +247,22 @@ public final class UsbDacDriver {
    return lastSwGain;
   }
   public synchronized boolean matches(int wantRate,int wantBits){
-   if(closed || handle==0 || nativeStatus(handle)<0)return false;
+   rd.lock();try{if(closed || handle==0 || nativeStatus(handle)<0)return false;}finally{rd.unlock();}
    if(wantRate>0 && sampleRate!=wantRate)return false;
    int need=wantBits>16?24:16;
    return profile.bitResolution>=need;
   }
-  public int writeFrames(byte[] pcm,int offsetBytes,int frames){long h=handle;return closed||h==0?-1:nativeWrite(h,pcm,offsetBytes,frames);}
-  public void setPlaying(boolean play){long h=handle;if(!closed && h!=0)nativeSetPlaying(h,play);}
-  public void flush(){long h=handle;if(!closed && h!=0)nativeFlush(h);}
-  public long playedFrames(){long h=handle;return closed||h==0?0L:nativePlayedFrames(h);}
-  public int bufferedFrames(){long h=handle;return closed||h==0?0:nativeBufferedFrames(h);}
-  public long underruns(){long h=handle;return closed||h==0?0L:nativeUnderruns(h);}
-  public int feedbackRateX10(){long h=handle;return closed||h==0?0:nativeFeedbackRateX10(h);}
-  public boolean healthy(){long h=handle;return !closed && h!=0 && nativeStatus(h)>=0;}
+  public int writeFrames(byte[] pcm,int offsetBytes,int frames){rd.lock();try{long h=handle;return closed||h==0?-1:nativeWrite(h,pcm,offsetBytes,frames);}finally{rd.unlock();}}
+  public void setPlaying(boolean play){rd.lock();try{long h=handle;if(!closed && h!=0)nativeSetPlaying(h,play);}finally{rd.unlock();}}
+  public void flush(){rd.lock();try{long h=handle;if(!closed && h!=0)nativeFlush(h);}finally{rd.unlock();}}
+  public long playedFrames(){rd.lock();try{long h=handle;return closed||h==0?0L:nativePlayedFrames(h);}finally{rd.unlock();}}
+  public int bufferedFrames(){rd.lock();try{long h=handle;return closed||h==0?0:nativeBufferedFrames(h);}finally{rd.unlock();}}
+  public long underruns(){rd.lock();try{long h=handle;return closed||h==0?0L:nativeUnderruns(h);}finally{rd.unlock();}}
+  public int feedbackRateX10(){rd.lock();try{long h=handle;return closed||h==0?0:nativeFeedbackRateX10(h);}finally{rd.unlock();}}
+  public boolean healthy(){rd.lock();try{long h=handle;return !closed && h!=0 && nativeStatus(h)>=0;}finally{rd.unlock();}}
   public synchronized void close(boolean releaseToAndroid){
-   if(closed)return;closed=true;
-   long h=handle;handle=0;
-   if(h!=0)nativeClose(h);
+   if(closed)return;
+   wr.lock();try{closed=true;long h=handle;handle=0;if(h!=0)nativeClose(h);}finally{wr.unlock();}
    if(releaseToAndroid)nativeRelease(fd,profile.acInterface,profile.asInterface);
    try{conn.close();}catch(Exception ignored){}
   }

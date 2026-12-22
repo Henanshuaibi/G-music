@@ -242,7 +242,7 @@ public final class UsbExclusive {
   MediaExtractor ex=new MediaExtractor();MediaDataSource http=null;
   try{
    if(source.startsWith("content:") && context!=null)ex.setDataSource(context,Uri.parse(source),headers);
-   else if(source.startsWith("https://")){http=new HttpAudioSource(source,headers);ex.setDataSource(http);}
+   else if(source.startsWith("https://")){HttpAudioSource hs=new HttpAudioSource(source,headers);hs.setDisableFullPreload(true);http=hs;ex.setDataSource(http);}
    else if(source.startsWith("/"))ex.setDataSource(source);
    else ex.setDataSource(source,headers);
    for(int i=0;i<ex.getTrackCount();i++){MediaFormat f=ex.getTrackFormat(i);String mime=f.getString(MediaFormat.KEY_MIME);if(mime!=null && mime.startsWith("audio/"))return fromMediaFormat(f,header);}
