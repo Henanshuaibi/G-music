@@ -1958,7 +1958,7 @@ public class MainActivity extends Activity {
   final TextView statView=text("",11,0xffaaaaaa);UiStyle.applyTabular(statView);statView.setPadding(dp(4),dp(2),dp(4),dp(6));box.addView(statView);
   Runnable syncStat=()->{
    String src=ytTotal[0]>0 && biliTotal[0]>0?("油管 "+ytTotal[0]+" / B站 "+biliTotal[0]):(ytTotal[0]>0?("油管 "+ytTotal[0]):("B站 "+biliTotal[0]));
-   statView.setText("已加载 "+items.size()+" 首（"+src+"） · 点击即播并连播列表 · 长按更多操作");
+   statView.setText("已加载 "+items.size()+" 首（"+src+"） · 点击单首播放 · 长按更多操作");
   };
   syncStat.run();
 
@@ -2014,7 +2014,7 @@ public class MainActivity extends Activity {
   dialog.setOnDismissListener(d->{if(service!=null)service.removeListener(liveSync);});
   list.setOnItemClickListener((a,v,n,k)->{
    if(service==null || n<0 || n>=items.size())return;
-   service.playPlaylist(items,n);save();playingFromThisSearch[0]=true;refresh();adapter.notifyDataSetChanged();
+   service.playTrack(items.get(n));save();playingFromThisSearch[0]=false;refresh();adapter.notifyDataSetChanged();
   });
   list.setOnItemLongClickListener((a,v,n,k)->{
    if(n<0 || n>=items.size())return true;

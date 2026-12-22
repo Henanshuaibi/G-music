@@ -1108,7 +1108,7 @@ public class PlayerService extends Service {
     else{android.widget.Toast.makeText(this,"这首是另一台设备的本地文件，本机尚未导入该文件（可在找歌中搜在线版）",android.widget.Toast.LENGTH_LONG).show();return;}
    }
   }
-  if(removedFromQueue.remove(track.url))persistRemoved();int exact=tracks.indexOf(track);if(exact>=0){play(exact);return;}for(int i=0;i<tracks.size();i++)if(tracks.get(i).url.equals(track.url)){play(i);return;}tracks.add(track);persistQueue();play(tracks.size()-1);
+  if(removedFromQueue.remove(track.url))persistRemoved();int exact=tracks.indexOf(track);if(exact>=0){play(exact);return;}for(int i=0;i<tracks.size();i++)if(tracks.get(i).url.equals(track.url)){play(i);return;}if(track.url.startsWith("bili:") && !track.url.contains("?")){String prefix=track.url+"?";for(int i=0;i<tracks.size();i++)if(tracks.get(i).url.startsWith(prefix)){play(i);return;}}tracks.add(track);persistQueue();play(tracks.size()-1);
  }
  private void autoNext(){
   if(listening!=null)listening.end(SystemClock.elapsedRealtime(),System.currentTimeMillis());
