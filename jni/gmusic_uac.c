@@ -3,6 +3,16 @@
 #include <stdatomic.h>
 #include <jni.h>
 
+#if defined(__has_include) && __has_include(<pthread.h>)
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <pthread.h>
+#include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <time.h>
+#define gmusic_timespec timespec
+#else
 /* Android Bionic LP64 libc declarations (linked directly against /system/lib64/libc.so) */
 typedef long pthread_t;
 typedef struct { int32_t __private[10]; } pthread_mutex_t;
@@ -23,6 +33,7 @@ extern int pthread_mutex_unlock(pthread_mutex_t *mutex);
 extern int setpriority(int which, int who, int prio);
 struct gmusic_timespec { long tv_sec; long tv_nsec; };
 extern int nanosleep(const struct gmusic_timespec *req, struct gmusic_timespec *rem);
+#endif
 
 #define GM_ERRNO (*__errno())
 #define GM_EINTR 4
