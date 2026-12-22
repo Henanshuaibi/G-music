@@ -1,0 +1,164 @@
+name: Build Signed APK
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '发布或更新当前版本的 GitHub Release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Resolve Android SDK & NDK
+        id: sdk
+        run: |
+          set -eu
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+
+          ANDROID_JAR="$SDK/platforms/android-35/android.jar"
+          if [ ! -f "$ANDROID_JAR" ]; then
+            yes | "$SDKMANAGER" "platforms;android-35" >/dev/null
+          fi
+
+          BUILD_TOOLS="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$BUILD_TOOLS" ] || [ ! -x "$BUILD_TOOLS/aapt2" ] || [ ! -x "$BUILD_TOOLS/apksigner" ] || [ ! -x "$BUILD_TOOLS/d8" ]; then
+            yes | "$SDKMANAGER" "build-tools;35.0.0" >/dev/null
+            BUILD_TOOLS="$SDK/build-tools/35.0.0"
+          fi
+
+          NDK_CLANG="$(find "$SDK/ndk" -path '*/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang' 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$NDK_CLANG" ]; then
+            yes | "$SDKMANAGER" "ndk;27.2.12479018" >/dev/null
+            NDK_CLANG="$SDK/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          fi
+
+          echo "android_jar=$ANDROID_JAR" >> "$GITHUB_OUTPUT"
+          echo "build_tools=$BUILD_TOOLS" >> "$GITHUB_OUTPUT"
+          echo "ndk_clang=$NDK_CLANG" >> "$GITHUB_OUTPUT"
+          echo "Using ANDROID_JAR=$ANDROID_JAR"
+          echo "Using BUILD_TOOLS=$BUILD_TOOLS"
+          echo "Using NDK_CLANG=$NDK_CLANG"
+
+      - name: Compile native libgmusic_uac.so (arm64-v8a)
+        run: |
+          set -eu
+          mkdir -p build/native/lib/arm64-v8a
+          "${{ steps.sdk.outputs.ndk_clang }}" \
+            -shared -fPIC -O2 -Wall -mno-outline-atomics \
+            -Wl,-soname,libgmusic_uac.so \
+            -Wl,--no-undefined \
+            -Wl,-z,max-page-size=16384 \
+            -o build/native/lib/arm64-v8a/libgmusic_uac.so \
+            jni/gmusic_uac.c
+
+      - name: Compile resources, Java & DEX
+        run: |
+          set -eu
+          ANDROID_JAR="${{ steps.sdk.outputs.android_jar }}"
+          BT="${{ steps.sdk.outputs.build_tools }}"
+          mkdir -p build/generated build/classes build/dex
+          "$BT/aapt2" compile --dir res -o build/res.zip
+          "$BT/aapt2" link -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java build/generated -o build/resources.apk build/res.zip
+          javac --release 8 -encoding UTF-8 -classpath "$ANDROID_JAR" -d build/classes src/cn/pulse/player/*.java build/generated/cn/pulse/player/R.java
+          jar cf build/classes.jar -C build/classes .
+          "$BT/d8" --lib "$ANDROID_JAR" --min-api 26 --output build/dex build/classes.jar
+          cp build/resources.apk build/unsigned.apk
+          jar uf build/unsigned.apk -C build/dex classes.dex
+          jar uf0 build/unsigned.apk -C build/native lib
+          "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
+
+      - name: Sign & verify APK
+        id: sign
+        env:
+          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -eu
+          if [ -z "$ANDROID_KEY_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "Missing ANDROID_KEY_BASE64 or ANDROID_KEYSTORE_PASSWORD secret." >&2
+            exit 1
+          fi
+          ALIAS="${ANDROID_KEY_ALIAS:-pulse}"
+          KS="$RUNNER_TEMP/gmusic.keystore"
+          PW="$RUNNER_TEMP/gmusic.pass"
+          KPW="$RUNNER_TEMP/gmusic.keypass"
+          umask 077
+          printf '%s' "$ANDROID_KEY_BASE64" | base64 -d > "$KS"
+          printf '%s\n' "$ANDROID_KEYSTORE_PASSWORD" > "$PW"
+          printf '%s\n' "${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}" > "$KPW"
+
+          EXPECTED_CERT="$(tr -d '\r\n' < signing-certificate.sha256)"
+          ACTUAL_CERT="$(keytool -exportcert -keystore "$KS" -storepass:file "$PW" -alias "$ALIAS" | sha256sum | cut -d ' ' -f 1)"
+          if [ "$ACTUAL_CERT" != "$EXPECTED_CERT" ]; then
+            echo "Signing certificate mismatch! expected=$EXPECTED_CERT actual=$ACTUAL_CERT" >&2
+            exit 1
+          fi
+
+          VERSION="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml | head -n 1)"
+          APK="build/G-music-${VERSION}.apk"
+          BT="${{ steps.sdk.outputs.build_tools }}"
+          "$BT/apksigner" sign \
+            --ks "$KS" \
+            --ks-key-alias "$ALIAS" \
+            --ks-pass "file:$PW" \
+            --key-pass "file:$KPW" \
+            --out "$APK" \
+            build/aligned.apk
+          "$BT/apksigner" verify --verbose "$APK"
+          python3 tests/static-package-check.py
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK"
+
+      - name: Clean temporary signing files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/gmusic.keystore" "$RUNNER_TEMP/gmusic.pass" "$RUNNER_TEMP/gmusic.keypass"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: G-music-${{ steps.sign.outputs.version }}
+          path: ${{ steps.sign.outputs.apk }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          VERSION="${{ steps.sign.outputs.version }}"
+          TAG="v${VERSION}"
+          APK="${{ steps.sign.outputs.apk }}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" --title "G-music ${TAG}" --generate-notes
+          fi
