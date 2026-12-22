@@ -197,7 +197,7 @@ public final class YtClient {
    if(mime.startsWith("audio/webm") && mime.toLowerCase(Locale.ROOT).contains("opus") && br>opusBr){opusBr=br;bestOpus=f;}
    if(mime.startsWith("audio/mp4") && br>mp4Br){mp4Br=br;bestMp4=f;}
   }
-  if(bestOpus!=null && opusBr>=135000)return bestOpus;
+  if(bestOpus!=null && opusBr>=125000)return bestOpus;
   if(bestMp4!=null && mp4Br>=100000)return bestMp4;
   return bestAny!=null?bestAny:bestMp4;
  }

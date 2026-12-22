@@ -55,7 +55,7 @@ final class HiResPlayer implements AudioPlayer {
  private volatile String trackKey="";
  private volatile AudioPlayer fallback;private volatile AudioTrack track;private Thread worker;
  private volatile boolean prepared,released,wantPlay,fadingPause;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0,hintedBitrateKbps=0;
- private volatile long writtenFrames,trackFrameOrigin,headZero,meterClipCount;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f,listeningVolLevel=0.5f,meterPeakDb=-96f;private volatile boolean usbBitPerfect,btOutputActive,speakerSafeActive,r128Applied;
+ private volatile long writtenFrames,trackFrameOrigin,headZero,meterClipCount;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f,listeningVolLevel=0.5f,meterPeakDb=-96f;private volatile boolean usbBitPerfect,btOutputActive,speakerSafeActive,r128Applied,lowBitrateActive;
  private volatile HttpAudioSource activeHttp,preWarmedHttp;
  private volatile String preWarmedUrl="";
  private int ditherState=0x6d2b79f5;
@@ -105,6 +105,7 @@ final class HiResPlayer implements AudioPlayer {
    double db=r128.currentGainDb();
    if(Math.abs(db)>=0.35)sb.append(String.format(Locale.US," · R128 %+.1fdB",db));
   }
+  if(lowBitrateActive)sb.append(" · 低码率精修");
   if(gaplessActive)sb.append(" · 0ms无缝");
   sb.append(" · ").append(srcTag);
   return sb.toString();
@@ -807,8 +808,10 @@ final class HiResPlayer implements AudioPlayer {
      boolean abBypass=HiFiDsp.isAbBypass();
      boolean spkSafe=!useUac && speakerSafeActive;
      boolean forceBypass=abBypass || spkSafe;
+     boolean lowBr=!spec.lossless && spec.bitrateKbps>0 && spec.bitrateKbps<=165;
      boolean runDsp=!forceBypass && ((cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
      boolean callDsp=runDsp || dsp.needsBypassProcess();
+     lowBitrateActive=runDsp && lowBr;
      boolean hasLimiter=runDsp && cfg!=null && (cfg.loudnessMakeup || cfg.multiband>0 || cfg.holographic>0 || cfg.convolver>0 || cfg.clarity>0 || cfg.subBass>0 || cfg.dseeMode>0);
      boolean r128On=UsbExclusive.loudnessMatch(app) && !abBypass && !(cfg!=null && cfg.isBitPerfectBypass() && !btAuto);
      r128Applied=r128On;
@@ -832,7 +835,7 @@ final class HiResPlayer implements AudioPlayer {
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr);
         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         dspDone=wantDspEnd;
@@ -862,7 +865,7 @@ final class HiResPlayer implements AudioPlayer {
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr);
         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         dspDone=wantDspEnd;
@@ -880,7 +883,7 @@ final class HiResPlayer implements AudioPlayer {
         int wantDspEnd=floatOff+chunk;
         if(dspDone<wantDspEnd){
          r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass);
+         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr);
          else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
          sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
          dspDone=wantDspEnd;

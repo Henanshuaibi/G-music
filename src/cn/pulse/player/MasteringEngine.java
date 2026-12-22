@@ -151,9 +151,9 @@ public final class MasteringEngine {
  public void ensureRate(int fs){
   if(fs<=0 || fs==rate)return;
   rate=fs;
-  // LR4 crossover filters
-  lp200a.butterworthLp(fs,200.0);lp200b.butterworthLp(fs,200.0);
-  hp200a.butterworthHp(fs,200.0);hp200b.butterworthHp(fs,200.0);
+  // LR4 crossover filters (165Hz keeps chest/vocal 170-260Hz cleanly separated from sub-bass compression!)
+  lp200a.butterworthLp(fs,165.0);lp200b.butterworthLp(fs,165.0);
+  hp200a.butterworthHp(fs,165.0);hp200b.butterworthHp(fs,165.0);
   lp2k8a.butterworthLp(fs,2800.0);lp2k8b.butterworthLp(fs,2800.0);
   hp2k8a.butterworthHp(fs,2800.0);hp2k8b.butterworthHp(fs,2800.0);
   lowPhaseAp.allPass2(fs,2800.0);
@@ -216,9 +216,9 @@ public final class MasteringEngine {
  public void processMultiband(double[] lBuf,double[] rBuf,int frames,int level){
   if(frames<=0 || rate<=0)return;
   final boolean unity=(level<=0);
-  final double upMidMax=level==2?1.82:1.42;   // up to +5.2 dB / +3.0 dB micro-detail lift
-  final double upHighMax=level==2?1.72:1.38;  // airy reverb tail / shimmer lift
-  final double upLowMax=level==2?1.48:1.26;   // tight bass punch & weight
+  final double upMidMax=level==2?1.64:1.38;   // crisp vocal & instrument micro-detail lift
+  final double upHighMax=level==2?1.68:1.40;  // airy reverb tail & crystalline shimmer lift
+  final double upLowMax=level==2?1.14:1.08;   // disciplined sub weight (NEVER lifts bass mud or room boom!)
   final double downThr=0.28;                  // -11 dBFS gentle mastering glue threshold
   for(int i=0;i<frames;i++){
    double l=lBuf[i],r=rBuf[i];

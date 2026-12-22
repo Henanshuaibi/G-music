@@ -1128,7 +1128,65 @@ public final class UsbExclusiveCheck {
    expect(pk<0.9999 && pk>0.50,"v1.20 new preset #"+p+" stays completely clip-free & vibrant on 0.95 hot signal: max="+pk);
   }
 
-  System.out.println("PASS: v1.20 12 Master Sound Modes (Vienna/FemaleVocal/Vinyl/ClubSub/JazzLounge/ACG) + Zero-Clip Verification");
+  // 1.30 5-Frequency Acoustic Anti-Mud Audit across ALL 12 Master Modes on IE 200 profile
+  // Verifies NO mode stacks muddy 210Hz over 1kHz vocals or lets bass duck vocals into veil!
+  double[] sweepFreqs={55.0,210.0,1000.0,3000.0,10000.0};
+  float[] multiTone=new float[12288*2];
+  for(int f=0;f<12288;f++){
+   double s=0.0;
+   for(double fq:sweepFreqs)s+=0.14*Math.sin(2.0*Math.PI*fq*f/48000.0);
+   multiTone[f*2]=(float)s;multiTone[f*2+1]=(float)s;
+  }
+  HiFiDsp.Processor auditDsp=new HiFiDsp.Processor();
+  StringBuilder auditErr=new StringBuilder();
+  for(int mode=1;mode<HiFiDsp.MASTER_MODE_NAMES.length;mode++){
+   HiFiDsp.Config mc=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,mode,null);
+   float[] outBuf=multiTone.clone();
+   auditDsp.reset();auditDsp.process(outBuf,0,outBuf.length,2,48000,mc,false,true,1.0f,false,false);
+   double a55=dftAmp(outBuf,4096,8192,48000,55.0);
+   double a210=dftAmp(outBuf,4096,8192,48000,210.0);
+   double a1k=dftAmp(outBuf,4096,8192,48000,1000.0);
+   double a3k=dftAmp(outBuf,4096,8192,48000,3000.0);
+   double a10k=dftAmp(outBuf,4096,8192,48000,10000.0);
+   double mudDb=20.0*Math.log10(Math.max(1e-6,a210)/Math.max(1e-6,a1k));
+   double subDb=20.0*Math.log10(Math.max(1e-6,a55)/Math.max(1e-6,a1k));
+   double clarDb=20.0*Math.log10(Math.max(1e-6,a3k)/Math.max(1e-6,a1k));
+   System.out.println(String.format(Locale.US,"  [Mode %2d %s] 55Hz=%+.1fdB  210Hz(mud)=%+.1fdB  1k=%.3f  3k=%+.1fdB  10k=%.3f",mode,HiFiDsp.MASTER_MODE_NAMES[mode],subDb,mudDb,a1k,clarDb,a10k));
+   if(a210>=a1k*1.08)auditErr.append("Mode ").append(mode).append(" mudDb=").append(String.format(Locale.US,"%.2f",mudDb)).append("; ");
+   if(a1k<=0.10 || a1k>=0.28 || a3k<=0.09)auditErr.append("Mode ").append(mode).append(" combOrDuck 1k=").append(String.format(Locale.US,"%.3f",a1k)).append(" 3k=").append(String.format(Locale.US,"%.3f",a3k)).append("; ");
+  }
+  expect(auditErr.length()==0,"All 12 Master Modes stay mud-free & clear on IE 200 sweep: "+auditErr);
+
+  // 1.30 Low-Bitrate Lossy Rescue Filter (<=165kbps): cuts 220Hz mud & restores 14kHz DSEE air automatically
+  HiFiDsp.Config plainWarm=new HiFiDsp.Config(0,0,0,0,0,false,0,1,0,0,true,false,false,ParametricEq.EMPTY,0,0,0,true,0,0,0,100);
+  float[] lossyDry=new float[8192*2],lossyResc=new float[8192*2];
+  for(int f=0;f<8192;f++){
+   float s=(float)(0.25*Math.sin(2.0*Math.PI*220.0*f/48000.0)+0.25*Math.sin(2.0*Math.PI*7000.0*f/48000.0));
+   lossyDry[f*2]=lossyDry[f*2+1]=s;lossyResc[f*2]=lossyResc[f*2+1]=s;
+  }
+  auditDsp.reset();auditDsp.process(lossyDry,0,lossyDry.length,2,48000,plainWarm,false,false,1.0f,false,false);
+  auditDsp.reset();auditDsp.process(lossyResc,0,lossyResc.length,2,48000,plainWarm,false,false,1.0f,false,true);
+  double mudOff=dftAmp(lossyDry,4096,4096,48000,220.0),mudOn=dftAmp(lossyResc,4096,4096,48000,220.0);
+  double airOff=dftAmp(lossyDry,4096,4096,48000,14000.0),airOn=dftAmp(lossyResc,4096,4096,48000,14000.0);
+  expect(mudOn<mudOff*0.86 && airOn>airOff+0.008,"Low-bitrate rescue carves 220Hz boxy mud & restores 14kHz air: mud="+mudOn+"/"+mudOff+" air="+airOn+"/"+airOff);
+
+  // 1.30 Source Quality Upgrades: Bilibili FLAC > Dolby E-AC-3 > 30280 AAC, search bonus, and auto: low-bitrate rejection scoring
+  org.json.JSONObject mockDash=new org.json.JSONObject("{\"dolby\":{\"audio\":[{\"baseUrl\":\"https://d.example/dolby.m4s\",\"bandwidth\":384000,\"mimeType\":\"audio/eac3\"}]},\"audio\":[{\"baseUrl\":\"https://a.example/64.m4s\",\"bandwidth\":64000,\"mimeType\":\"audio/mp4\"},{\"baseUrl\":\"https://a.example/192.m4s\",\"bandwidth\":192000,\"mimeType\":\"audio/mp4\"}]}");
+  String[] pm={""};int[] pk={0};
+  org.json.JSONObject pickedDolby=BiliClient.pickBestDashAudio(mockDash,true,pm,pk);
+  expect(pickedDolby!=null && "audio/eac3".equals(pm[0]) && pk[0]==384,"BiliClient prefers 384k Dolby E-AC-3 when device supports it");
+  org.json.JSONObject pickedNoDolby=BiliClient.pickBestDashAudio(mockDash,false,pm,pk);
+  expect(pickedNoDolby!=null && "audio/mp4".equals(pm[0]) && pk[0]==192,"BiliClient safely skips Dolby and selects 30280 192k AAC when E-AC-3 unsupported");
+  expect(BiliClient.searchQualityBonus(new PlayerService.Track("周杰伦 晴天 Hi-Res无损","B站","bili:BV1111111111",269000))>0 && BiliClient.searchQualityBonus(new PlayerService.Track("晴天 手机实拍 录屏","B站","bili:BV2222222222",269000))<0,"BiliClient search bonus lifts Hi-Res and sinks screen recordings");
+  int qFlac=PlaylistImporter.mediaQualityScore(new PlaylistImporter.ResolvedMedia("bili:1","https://x","audio/flac",null,"",1600));
+  int qDolby=PlaylistImporter.mediaQualityScore(new PlaylistImporter.ResolvedMedia("bili:2","https://x","audio/eac3",null,"",384));
+  int qOpus=PlaylistImporter.mediaQualityScore(new PlaylistImporter.ResolvedMedia("yt:3","https://x","audio/webm",null,"",145));
+  int qAac192=PlaylistImporter.mediaQualityScore(new PlaylistImporter.ResolvedMedia("bili:4","https://x","audio/mp4",null,"",192));
+  int qAac128=PlaylistImporter.mediaQualityScore(new PlaylistImporter.ResolvedMedia("bili:5","https://x","audio/mp4",null,"",128));
+  int qAac64=PlaylistImporter.mediaQualityScore(new PlaylistImporter.ResolvedMedia("bili:6","https://x","audio/mp4",null,"",64));
+  expect(qFlac>qDolby && qDolby>qOpus && qOpus>=qAac192 && qAac192>qAac128 && qAac128>qAac64 && qAac128<480,"Auto-source quality scorer ranks FLAC > Dolby > Opus >= 192k AAC > 128k > 64k and flags <175k for upgrade");
+
+  System.out.println("PASS: v1.30 Zero-Mud 12-Mode Acoustic Audit + Low-Bitrate Rescue + High-Fidelity Source Selection");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;

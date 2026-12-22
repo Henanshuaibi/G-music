@@ -13,8 +13,89 @@ public final class BiliClient {
 
  public static final class Result {public final ArrayList<PlayerService.Track> parts=new ArrayList<>();public final ArrayList<String> backupUrls=new ArrayList<>();public int selected;public String media,mime="video/mp4",pic="";public int expectedMs,bitrateKbps;}
 
- /** Extracts deduplicated HTTPS backup CDN URLs from a Bilibili DASH stream node (backupUrl / backup_url). */
- static void collectBackupUrls(JSONObject node,String primaryUrl,List<String> out){
+ private static volatile Boolean eac3Supported;
+ /** Checks once whether this Android device exposes an E-AC-3 (Dolby Digital Plus) decoder for Bilibili high-bitrate Dolby audio. */
+ static boolean supportsEac3(){
+  Boolean cached=eac3Supported;
+  if(cached!=null)return cached;
+  boolean ok=false;
+  try{
+   android.media.MediaCodecList mcl=new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+   for(android.media.MediaCodecInfo info:mcl.getCodecInfos()){
+    if(info.isEncoder())continue;
+    for(String t:info.getSupportedTypes()){
+     if("audio/eac3".equalsIgnoreCase(t) || "audio/eac3-joc".equalsIgnoreCase(t)){ok=true;break;}
+    }
+    if(ok)break;
+   }
+  }catch(Throwable ignored){}
+  eac3Supported=ok;
+  return ok;
+ }
+
+ /** Scores a Bilibili search result gently for audio source clarity (pushes Hi-Res/FLAC/Official up, sinks phone/screen recordings). */
+ static int searchQualityBonus(PlayerService.Track t){
+  if(t==null || t.title==null)return 0;
+  String low=t.title.toLowerCase(Locale.ROOT);
+  int s=0;
+  if(t.expectedMs>=90000 && t.expectedMs<=480000){
+   if(low.contains("hi-res") || low.contains("flac") || low.contains("无损") || low.contains("母带") || low.contains("杜比"))s+=3;
+   if(low.contains("官方") || low.contains("official") || low.contains("原版") || low.contains("高音质"))s+=2;
+  }
+  if(low.contains("录屏") || low.contains("手机实拍") || low.contains("饭拍") || low.contains("3d环绕") || low.contains("8d"))s-=5;
+  return s;
+ }
+
+ /** Picks the highest-fidelity playable DASH audio track: FLAC > Dolby E-AC-3 (>=220k if device decodes) > highest-bitrate AAC (30280). */
+ static JSONObject pickBestDashAudio(JSONObject dash,boolean allowDolby,String[] outMime,int[] outKbps){
+  if(dash==null)return null;
+  JSONObject flacObj=dash.optJSONObject("flac");
+  JSONObject flacAud=flacObj==null?null:flacObj.optJSONObject("audio");
+  if(flacAud!=null){
+   String u=flacAud.optString("baseUrl",flacAud.optString("base_url"));
+   if(u.startsWith("https://")){
+    outMime[0]=flacAud.optString("mimeType",flacAud.optString("mime_type","audio/flac"));
+    outKbps[0]=(flacAud.optInt("bandwidth",0)+500)/1000;
+    return flacAud;
+   }
+  }
+  if(allowDolby){
+   JSONObject dolbyObj=dash.optJSONObject("dolby");
+   JSONArray dArr=dolbyObj==null?null:dolbyObj.optJSONArray("audio");
+   JSONObject bestDolby=null;
+   if(dArr!=null){
+    for(int i=0;i<dArr.length();i++){
+     JSONObject it=dArr.optJSONObject(i);if(it==null)continue;
+     String u=it.optString("baseUrl",it.optString("base_url"));
+     int bw=it.optInt("bandwidth",0);
+     if(u.startsWith("https://") && bw>=220000 && (bestDolby==null || bw>bestDolby.optInt("bandwidth",0)))bestDolby=it;
+    }
+   }
+   if(bestDolby!=null){
+    outMime[0]=bestDolby.optString("mimeType",bestDolby.optString("mime_type","audio/eac3"));
+    outKbps[0]=(bestDolby.optInt("bandwidth",0)+500)/1000;
+    return bestDolby;
+   }
+  }
+  JSONArray audio=dash.optJSONArray("audio");
+  if(audio!=null && audio.length()>0){
+   JSONObject best=null;
+   for(int i=0;i<audio.length();i++){
+    JSONObject it=audio.optJSONObject(i);if(it==null)continue;
+    String u=it.optString("baseUrl",it.optString("base_url"));
+    if(!u.startsWith("https://"))continue;
+    if(best==null || it.optInt("bandwidth",0)>best.optInt("bandwidth",0))best=it;
+   }
+   if(best!=null){
+    outMime[0]=best.optString("mimeType",best.optString("mime_type","audio/mp4"));
+    outKbps[0]=(best.optInt("bandwidth",0)+500)/1000;
+    return best;
+   }
+  }
+  return null;
+ }
+  /** Extracts deduplicated HTTPS backup CDN URLs from a Bilibili DASH stream node (backupUrl / backup_url). */
+  static void collectBackupUrls(JSONObject node,String primaryUrl,List<String> out){
   if(node==null || out==null)return;
   for(String field:new String[]{"backupUrl","backup_url"}){
    JSONArray arr=node.optJSONArray(field);
@@ -139,6 +220,15 @@ public final class BiliClient {
     out.add(new PlayerService.Track(name,"B站 · "+author,"bili:"+bv,durMs));
    }
   }
+  if(out.size()>1){
+   final Map<String,Integer> origPos=new HashMap<>();
+   for(int i=0;i<out.size();i++)origPos.put(out.get(i).url,i);
+   Collections.sort(out,(a,b)->{
+    int ia=origPos.get(a.url),ib=origPos.get(b.url);
+    int sa=ia-searchQualityBonus(a)*2,sb=ib-searchQualityBonus(b)*2;
+    return sa!=sb?Integer.compare(sa,sb):Integer.compare(ia,ib);
+   });
+  }
   return out;
  }
 
@@ -188,11 +278,15 @@ public final class BiliClient {
   if(media.optInt("is_preview",0)!=0)throw new IOException("该视频仅提供试看，请选择公开视频");
   if(result.expectedMs>0 && media.optLong("timelength")>0 && media.optLong("timelength")+5000<result.expectedMs)throw new IOException("音源时长与分集不符，已停止加载，请换一个结果");
   JSONObject dash=media.optJSONObject("dash");
-  JSONObject flacObj=dash==null?null:dash.optJSONObject("flac");
-  JSONObject flacAud=flacObj==null?null:flacObj.optJSONObject("audio");
-  if(flacAud!=null){String u=flacAud.optString("baseUrl",flacAud.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=flacAud.optString("mimeType",flacAud.optString("mime_type","audio/flac"));result.bitrateKbps=(flacAud.optInt("bandwidth",0)+500)/1000;collectBackupUrls(flacAud,u,result.backupUrls);}}
-  JSONArray audio=dash==null?null:dash.optJSONArray("audio");
-  if(result.media==null && audio!=null && audio.length()>0){JSONObject best=audio.getJSONObject(0);for(int i=1;i<audio.length();i++){JSONObject item=audio.getJSONObject(i);if(item.optInt("bandwidth")>best.optInt("bandwidth"))best=item;}String u=best.optString("baseUrl",best.optString("base_url"));if(u.startsWith("https://")){result.media=u;result.mime=best.optString("mimeType",best.optString("mime_type","audio/mp4"));result.bitrateKbps=(best.optInt("bandwidth",0)+500)/1000;collectBackupUrls(best,u,result.backupUrls);}}
+  String[] pickedMime={""};int[] pickedKbps={0};
+  JSONObject bestNode=pickBestDashAudio(dash,supportsEac3(),pickedMime,pickedKbps);
+  if(bestNode!=null){
+   String u=bestNode.optString("baseUrl",bestNode.optString("base_url"));
+   if(u.startsWith("https://")){
+    result.media=u;result.mime=pickedMime[0];result.bitrateKbps=pickedKbps[0];
+    collectBackupUrls(bestNode,u,result.backupUrls);
+   }
+  }
   JSONArray direct=media.optJSONArray("durl");if(result.media==null && direct!=null && direct.length()==1){String u=direct.getJSONObject(0).optString("url");if(u.startsWith("https://"))result.media=u;}
   if(result.media==null)throw new IOException("该视频没有可播放的公开音频，请换一个结果");return result;
  }

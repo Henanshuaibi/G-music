@@ -1287,6 +1287,7 @@ public final class PlaylistImporter {
   int score=0;
   if(cand.expectedMs>0 && (cand.expectedMs<25000 || cand.expectedMs>720000))score-=2500;
   if(low.matches(".*(合集|歌单|串烧|盘点|一小时|小时纯享|教程|教学|reaction|鬼畜|翻跳|舞蹈|弹唱教学|吉他教学|钢琴教学).*"))score-=2200;
+  if(low.matches(".*(录屏|手机实拍|饭拍|现场偷拍|3d环绕|8d|升调|降调|慢放|变速|sped\\s*up|slowed).*"))score-=1100;
   if(!targetLow.contains("伴奏") && !targetLow.contains("instrumental") && (low.contains("伴奏") || low.contains("纯音乐版") || low.contains("ktv") || low.contains("消音")))score-=1500;
   if(!targetLow.contains("dj") && (low.contains("dj版") || low.contains("dj舞曲") || low.contains("慢摇")))score-=1200;
   if(!targetLow.contains("翻唱") && !targetLow.contains("cover") && (low.contains("翻唱") || low.contains("cover")))score-=700;
@@ -1309,34 +1310,59 @@ public final class PlaylistImporter {
   String firstArtist=cleanArtist.contains(" / ")?cleanArtist.substring(0,cleanArtist.indexOf(" / ")):cleanArtist;
   String normArtist=SongIdentity.normalized(firstArtist);
   if(normArtist.length()>=2 && normCand.contains(normArtist))score+=420;
-  if(low.contains("无损") || low.contains("hi-res") || low.contains("flac") || low.contains("原唱") || low.contains("official audio"))score+=180;
+  if(low.contains("无损") || low.contains("hi-res") || low.contains("flac") || low.contains("杜比") || low.contains("母带") || low.contains("原唱") || low.contains("official audio") || low.contains("topic"))score+=260;
   return score;
  }
 
- /** Resolves an auto: track into a playable direct audio stream (using cache first, falling back across top candidates). */
+ /** Scores a resolved audio stream by real fidelity so low-bitrate 64k-128k muddy streams are automatically rejected when better streams exist. */
+ static int mediaQualityScore(ResolvedMedia rm){
+  if(rm==null)return -1;
+  String m=rm.mime==null?"":rm.mime.toLowerCase(Locale.ROOT);
+  int br=rm.bitrateKbps;
+  if(m.contains("flac") || m.contains("wav") || m.contains("alac"))return 1000+br;
+  if(m.contains("eac3") || m.contains("ec-3"))return (br>=220?720:420)+br;
+  if(m.contains("opus") || m.contains("webm"))return (br>=125?560:260)+br;
+  if(br>=175)return 500+br;
+  if(br>=125)return 260+br;
+  return br; // <125 kbps muddy low-bitrate stream!
+ }
+
+ /** Resolves an auto: track into the highest-fidelity playable stream, rejecting muddy low-bitrate streams if a better top candidate exists. */
  public static ResolvedMedia resolveAutoTrack(Context ctx,PlayerService.Track track,boolean ignoreCache)throws Exception{
   if(track==null || !isAutoSource(track.url))throw new IOException("非自动匹配曲目");
+  ResolvedMedia best=null;
+  int bestScore=-1;
   if(!ignoreCache){
    String cached=getCachedSource(ctx,track.url);
    if(!cached.isEmpty()){
-    try{return openPlayableUrl(cached);}
-    catch(Exception ignored){clearCachedSource(ctx,track.url);}
+    try{
+     ResolvedMedia rm=openPlayableUrl(cached);
+     int sc=mediaQualityScore(rm);
+     if(sc>=480)return rm; // already high-bitrate (>=175k AAC / >=125k Opus / Dolby / FLAC)
+     best=rm;bestScore=sc;
+    }catch(Exception ignored){clearCachedSource(ctx,track.url);}
    }
   }
   ArrayList<PlayerService.Track> cands=searchCandidatesForTrack(track);
   Exception lastErr=null;
-  int tried=0;
+  int tried=0,opened=0;
   for(PlayerService.Track c:cands){
-   if(tried>=4)break;
+   if(tried>=4 || opened>=3)break;
    tried++;
    try{
     ResolvedMedia rm=openPlayableUrl(c.url);
-    putCachedSource(ctx,track.url,rm.resolvedUrl);
-    if(!rm.picUrl.isEmpty() && ctx!=null && ctx.getSharedPreferences("cover_urls",0).getString(track.url,"").isEmpty()){
-     CoverArt.rememberCoverUrl(ctx,track.url,rm.picUrl);
-    }
-    return rm;
+    opened++;
+    int sc=mediaQualityScore(rm);
+    if(sc>bestScore){best=rm;bestScore=sc;}
+    if(bestScore>=500)break; // immediately accept FLAC / Dolby / full-band Opus / 30280 180k+ AAC!
    }catch(Exception e){lastErr=e;}
+  }
+  if(best!=null){
+   putCachedSource(ctx,track.url,best.resolvedUrl);
+   if(!best.picUrl.isEmpty() && ctx!=null && ctx.getSharedPreferences("cover_urls",0).getString(track.url,"").isEmpty()){
+    CoverArt.rememberCoverUrl(ctx,track.url,best.picUrl);
+   }
+   return best;
   }
   throw lastErr!=null?lastErr:new IOException("未能在 B站 / 油管找到可播放音源，可点击「换音源」手动搜索");
  }
