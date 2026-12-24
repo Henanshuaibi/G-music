@@ -490,6 +490,7 @@ public final class HiFiDsp {
   private double rmsPower=-1.0,normGain=1.0,rmsAlpha=0.00002,gainAlpha=0.00006;
   private double limGain=1.0,limAtt=0.1,limRel=0.0005;
   private boolean hadLiveOutput=false,hadBypassOutput=false;
+  private volatile boolean lastUsedLookahead=false;
   private int lastConfigHash=0,xfadePos=0,xfadeLen=0;
   private double prevOutL=0.0,prevOutR=0.0;
 
@@ -511,8 +512,14 @@ public final class HiFiDsp {
    subDcL=subDcR=subHp78L=subHp78R=subLp215L=subLp215R=0;
    trLpL=trLpR=trFastEnv=trSlowEnv=0;
    rmsPower=-1.0;normGain=1.0;limGain=1.0;
-   hadLiveOutput=false;hadBypassOutput=false;lastConfigHash=0;xfadePos=0;xfadeLen=0;prevOutL=0.0;prevOutR=0.0;
+   hadLiveOutput=false;hadBypassOutput=false;lastUsedLookahead=false;lastConfigHash=0;xfadePos=0;xfadeLen=0;prevOutL=0.0;prevOutR=0.0;
   }
+  public void resetTelemetry(){mastering.resetTelemetry();}
+  public boolean lookaheadActive(){return lastUsedLookahead;}
+  public double limiterMaxTruePeakDb(){return mastering.maxTruePeakDb();}
+  public double limiterMaxGrDb(){return mastering.maxLimiterGrDb();}
+  public double limiterCurGrDb(){return mastering.currentLimiterGrDb();}
+  public long limiterEngageCount(){return mastering.limiterEngageCount();}
 
   private static double dbToLin(double db){return Math.pow(10.0,db/20.0);}
 
@@ -641,11 +648,12 @@ public final class HiFiDsp {
      nightBass.active=false;nightAir.active=false;nightPreamp=1.0;
     }else{
      double t=nightStep/20.0;
-     double lowBoost=6.0*t;
-     double highBoost=3.0*t;
-     nightBass.lowShelf(rate,95.0,0.65,lowBoost);
-     nightAir.highShelf(rate,10500.0,0.65,highBoost);
-     nightPreamp=dbToLin(-0.40*lowBoost);
+     // Refined ISO 226 contour: deeper 82Hz sub-shelf avoids mid-bass bloat on sensitive IEMs
+     double lowBoost=4.8*t;
+     double highBoost=2.4*t;
+     nightBass.lowShelf(rate,82.0,0.68,lowBoost);
+     nightAir.highShelf(rate,11200.0,0.68,highBoost);
+     nightPreamp=dbToLin(-0.34*lowBoost);
     }
    }
    if(cfg.subBass!=configuredSubBass){
@@ -704,7 +712,7 @@ public final class HiFiDsp {
    boolean started=false;
    if(hadLiveOutput){
     xfadeLen=Math.max(64,Math.min(1024,sampleRate*12/1000));xfadePos=0;
-    hadLiveOutput=false;lastConfigHash=0;started=true;
+    hadLiveOutput=false;lastUsedLookahead=false;lastConfigHash=0;started=true;
    }
    if(xfadePos<xfadeLen){
     applyZeroClickFade(buf,offset,frames,channels);
@@ -775,8 +783,15 @@ public final class HiFiDsp {
    final boolean useLookahead=doMakeup || doMultiband || doHolo || runConv;
    final boolean useFastLimiter=!useLookahead && (doClarity || doSub || doDsee);
    final boolean useScratch=runConv || doMultiband || doHolo || doDsee || doWarmth || useLookahead;
+   lastUsedLookahead=useLookahead;
 
-   final double ispHeadroom=0.841395; // -1.5 dB True-Peak ISP headroom
+   // Studio 64-bit float gain staging: when the 3ms 4x True-Peak brickwall limiter is active,
+   // avoid crushing Stage-2 (DSEE/Multiband/Tube) input level with excessive pre-cuts; enforce true-peak ceiling cleanly at Stage 4.
+   final boolean applyPreIsp=doIsp && !useLookahead;
+   final double ispHeadroom=0.841395; // -1.5 dB ISP headroom when no lookahead limiter is active
+   final double effEqPreamp=useLookahead?Math.pow(totalPreamp,0.62):totalPreamp;
+   final double effPeqPreamp=useLookahead?Math.pow(peqPreamp,0.62):peqPreamp;
+   final double effNightPreamp=useLookahead?Math.pow(nightPreamp,0.60):nightPreamp;
    final double cfFeed=eff.crossfeed==2?0.38:0.25;
    final double cfNorm=1.0/(1.0+cfFeed);
    final double cfHfComp=eff.crossfeed==2?0.14:0.09;
@@ -789,15 +804,17 @@ public final class HiFiDsp {
    final boolean balRightAtt=eff.balanceSteps<0;
    final double targetRms=0.178;
 
-   // Compute loudness-matched makeup gain so turning on EQ/PEQ/ISP never sounds weaker/quieter
+   // Compute perceptual loudness-matched makeup gain across all active pre-attenuation stages (including Night EQ & Holographic trim)
    double makeupGain=1.0;
    if(doMakeup){
     double combinedCut=1.0;
-    if(doIsp)combinedCut*=ispHeadroom;
-    if(doEq)combinedCut*=totalPreamp;
-    if(doPeq)combinedCut*=peqPreamp;
-    if(combinedCut<0.999)makeupGain=Math.min(1.65,Math.pow(1.0/Math.max(0.35,combinedCut),0.78));
-    if(doClarity || doSub || runConv || doMultiband)makeupGain=Math.min(1.75,makeupGain*1.08);
+    if(applyPreIsp)combinedCut*=ispHeadroom;
+    if(doEq)combinedCut*=effEqPreamp;
+    if(doPeq)combinedCut*=effPeqPreamp;
+    if(doNight)combinedCut*=effNightPreamp;
+    if(doHolo)combinedCut*=(eff.holographic==2?0.91:0.95);
+    if(combinedCut<0.999)makeupGain=Math.min(1.48,Math.pow(1.0/Math.max(0.42,combinedCut),0.78));
+    if(doClarity || doSub || runConv || doMultiband)makeupGain=Math.min(1.55,makeupGain*1.04);
    }
 
    if(useScratch && scratchL.length<frames){scratchL=new double[frames];scratchR=new double[frames];}
@@ -806,7 +823,7 @@ public final class HiFiDsp {
    for(int f=0;f<frames;f++){
     int idx=offset+f*channels;
     double l=buf[idx],r=channels>=2?buf[idx+1]:l;
-    if(doIsp){l*=ispHeadroom;r*=ispHeadroom;}
+    if(applyPreIsp){l*=ispHeadroom;r*=ispHeadroom;}
     if(doNorm){
      double instPower=0.5*(l*l+r*r);
      if(instPower>0.00015){
@@ -819,15 +836,15 @@ public final class HiFiDsp {
      l*=normGain;r*=normGain;
     }
     if(doEq){
-     l*=totalPreamp;r*=totalPreamp;
+     l*=effEqPreamp;r*=effEqPreamp;
      for(int b=0;b<bands.length;b++){Biquad q=bands[b];if(q.active){l=q.stepL(l);if(channels>=2)r=q.stepR(r);}}
     }
     if(doPeq){
-     l*=peqPreamp;r*=peqPreamp;
+     l*=effPeqPreamp;r*=effPeqPreamp;
      for(int b=0;b<peqBands.length;b++){Biquad q=peqBands[b];if(q.active){l=q.stepL(l);if(channels>=2)r=q.stepR(r);}}
     }
     if(doNight){
-     l*=nightPreamp;r*=nightPreamp;
+     l*=effNightPreamp;r*=effNightPreamp;
      if(nightBass.active){l=nightBass.stepL(l);if(channels>=2)r=nightBass.stepR(r);}
      if(nightAir.active){l=nightAir.stepL(l);if(channels>=2)r=nightAir.stepR(r);}
     }
@@ -879,7 +896,8 @@ public final class HiFiDsp {
    if(doHolo)mastering.processHolographic(scratchL,scratchR,frames,eff.holographic);
 
    // Stage 3a: Crossfeed / Stage3D (linear stereo stage)
-   final double ceiling=doIsp?0.966:0.955;
+   // With lookahead ISP protection active, hold true peak strictly at -0.8 dBTP (0.912) to prevent DAC oversampling clipping
+   final double ceiling=useLookahead?(doIsp?0.912:0.966):(doIsp?0.966:0.955);
    if(doCf || do3d){
     for(int f=0;f<frames;f++){
      int idx=offset+f*channels;

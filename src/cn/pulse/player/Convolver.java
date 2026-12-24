@@ -316,8 +316,14 @@ public final class Convolver {
   for(double v:rr)eR+=v*v;
   if(rl!=null)for(double v:rl)eL+=v*v;
   if(lr!=null)for(double v:lr)eR+=v*v;
-  double norm=Math.sqrt(Math.max(1e-9,0.5*(eL+eR)));
-  double scale=1.0/norm;
+  double rms=Math.sqrt(Math.max(1e-9,0.5*(eL+eR)));
+  // Preserve direct vocal body on 2x2 acoustic spaces: early+reverb tail energy shouldn't duck direct vocals by 2-3 dB
+  int directN=Math.min(ll.length,512);
+  double dL=0,dR=0;
+  for(int i=0;i<directN;i++){dL+=ll[i]*ll[i];if(i<rr.length)dR+=rr[i]*rr[i];}
+  double directRms=Math.sqrt(Math.max(1e-9,0.5*(dL+dR)));
+  double norm=(lr!=null || rl!=null)?Math.max(directRms*1.02,rms*0.90):rms;
+  double scale=1.0/Math.max(1e-6,norm);
   for(int i=0;i<ll.length;i++)ll[i]*=scale;
   for(int i=0;i<rr.length;i++)rr[i]*=scale;
   if(lr!=null)for(int i=0;i<lr.length;i++)lr[i]*=scale;
@@ -524,18 +530,19 @@ public final class Convolver {
    double[] pa=buildMinPhaseTargetFir(rate,
     new double[]{30,60,185,420,1450,3200,6800,12000,16500},
     new double[]{2.2,1.8,-2.8,0.4,1.6,2.2,-1.2,2.6,2.2},256);
-   for(int i=0;i<pa.length && i<len;i++){ll[i]+=pa[i]*0.88;rr[i]+=pa[i]*0.88;}
+   for(int i=0;i<pa.length && i<len;i++){ll[i]+=pa[i]*0.92;rr[i]+=pa[i]*0.92;}
    double[] wetLL=new double[len],wetRR=new double[len],wetLR=new double[len],wetRL=new double[len];
-   // Prime-spaced decorrelated early arena rays (gentle amplitude + opposite cross polarity -> zero 1kHz comb coloration!)
+   // Prime-spaced diffused early arena rays (gentle spread + opposite cross polarity -> zero 3kHz comb cancellation!)
    double[] erMs={17.3,29.1,43.7,61.3,79.9,97.1};
-   double[] erAmp={0.095,-0.082,0.072,-0.060,0.048,-0.036};
+   double[] erAmp={0.055,-0.046,0.040,-0.033,0.026,-0.020};
    for(int i=0;i<erMs.length;i++){
     int pL=(int)Math.round(rate*erMs[i]/1000.0);
     int pR=(int)Math.round(rate*(erMs[i]+2.7)/1000.0);
     int pX=(int)Math.round(rate*(erMs[i]+5.3)/1000.0);
-    if(pL<len)wetLL[pL]+=erAmp[i];
-    if(pR<len)wetRR[pR]-=erAmp[i];
-    if(pX<len){wetLR[pX]+=erAmp[i]*0.85;wetRL[pX]-=erAmp[i]*0.85;}
+    addTap(wetLL,pL,erAmp[i],rate,0.34);
+    addTap(wetRR,pR,-erAmp[i],rate,0.34);
+    addTap(wetLR,pX,erAmp[i]*0.82,rate,0.40);
+    addTap(wetRL,pX,-erAmp[i]*0.82,rate,0.40);
    }
    int startTail=(int)Math.round(rate*0.038);
    int step=Math.max(8,rate/1600);
@@ -544,7 +551,7 @@ public final class Convolver {
     seed+=0x9e3779b97f4a7c15L;long r=mix64(seed);
     int idx=i+(int)((r>>>40)&0x7fff)%step;if(idx>=len)break;
     double tSec=(double)(idx-startTail)/rate;
-    double env=0.072*Math.exp(-tSec*10.5)*(1.0-Math.exp(-tSec*32.0));
+    double env=0.048*Math.exp(-tSec*10.8)*(1.0-Math.exp(-tSec*32.0));
     double fade=(idx>len-rate/20)?((double)(len-idx)/(rate/20.0)):1.0;
     wetLL[idx]+=((r&1)==0?1.0:-1.0)*env*fade;
     wetRR[idx]+=(((r>>>1)&1)==0?1.0:-1.0)*env*fade;

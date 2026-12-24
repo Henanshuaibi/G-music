@@ -59,7 +59,7 @@ final class HiResPlayer implements AudioPlayer {
  private volatile String trackKey="";
  private volatile AudioPlayer fallback;private volatile AudioTrack track;private Thread worker;
  private volatile boolean prepared,released,wantPlay,fadingPause;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0,hintedBitrateKbps=0;
- private volatile long writtenFrames,trackFrameOrigin,headZero,meterClipCount;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f,listeningVolLevel=0.5f,meterPeakDb=-96f;private volatile boolean usbBitPerfect,btOutputActive,speakerSafeActive,r128Applied,lowBitrateActive;
+ private volatile long writtenFrames,trackFrameOrigin,headZero,meterClipCount;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f,listeningVolLevel=0.5f,meterPeakDb=-96f,meterMaxPeakDb=-96f;private volatile boolean usbBitPerfect,btOutputActive,speakerSafeActive,r128Applied,lowBitrateActive;
  private volatile HttpAudioSource activeHttp,preWarmedHttp;
  private volatile HttpAudioSource.UrlRefresher urlRefresher;
  private volatile String preWarmedUrl="";
@@ -88,6 +88,7 @@ final class HiResPlayer implements AudioPlayer {
  void setListeningVolume(float level){this.listeningVolLevel=Math.max(0f,Math.min(1f,level));}
  void setDspConfig(HiFiDsp.Config cfg){
   this.dspConfig=cfg;
+  this.meterMaxPeakDb=-96f;this.meterClipCount=0L;this.dsp.resetTelemetry();
   this.dspInteractiveUntilMs=SystemClock.elapsedRealtime()+15000L;
   synchronized(lock){lock.notifyAll();}
  }
@@ -105,7 +106,18 @@ final class HiResPlayer implements AudioPlayer {
   }else{
    srcTag="本地直读";
   }
-  StringBuilder sb=new StringBuilder("峰值 ").append(pk).append(" · ").append(meterClipCount).append(" 次削波");
+  StringBuilder sb=new StringBuilder("实时 ").append(pk);
+  if(dsp.lookaheadActive() && !HiFiDsp.isAbBypass()){
+   double maxTp=dsp.limiterMaxTruePeakDb();
+   double maxGr=dsp.limiterMaxGrDb();
+   long engages=dsp.limiterEngageCount();
+   if(maxTp>-90.0)sb.append(String.format(Locale.US," · 最高真峰 %.1f dBTP",maxTp));
+   if(engages>0 && maxGr>=0.1)sb.append(String.format(Locale.US," · 限幅护峰 -%.1fdB（%d次）",maxGr,engages));
+   else sb.append(" · 限幅待命");
+  }else if(meterMaxPeakDb>-90f){
+   sb.append(String.format(Locale.US," · 整曲最高 %.1f dBFS",meterMaxPeakDb));
+  }
+  sb.append(" · ").append(meterClipCount).append(" 次削波");
   if(r128Applied){
    double db=r128.currentGainDb();
    if(Math.abs(db)>=0.35)sb.append(String.format(Locale.US," · R128 %+.1fdB",db));
@@ -124,6 +136,7 @@ final class HiResPlayer implements AudioPlayer {
   }
   if(clips>0)meterClipCount+=clips;
   float db=mx>1e-5f?(float)(20.0*Math.log10(mx)):-96f;
+  if(db>meterMaxPeakDb)meterMaxPeakDb=db;
   float prev=meterPeakDb;
   meterPeakDb=(db>=prev)?db:Math.max(db,prev-1.6f);
  }
@@ -744,6 +757,7 @@ final class HiResPlayer implements AudioPlayer {
       trackFrameOrigin=ptNow.boundaryFrame;
       anchorMs=0;durationMs=ptNow.durationMs;
       pendingTransition=null;gaplessActive=true;
+      meterMaxPeakDb=-96f;meterClipCount=0L;dsp.resetTelemetry();
       final GaplessCallback gcb=gaplessCallback;
       final PendingTransition committed=ptNow;
       if(gcb!=null)main.post(()->{if(!released)gcb.onGaplessAdvanced(committed.next,committed.spec,committed.note);});
@@ -757,6 +771,7 @@ final class HiResPlayer implements AudioPlayer {
       pendingTransition=null;
       durationMs=ptSeek.durationMs;
       seekTarget=durationMs>0?Math.min(seekTarget,durationMs):seekTarget;
+      meterMaxPeakDb=-96f;meterClipCount=0L;
       final GaplessCallback gcb=gaplessCallback;
       if(gcb!=null)main.post(()->{if(!released)gcb.onGaplessAdvanced(ptSeek.next,ptSeek.spec,ptSeek.note);});
      }

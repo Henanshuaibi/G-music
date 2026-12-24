@@ -146,7 +146,11 @@ public final class MasteringEngine {
  private int[] dqIdx=new int[256];
  private int dqHead=0,dqTail=0,dqMask=255,sampleCounter=0;
  private final double[] tpHistL=new double[6],tpHistR=new double[6];
+ private final double[] outTpHistL=new double[6],outTpHistR=new double[6];
  private double limGain=1.0,slowLimGain=1.0,limAtt=0.04,slowAtt=0.002,limRelFast=0.0012,limRelSlow=0.00013;
+ private boolean limEngagedNow=false;
+ private volatile double meterMaxTruePeak=0.0,meterMaxGrDb=0.0,meterCurGrDb=0.0;
+ private volatile long meterLimEvents=0L;
 
  public void ensureRate(int fs){
   if(fs<=0 || fs==rate)return;
@@ -187,7 +191,7 @@ public final class MasteringEngine {
   int cap=1;while(cap<laLen*2)cap<<=1;
   laBufL=new double[laLen];laBufR=new double[laLen];
   dqVal=new double[cap];dqIdx=new int[cap];dqMask=cap-1;
-  limAtt=1.0-Math.exp(-4.6/laLen);
+  limAtt=1.0-Math.exp(-6.2/laLen);
   slowAtt=1.0-Math.exp(-1.0/(fs*0.014));
   limRelFast=1.0-Math.exp(-1.0/(fs*0.018));
   limRelSlow=1.0-Math.exp(-1.0/(fs*0.160));
@@ -207,8 +211,18 @@ public final class MasteringEngine {
   tubeHbL.reset();tubeHbR.reset();tubeDcL=tubeDcR=tubeSilkL=tubeSilkR=0;
   Arrays.fill(laBufL,0.0);Arrays.fill(laBufR,0.0);
   Arrays.fill(tpHistL,0.0);Arrays.fill(tpHistR,0.0);
-  laIdx=0;dqHead=0;dqTail=0;sampleCounter=0;limGain=1.0;slowLimGain=1.0;
+  Arrays.fill(outTpHistL,0.0);Arrays.fill(outTpHistR,0.0);
+  laIdx=0;dqHead=0;dqTail=0;sampleCounter=0;limGain=1.0;slowLimGain=1.0;limEngagedNow=false;
+  resetTelemetry();
  }
+
+ public void resetTelemetry(){
+  meterMaxTruePeak=0.0;meterMaxGrDb=0.0;meterCurGrDb=0.0;meterLimEvents=0L;
+ }
+ public double maxTruePeakDb(){return meterMaxTruePeak>1e-5?(20.0*Math.log10(meterMaxTruePeak)):-96.0;}
+ public double maxLimiterGrDb(){return meterMaxGrDb;}
+ public double currentLimiterGrDb(){return meterCurGrDb;}
+ public long limiterEngageCount(){return meterLimEvents;}
 
  public int lookaheadFrames(){return laLen;}
 
@@ -318,17 +332,18 @@ public final class MasteringEngine {
    double airLvl=0.5*(Math.abs(curAirL)+Math.abs(curAirR));
    dEnvCar+=(carLvl>dEnvCar?dEnvAtt:dEnvRel)*(carLvl-dEnvCar);
    dEnvAir+=(airLvl>dEnvAir?dEnvAtt:dEnvRel)*(airLvl-dEnvAir);
-   if(dEnvCar<0.0012){
+   if(dEnvCar<0.0006){
     dseeHb2L.downStep(Math.abs(dseeHb2L.upStep0(0.0)),Math.abs(dseeHb2L.upStep1()));
     dseeHb2R.downStep(Math.abs(dseeHb2R.upStep0(0.0)),Math.abs(dseeHb2R.upStep1()));
     dseeHb3L.upStep0(0.0);dseeHb3L.downStep(0.0,0.0);
     dseeHb3R.upStep0(0.0);dseeHb3R.downStep(0.0,0.0);
     continue;
    }
+   double softGate=dEnvCar<0.0026?((dEnvCar-0.0006)/0.0020):1.0;
    double deficit=Math.max(0.32,Math.min(1.25,1.15-0.85*(dEnvAir/(dEnvCar+0.004))));
-   double mix=drive*deficit;
+   double mix=drive*deficit*softGate;
 
-   // 2nd harmonic octave (11.5-19kHz) computed at 2x sample rate + 23-tap Half-Band anti-aliasing (>70 dB image rejection!)
+   // 2nd harmonic octave (11.5-19kHz) computed at 2x sample rate + 39-tap Half-Band anti-aliasing (>62 dB image rejection!)
    double u2L0=dseeHb2L.upStep0(b1L),u2L1=dseeHb2L.upStep1();
    double u2R0=dseeHb2R.upStep0(b1R),u2R1=dseeHb2R.upStep1();
    double rectL=dseeHb2L.downStep(Math.abs(u2L0),Math.abs(u2L1));
@@ -336,7 +351,7 @@ public final class MasteringEngine {
    double air2L=dOct2Hp.stepL(rectL);
    double air2R=dOct2Hp.stepR(rectR);
 
-   // 3rd harmonic octave (13.5-21kHz) computed at 2x sample rate + 23-tap Half-Band anti-aliasing
+   // 3rd harmonic octave (13.5-21kHz) computed at 2x sample rate + 39-tap Half-Band anti-aliasing
    double u3L0=dseeHb3L.upStep0(b2L),u3L1=dseeHb3L.upStep1();
    double u3R0=dseeHb3R.upStep0(b2R),u3R1=dseeHb3R.upStep1();
    double o3L0=(u3L0*u3L0*u3L0)/(u3L0*u3L0+0.015),o3L1=(u3L1*u3L1*u3L1)/(u3L1*u3L1+0.015);
@@ -387,18 +402,24 @@ public final class MasteringEngine {
  }
 
  /**
-  * True 3ms O(1) 4x Oversampled Inter-Sample True-Peak Lookahead Brickwall Limiter
-  * with dual-stage program-dependent release (18ms crisp drum punch + 160ms pumping-free sustained floor).
+  * Sample-Aligned True 3ms O(1) 4x Oversampled Inter-Sample True-Peak Lookahead Brickwall Limiter
+  * with dual-stage program-dependent release (18ms crisp drum punch + 160ms pumping-free sustained floor)
+  * and zero-overshoot safety guard + live True-Peak / GR telemetry.
   */
  public void processLookaheadLimiter(double[] lBuf,double[] rBuf,int frames,double ceiling){
   if(frames<=0 || rate<=0)return;
   final int capMask=dqMask,win=laLen;
-  final double[] hL=tpHistL,hR=tpHistR;
+  final double[] hL=tpHistL,hR=tpHistR,ohL=outTpHistL,ohR=outTpHistR;
+  double blockMaxTp=meterMaxTruePeak,blockMinGain=1.0,blockMaxGr=meterMaxGrDb;
+  long events=meterLimEvents;
   for(int i=0;i<frames;i++){
    double inL=lBuf[i],inR=rBuf[i];
    hL[0]=hL[1];hL[1]=hL[2];hL[2]=hL[3];hL[3]=hL[4];hL[4]=hL[5];hL[5]=inL;
    hR[0]=hR[1];hR[1]=hR[2];hR[2]=hR[3];hR[3]=hR[4];hR[4]=hR[5];hR[5]=inR;
-   double pk=Math.max(Math.max(Math.abs(inL),Math.abs(inR)),Math.max(evalTruePeak4x(hL),evalTruePeak4x(hR)))*1.015;
+   // Align stored sample with h[2] (exact center of 6-tap 4x Kaiser-Sinc True-Peak kernel!)
+   double alignedL=hL[2],alignedR=hR[2];
+   double tpRaw=Math.max(evalTruePeak4x(hL),evalTruePeak4x(hR));
+   double pk=tpRaw*1.012;
    int idx=sampleCounter++;
    // Pop expired entries older than lookahead window
    while(dqHead!=dqTail && dqIdx[dqHead]<=idx-win)dqHead=(dqHead+1)&capMask;
@@ -419,12 +440,37 @@ public final class MasteringEngine {
     else limGain+=limRelSlow*(desired-limGain);
    }
 
-   // Read 3ms delayed stereo sample and apply anticipated true-peak gain smoothly
-   double outL=laBufL[laIdx]*limGain;
-   double outR=laBufR[laIdx]*limGain;
-   laBufL[laIdx]=inL;laBufR[laIdx]=inR;
+   // Read 3ms delayed stereo sample and enforce exact zero-overshoot gain guard before linear scaling
+   double delL=laBufL[laIdx],delR=laBufR[laIdx];
+   double delPk=Math.max(Math.abs(delL),Math.abs(delR));
+   double applyGain=limGain;
+   if(delPk*applyGain>ceiling)applyGain=ceiling/delPk;
+   if(applyGain<limGain)limGain=applyGain;
+
+   double outL=delL*applyGain;
+   double outR=delR*applyGain;
+   laBufL[laIdx]=alignedL;laBufR[laIdx]=alignedR;
    laIdx++;if(laIdx>=win)laIdx=0;
    lBuf[i]=outL;rBuf[i]=outR;
+
+   // Measure true post-limiter 4x oversampled True Peak directly on the output waveform
+   ohL[0]=ohL[1];ohL[1]=ohL[2];ohL[2]=ohL[3];ohL[3]=ohL[4];ohL[4]=ohL[5];ohL[5]=outL;
+   ohR[0]=ohR[1];ohR[1]=ohR[2];ohR[2]=ohR[3];ohR[3]=ohR[4];ohR[4]=ohR[5];ohR[5]=outR;
+   double postTp=Math.max(evalTruePeak4x(ohL),evalTruePeak4x(ohR));
+   if(postTp>blockMaxTp)blockMaxTp=postTp;
+   if(applyGain<blockMinGain)blockMinGain=applyGain;
+   if(applyGain<0.983){
+    if(!limEngagedNow){limEngagedNow=true;events++;}
+   }else if(applyGain>0.996){
+    limEngagedNow=false;
+   }
   }
+  double grNow=blockMinGain<0.9999?(-20.0*Math.log10(Math.max(1e-4,blockMinGain))):0.0;
+  if(grNow>blockMaxGr)blockMaxGr=grNow;
+  double prevCur=meterCurGrDb;
+  meterCurGrDb=(grNow>=prevCur)?grNow:Math.max(grNow,prevCur-0.8);
+  meterMaxTruePeak=blockMaxTp;
+  meterMaxGrDb=blockMaxGr;
+  meterLimEvents=events;
  }
 }
