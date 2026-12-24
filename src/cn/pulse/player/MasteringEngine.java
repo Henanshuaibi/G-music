@@ -127,13 +127,15 @@ public final class MasteringEngine {
  private final AllPass1 sideAp1=new AllPass1(),sideAp2=new AllPass1();
  private double holoSubLp,holoSubAlpha,holoAirLp,holoAirAlpha;
 
- // 3. DSEE 2x Anti-Aliased Envelope-Tracked Dual-Octave Spectral Reconstructor (11-21kHz)
+ // 3. DSEE 2.0 2x Anti-Aliased Cutoff-Aware Dual-Octave Spectral & Stereo Air Reconstructor (11-21kHz)
  private final Biquad dCar1Hp=new Biquad(),dCar1Lp=new Biquad();
  private final Biquad dCar2Hp=new Biquad(),dCar2Lp=new Biquad();
- private final Biquad dOct2Hp=new Biquad(),dOct3Hp=new Biquad(),dRefAirHp=new Biquad();
+ private final Biquad dOct2Hp=new Biquad(),dOct3Hp=new Biquad(),dRefAirHp=new Biquad(),dRefUltraHp=new Biquad(),dRefUltraHp2=new Biquad();
+ private final AllPass1 dAirApL=new AllPass1(),dAirApR=new AllPass1();
  private final HalfBand2x dseeHb2L=new HalfBand2x(),dseeHb2R=new HalfBand2x();
  private final HalfBand2x dseeHb3L=new HalfBand2x(),dseeHb3R=new HalfBand2x();
- private double dEnvCar,dEnvAir,dEnvAtt,dEnvRel;
+ private double dEnvCar,dEnvAir,dEnvCarSlow,dEnvUltra,dEnvAtt,dEnvRel,dSlowAlpha,dCutoffAlpha;
+ private volatile double dLossyCutoff=0.0;
 
  // 3b. Class-A Triode Tube Warmth 2x Anti-Aliased Engine
  private final HalfBand2x tubeHbL=new HalfBand2x(),tubeHbR=new HalfBand2x();
@@ -173,14 +175,19 @@ public final class MasteringEngine {
   holoSubAlpha=1.0-Math.exp(-2.0*Math.PI*140.0/fs);
   holoAirAlpha=1.0-Math.exp(-2.0*Math.PI*Math.min(6500.0,fs*0.38)/fs);
 
-  // DSEE dual-octave spectral reconstructor (true bilinear 2nd-order Butterworth HPF/LPF + 2x Half-Band anti-aliasing)
+  // DSEE 2.0 dual-octave spectral reconstructor + 14.5kHz real-time cutoff detector + zero-comb stereo air all-pass
   dCar1Hp.butterworthHp(fs,5200.0);dCar1Lp.butterworthLp(fs,9600.0);
   dCar2Hp.butterworthHp(fs,4200.0);dCar2Lp.butterworthLp(fs,7200.0);
   dOct2Hp.butterworthHp(fs,11500.0);
   dOct3Hp.butterworthHp(fs,13500.0);
   dRefAirHp.butterworthHp(fs,11500.0);
+  dRefUltraHp.butterworthHp(fs,15500.0);dRefUltraHp2.butterworthHp(fs,15500.0);
+  dAirApL.setFreq(fs,10500.0);
+  dAirApR.setFreq(fs,15800.0);
   dEnvAtt=1.0-Math.exp(-1.0/(fs*0.004));
   dEnvRel=1.0-Math.exp(-1.0/(fs*0.035));
+  dSlowAlpha=1.0-Math.exp(-1.0/(fs*0.40));
+  dCutoffAlpha=1.0-Math.exp(-1.0/(fs*0.90));
 
   // Tube warmth DC blocker + analog silk LPF
   tubeDcAlpha=1.0-Math.exp(-2.0*Math.PI*15.0/fs);
@@ -205,9 +212,10 @@ public final class MasteringEngine {
   vocalRelL1.reset();vocalRelL2.reset();sideAp1.reset();sideAp2.reset();
   holoSubLp=holoAirLp=0;
   dCar1Hp.reset();dCar1Lp.reset();dCar2Hp.reset();dCar2Lp.reset();
-  dOct2Hp.reset();dOct3Hp.reset();dRefAirHp.reset();
+  dOct2Hp.reset();dOct3Hp.reset();dRefAirHp.reset();dRefUltraHp.reset();dRefUltraHp2.reset();
+  dAirApL.reset();dAirApR.reset();
   dseeHb2L.reset();dseeHb2R.reset();dseeHb3L.reset();dseeHb3R.reset();
-  dEnvCar=dEnvAir=0;
+  dEnvCar=dEnvAir=dEnvCarSlow=dEnvUltra=0;dLossyCutoff=0.0;
   tubeHbL.reset();tubeHbR.reset();tubeDcL=tubeDcR=tubeSilkL=tubeSilkR=0;
   Arrays.fill(laBufL,0.0);Arrays.fill(laBufR,0.0);
   Arrays.fill(tpHistL,0.0);Arrays.fill(tpHistR,0.0);
@@ -223,6 +231,8 @@ public final class MasteringEngine {
  public double maxLimiterGrDb(){return meterMaxGrDb;}
  public double currentLimiterGrDb(){return meterCurGrDb;}
  public long limiterEngageCount(){return meterLimEvents;}
+ /** Real-time detected >14.5kHz lossy spectral cutoff severity in [0.0..1.0] (catches even re-encoded 223k AAC). */
+ public double lossyCutoffScore(){return dLossyCutoff;}
 
  public int lookaheadFrames(){return laLen;}
 
@@ -312,11 +322,17 @@ public final class MasteringEngine {
   }
  }
 
- /** Sony DSEE-style 2x Anti-Aliased Envelope-Tracked Dual-Octave (2nd + 3rd harmonic) Spectral Reconstructor (11-21kHz). */
+ /**
+  * DSEE 2.0 Cutoff-Aware 2x Anti-Aliased Dual-Octave Spectral & Stereo Air Reconstructor (11-21kHz):
+  * - Measures real >14.5kHz spectral deficit to adaptively restore clipped/re-encoded lossy AAC/MP3 streams;
+  * - Applies 0 dB-flat L/R all-pass decorrelation exclusively to reconstructed >11.5kHz air harmonics
+  *   to restore stereo spaciousness collapsed by Joint-Stereo lossy encoders.
+  */
  public void processDsee(double[] lBuf,double[] rBuf,int frames,int mode,boolean sourceLossless){
   if(mode<=0 || frames<=0 || rate<40000)return;
   if(mode==1 && sourceLossless)return; // smart mode bypasses true lossless FLAC/WAV
   final double drive=mode==2?0.36:0.32;
+  double cutoff=dLossyCutoff;
   for(int i=0;i<frames;i++){
    double l=lBuf[i],r=rBuf[i];
    // Carrier band 1: 5.2 - 9.6 kHz (feeds 2nd harmonic 10.4 - 19.2 kHz via 2x oversampled full-wave rectification)
@@ -326,22 +342,36 @@ public final class MasteringEngine {
    double b2L=dCar2Lp.stepL(dCar2Hp.stepL(l));
    double b2R=dCar2Lp.stepR(dCar2Hp.stepR(r));
 
-   // Track real-time carrier vs existing >11.5kHz air energy so already-bright cymbals never get harsh
+   // Track real-time carrier vs >11.5kHz air & >14.5kHz ultra-HF cutoff so re-encoded lossy streams get precise air restoration
    double curAirL=dRefAirHp.stepL(l),curAirR=dRefAirHp.stepR(r);
+   double curUltraL=dRefUltraHp2.stepL(dRefUltraHp.stepL(l)),curUltraR=dRefUltraHp2.stepR(dRefUltraHp.stepR(r));
    double carLvl=0.5*(Math.abs(b1L)+Math.abs(b1R));
    double airLvl=0.5*(Math.abs(curAirL)+Math.abs(curAirR));
+   double ultraLvl=0.5*(Math.abs(curUltraL)+Math.abs(curUltraR));
    dEnvCar+=(carLvl>dEnvCar?dEnvAtt:dEnvRel)*(carLvl-dEnvCar);
    dEnvAir+=(airLvl>dEnvAir?dEnvAtt:dEnvRel)*(airLvl-dEnvAir);
+   dEnvCarSlow+=dSlowAlpha*(carLvl-dEnvCarSlow);
+   dEnvUltra+=dSlowAlpha*(ultraLvl-dEnvUltra);
+   if(!sourceLossless && dEnvCarSlow>0.0035){
+    double ultraRatio=dEnvUltra/(dEnvCarSlow+0.0005);
+    double targetCut=Math.max(0.0,Math.min(1.0,(0.14-ultraRatio)/0.11));
+    cutoff+=dCutoffAlpha*(targetCut-cutoff);
+   }else if(sourceLossless){
+    cutoff=0.0;
+   }
    if(dEnvCar<0.0006){
     dseeHb2L.downStep(Math.abs(dseeHb2L.upStep0(0.0)),Math.abs(dseeHb2L.upStep1()));
     dseeHb2R.downStep(Math.abs(dseeHb2R.upStep0(0.0)),Math.abs(dseeHb2R.upStep1()));
     dseeHb3L.upStep0(0.0);dseeHb3L.downStep(0.0,0.0);
     dseeHb3R.upStep0(0.0);dseeHb3R.downStep(0.0,0.0);
+    dAirApL.step(0.0);dAirApR.step(0.0);
     continue;
    }
    double softGate=dEnvCar<0.0026?((dEnvCar-0.0006)/0.0020):1.0;
-   double deficit=Math.max(0.32,Math.min(1.25,1.15-0.85*(dEnvAir/(dEnvCar+0.004))));
-   double mix=drive*deficit*softGate;
+   double deficit=Math.max(0.30,Math.min(1.30,1.15-0.85*(dEnvAir/(dEnvCar+0.004))));
+   // Adaptively boost air harmonics only when real >14.5kHz spectral cliff is detected on lossy streams
+   double cutoffLift=sourceLossless?1.0:(1.0+0.30*cutoff);
+   double mix=drive*deficit*softGate*cutoffLift;
 
    // 2nd harmonic octave (11.5-19kHz) computed at 2x sample rate + 39-tap Half-Band anti-aliasing (>62 dB image rejection!)
    double u2L0=dseeHb2L.upStep0(b1L),u2L1=dseeHb2L.upStep1();
@@ -359,9 +389,15 @@ public final class MasteringEngine {
    double air3L=dOct3Hp.stepL(dseeHb3L.downStep(o3L0,o3L1));
    double air3R=dOct3Hp.stepR(dseeHb3R.downStep(o3R0,o3R1));
 
-   lBuf[i]=l+(air2L*0.68+air3L*0.45)*mix;
-   rBuf[i]=r+(air2R*0.68+air3R*0.45)*mix;
+   // Pure 0.000 dB-flat L/R all-pass stereo air decorrelation restores Joint-Stereo collapsed HF width with zero phaser notch
+   double synL=air2L*0.66+air3L*(0.46+0.12*cutoff);
+   double synR=air2R*0.66+air3R*(0.46+0.12*cutoff);
+   double decL=dAirApL.step(synL);
+   double decR=dAirApR.step(synR);
+   lBuf[i]=l+decL*mix;
+   rBuf[i]=r+decR*mix;
   }
+  dLossyCutoff=cutoff;
  }
 
  /** 2x Half-Band Anti-Aliased Class-A Single-Ended Triode Tube Warmth (eliminates 1x square/cubic foldback grit!). */

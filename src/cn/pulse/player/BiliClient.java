@@ -33,16 +33,17 @@ public final class BiliClient {
   return ok;
  }
 
- /** Scores a Bilibili search result gently for audio source clarity (pushes Hi-Res/FLAC/Official up, sinks phone/screen recordings). */
+ /** Scores a Bilibili search result gently for audio source clarity (pushes native master uploads up, sinks phone/re-encoded/altered uploads). */
  static int searchQualityBonus(PlayerService.Track t){
   if(t==null || t.title==null)return 0;
   String low=t.title.toLowerCase(Locale.ROOT);
   int s=0;
   if(t.expectedMs>=90000 && t.expectedMs<=480000){
-   if(low.contains("hi-res") || low.contains("flac") || low.contains("无损") || low.contains("母带") || low.contains("杜比"))s+=3;
-   if(low.contains("官方") || low.contains("official") || low.contains("原版") || low.contains("高音质"))s+=2;
+   if(low.contains("hi-res") || low.contains("flac") || low.contains("无损") || low.contains("母带") || low.contains("杜比") || low.contains("24bit"))s+=3;
+   if(low.contains("官方") || low.contains("official") || low.contains("原版") || low.contains("高音质") || low.contains("4k") || low.contains("原唱"))s+=2;
   }
-  if(low.contains("录屏") || low.contains("手机实拍") || low.contains("饭拍") || low.contains("3d环绕") || low.contains("8d"))s-=5;
+  if(low.contains("录屏") || low.contains("手机实拍") || low.contains("饭拍") || low.contains("3d环绕") || low.contains("8d")
+   || low.contains("变速") || low.contains("慢放") || low.contains("0.8x") || low.contains("1.2x") || low.contains("dj版"))s-=5;
   return s;
  }
 

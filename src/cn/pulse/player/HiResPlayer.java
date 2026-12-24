@@ -123,6 +123,7 @@ final class HiResPlayer implements AudioPlayer {
    if(Math.abs(db)>=0.35)sb.append(String.format(Locale.US," · R128 %+.1fdB",db));
   }
   if(lowBitrateActive)sb.append(" · 低码率精修");
+  else if(!HiFiDsp.isAbBypass() && dsp.cutoffRescueActive())sb.append(" · 有损频谱精修");
   if(gaplessActive)sb.append(" · 0ms无缝");
   sb.append(" · ").append(srcTag);
   return sb.toString();

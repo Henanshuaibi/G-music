@@ -1321,7 +1321,7 @@ public final class PlaylistImporter {
   int br=rm.bitrateKbps;
   if(m.contains("flac") || m.contains("wav") || m.contains("alac"))return 1000+br;
   if(m.contains("eac3") || m.contains("ec-3"))return (br>=220?720:420)+br;
-  if(m.contains("opus") || m.contains("webm"))return (br>=125?560:260)+br;
+  if(m.contains("opus") || m.contains("webm"))return (br>=96?560:260)+br;
   if(br>=175)return 500+br;
   if(br>=125)return 260+br;
   return br; // <125 kbps muddy low-bitrate stream!
@@ -1338,7 +1338,7 @@ public final class PlaylistImporter {
     try{
      ResolvedMedia rm=openPlayableUrl(cached);
      int sc=mediaQualityScore(rm);
-     if(sc>=480)return rm; // already high-bitrate (>=175k AAC / >=125k Opus / Dolby / FLAC)
+     if(sc>=480)return rm; // already high-bitrate (>=175k AAC / >=96k Opus / Dolby / FLAC)
      best=rm;bestScore=sc;
     }catch(Exception ignored){clearCachedSource(ctx,track.url);}
    }
@@ -1372,16 +1372,19 @@ public final class PlaylistImporter {
   if(!getCachedSource(ctx,track.url).isEmpty())return;
   try{
    ArrayList<PlayerService.Track> cands=searchCandidatesForTrack(track);
-   int tried=0;
+   ResolvedMedia best=null;
+   int bestScore=-1,tried=0;
    for(PlayerService.Track c:cands){
     if(tried>=3)break;
     tried++;
     try{
      ResolvedMedia rm=openPlayableUrl(c.url);
-     putCachedSource(ctx,track.url,rm.resolvedUrl);
-     return;
+     int sc=mediaQualityScore(rm);
+     if(sc>bestScore){best=rm;bestScore=sc;}
+     if(bestScore>=500)break;
     }catch(Exception ignored){}
    }
+   if(best!=null)putCachedSource(ctx,track.url,best.resolvedUrl);
   }catch(Exception ignored){}
  }
 

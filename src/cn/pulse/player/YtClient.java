@@ -181,23 +181,32 @@ public final class YtClient {
   return new Result(vid,title,author,url,mime,durMs,kbps);
  }
 
- /** Picks best direct audio stream: prefers full-20kHz high-bitrate Opus (>=135kbps / 48kHz) for Hi-Fi air & clarity, else >=100kbps M4A/AAC. */
+ /** Picks best direct audio stream: >=220k AAC (e.g. 256k) > 48kHz full-20kHz flagship Opus (itag 251 / >=96k VBR) > >=100k M4A/AAC. */
  static JSONObject pickBestAudio(JSONArray formats){
   if(formats==null)return null;
   JSONObject bestOpus=null,bestMp4=null,bestAny=null;
   int opusBr=-1,mp4Br=-1,anyBr=-1;
+  boolean hasOpus251=false;
   for(int i=0;i<formats.length();i++){
    JSONObject f=formats.optJSONObject(i);
    if(f==null)continue;
    String mime=f.optString("mimeType","");
    String url=f.optString("url","");
    if(!mime.startsWith("audio/") || !url.startsWith("https://"))continue;
-   int br=f.optInt("bitrate",0);
+   int br=f.optInt("bitrate",0),itag=f.optInt("itag",0);
    if(br>anyBr){anyBr=br;bestAny=f;}
-   if(mime.startsWith("audio/webm") && mime.toLowerCase(Locale.ROOT).contains("opus") && br>opusBr){opusBr=br;bestOpus=f;}
+   if(f.optBoolean("isDrc",false))continue;
+   if(mime.startsWith("audio/webm") && mime.toLowerCase(Locale.ROOT).contains("opus")){
+    if(itag==251){
+     if(!hasOpus251 || br>opusBr){hasOpus251=true;opusBr=br;bestOpus=f;}
+    }else if(!hasOpus251 && br>opusBr){
+     opusBr=br;bestOpus=f;
+    }
+   }
    if(mime.startsWith("audio/mp4") && br>mp4Br){mp4Br=br;bestMp4=f;}
   }
-  if(bestOpus!=null && opusBr>=125000)return bestOpus;
+  if(bestMp4!=null && mp4Br>=220000)return bestMp4;
+  if(bestOpus!=null && (hasOpus251 || opusBr>=96000))return bestOpus;
   if(bestMp4!=null && mp4Br>=100000)return bestMp4;
   return bestAny!=null?bestAny:bestMp4;
  }

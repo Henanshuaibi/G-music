@@ -490,7 +490,7 @@ public final class HiFiDsp {
   private double rmsPower=-1.0,normGain=1.0,rmsAlpha=0.00002,gainAlpha=0.00006;
   private double limGain=1.0,limAtt=0.1,limRel=0.0005;
   private boolean hadLiveOutput=false,hadBypassOutput=false;
-  private volatile boolean lastUsedLookahead=false;
+  private volatile boolean lastUsedLookahead=false,lastCutoffRescueActive=false;
   private int lastConfigHash=0,xfadePos=0,xfadeLen=0;
   private double prevOutL=0.0,prevOutR=0.0;
 
@@ -512,10 +512,12 @@ public final class HiFiDsp {
    subDcL=subDcR=subHp78L=subHp78R=subLp215L=subLp215R=0;
    trLpL=trLpR=trFastEnv=trSlowEnv=0;
    rmsPower=-1.0;normGain=1.0;limGain=1.0;
-   hadLiveOutput=false;hadBypassOutput=false;lastUsedLookahead=false;lastConfigHash=0;xfadePos=0;xfadeLen=0;prevOutL=0.0;prevOutR=0.0;
+   hadLiveOutput=false;hadBypassOutput=false;lastUsedLookahead=false;lastCutoffRescueActive=false;lastConfigHash=0;xfadePos=0;xfadeLen=0;prevOutL=0.0;prevOutR=0.0;
   }
   public void resetTelemetry(){mastering.resetTelemetry();}
   public boolean lookaheadActive(){return lastUsedLookahead;}
+  public double lossyCutoffScore(){return mastering.lossyCutoffScore();}
+  public boolean cutoffRescueActive(){return lastCutoffRescueActive;}
   public double limiterMaxTruePeakDb(){return mastering.maxTruePeakDb();}
   public double limiterMaxGrDb(){return mastering.maxLimiterGrDb();}
   public double limiterCurGrDb(){return mastering.currentLimiterGrDb();}
@@ -712,7 +714,7 @@ public final class HiFiDsp {
    boolean started=false;
    if(hadLiveOutput){
     xfadeLen=Math.max(64,Math.min(1024,sampleRate*12/1000));xfadePos=0;
-    hadLiveOutput=false;lastUsedLookahead=false;lastConfigHash=0;started=true;
+    hadLiveOutput=false;lastUsedLookahead=false;lastCutoffRescueActive=false;lastConfigHash=0;started=true;
    }
    if(xfadePos<xfadeLen){
     applyZeroClickFade(buf,offset,frames,channels);
@@ -784,6 +786,16 @@ public final class HiFiDsp {
    final boolean useFastLimiter=!useLookahead && (doClarity || doSub || doDsee);
    final boolean useScratch=runConv || doMultiband || doHolo || doDsee || doWarmth || useLookahead;
    lastUsedLookahead=useLookahead;
+   final boolean allowCutoffRescue=!doLossyRescue && doDsee && !sourceLossless;
+   final double cutoffBlend;
+   if(allowCutoffRescue){
+    double cut=mastering.lossyCutoffScore();
+    cutoffBlend=cut>0.45?Math.min(0.65,(cut-0.45)/0.55*0.65):0.0;
+    lastCutoffRescueActive=cutoffBlend>=0.15;
+   }else{
+    cutoffBlend=0.0;
+    lastCutoffRescueActive=false;
+   }
 
    // Studio 64-bit float gain staging: when the 3ms 4x True-Peak brickwall limiter is active,
    // avoid crushing Stage-2 (DSEE/Multiband/Tube) input level with excessive pre-cuts; enforce true-peak ceiling cleanly at Stage 4.
@@ -851,6 +863,14 @@ public final class HiFiDsp {
     if(doLossyRescue){
      l=lossyClarLift.stepL(lossyMudCut.stepL(l));
      if(channels>=2)r=lossyClarLift.stepR(lossyMudCut.stepR(r));else r=l;
+    }else if(allowCutoffRescue){
+     double cl=lossyClarLift.stepL(lossyMudCut.stepL(l));
+     double cr=channels>=2?lossyClarLift.stepR(lossyMudCut.stepR(r)):cl;
+     if(cutoffBlend>0.0){
+      double dry=1.0-cutoffBlend;
+      l=l*dry+cl*cutoffBlend;
+      r=r*dry+cr*cutoffBlend;
+     }
     }
     if(doSub){
      // Tight MaxxBass Sub-Bass Harmonic Synthesizer (30-80Hz -> clean 62-138Hz harmonics + 210Hz anti-mud scoop!)
