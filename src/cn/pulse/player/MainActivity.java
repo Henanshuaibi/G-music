@@ -956,10 +956,74 @@ public class MainActivity extends Activity {
   dRef[0]=dlg;dlg.setOnDismissListener(d->handler.removeCallbacks(tickDiag[0]));
   showStyled(dlg);handler.postDelayed(tickDiag[0],1000L);
  }
+ private void applyRecommendedTuning(Runnable onUpdated){
+  int prof=HiFiDsp.activeProfile(this);
+  HiFiDsp.applyMasterMode(this,1);
+  boolean outChanged=UsbExclusive.oversampleMode(this)!=UsbExclusive.OVERSAMPLE_2X
+   || UsbExclusive.filterMode(this)!=UsbExclusive.FILTER_MIN_PHASE;
+  UsbExclusive.setOversampleMode(this,UsbExclusive.OVERSAMPLE_2X);
+  UsbExclusive.setFilterMode(this,UsbExclusive.FILTER_MIN_PHASE);
+  UsbExclusive.setLoudnessMatch(this,true);
+  if(service!=null){if(outChanged)service.outputModeChanged();else service.refreshDsp();}
+  if(onUpdated!=null)onUpdated.run();
+  toast("已按「"+HiFiDsp.PROFILE_SHORT[prof]+"」一键配好全部推荐项");
+ }
+ private void applyRecommendedOutput(Runnable onUpdated){
+  boolean outChanged=UsbExclusive.oversampleMode(this)!=UsbExclusive.OVERSAMPLE_2X
+   || UsbExclusive.filterMode(this)!=UsbExclusive.FILTER_MIN_PHASE;
+  UsbExclusive.setOversampleMode(this,UsbExclusive.OVERSAMPLE_2X);
+  UsbExclusive.setFilterMode(this,UsbExclusive.FILTER_MIN_PHASE);
+  UsbExclusive.setLoudnessMatch(this,true);
+  UsbExclusive.setUacHwVolume(this,true);
+  UsbExclusive.setIgnoreFocusLoss(this,true);
+  UsbExclusive.setPureFocus(this,true);
+  UsbExclusive.setBtEnhance(this,true);
+  if(service!=null){
+   if(outChanged)service.outputModeChanged();
+   else{service.refreshUacVolume();service.restoreUnityVolume();service.refreshDsp();}
+  }
+  if(onUpdated!=null)onUpdated.run();
+  toast("已一键配好推荐输出与防打扰设置");
+ }
  private void advancedTuningDialog(Runnable onUpdated){
   ScrollView scroll=new ScrollView(this);LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(16),dp(8),dp(16),dp(8));scroll.addView(box);
   final Runnable[] sync=new Runnable[1];
   Runnable notify=()->{if(service!=null)service.refreshDsp();sync[0].run();if(onUpdated!=null)onUpdated.run();};
+
+  int accent=lastUiAccent!=0?lastUiAccent:0xfff0f0f4;
+  int luma=(Color.red(accent)*299+Color.green(accent)*587+Color.blue(accent)*114)/1000;
+  if(luma<145)accent=0xfff0f0f4;
+  Button autoTuneBtn=button("一键自动配好（推荐）",()->applyRecommendedTuning(()->{sync[0].run();if(onUpdated!=null)onUpdated.run();}));
+  autoTuneBtn.setTextColor(0xff0a0a0c);autoTuneBtn.setTextSize(14);
+  autoTuneBtn.setBackground(UiStyle.roundedBg(this,accent,14));
+  box.addView(autoTuneBtn,new LinearLayout.LayoutParams(-1,dp(44)){{setMargins(dp(4),dp(2),dp(4),dp(4));}});
+
+  TextView autoHint=text("",12,0xffa1a1aa);autoHint.setGravity(Gravity.LEFT);autoHint.setLineSpacing(0,1.25f);
+  autoHint.setPadding(dp(6),dp(0),dp(6),dp(6));box.addView(autoHint);
+
+  LinearLayout quickRow=new LinearLayout(this);
+  LinearLayout.LayoutParams qrLp=new LinearLayout.LayoutParams(-1,-2);qrLp.bottomMargin=dp(2);
+  box.addView(quickRow,qrLp);
+  Button pickStyleBtn=button("换一种听感",()->{
+   String[] styles=java.util.Arrays.copyOfRange(HiFiDsp.MASTER_MODE_NAMES,1,HiFiDsp.MASTER_MODE_NAMES.length);
+   int cur=HiFiDsp.activeMasterMode(this)-1;
+   showStyled(new AlertDialog.Builder(this).setTitle("选择一键听感（自动配好全部参数）")
+    .setSingleChoiceItems(styles,cur,(d,w)->{
+     HiFiDsp.applyMasterMode(this,w+1);
+     d.dismiss();notify.run();
+     toast("已切为「"+styles[w]+"」并配好全部参数");
+    }).setNegativeButton("取消",null).create());
+  });
+  Button resetPureBtn=button("恢复纯原声",()->{
+   boolean wasOs=UsbExclusive.oversampleMode(this)!=UsbExclusive.OVERSAMPLE_OFF;
+   HiFiDsp.resetBitPerfect(this);
+   UsbExclusive.setOversampleMode(this,UsbExclusive.OVERSAMPLE_OFF);
+   if(service!=null){if(wasOs)service.outputModeChanged();else service.refreshDsp();}
+   sync[0].run();if(onUpdated!=null)onUpdated.run();
+   toast("已清空全部调音并关闭升频，恢复纯原声");
+  });
+  addButton(quickRow,pickStyleBtn);addButton(quickRow,resetPureBtn);
+  box.addView(hairlineDivider());
 
   Button mbBtn=button("",()->showStyled(new AlertDialog.Builder(this).setTitle("3 段 LR4 母带重制").setSingleChoiceItems(HiFiDsp.MULTIBAND_NAMES,HiFiDsp.load(this).multiband,(d,w)->{HiFiDsp.save(this,HiFiDsp.load(this).withMultiband(w));d.dismiss();notify.run();}).setNegativeButton("取消",null).create()));
   Button holoBtn=button("",()->showStyled(new AlertDialog.Builder(this).setTitle("全息脱塞声场").setSingleChoiceItems(HiFiDsp.HOLO_NAMES,HiFiDsp.load(this).holographic,(d,w)->{HiFiDsp.save(this,HiFiDsp.load(this).withHolographic(w));d.dismiss();notify.run();}).setNegativeButton("取消",null).create()));
@@ -1038,6 +1102,8 @@ public class MainActivity extends Activity {
   bassBar.setOnSeekBarChangeListener(toneListener);vocalBar.setOnSeekBarChangeListener(toneListener);deessBar.setOnSeekBarChangeListener(toneListener);airBar.setOnSeekBarChangeListener(toneListener);balBar.setOnSeekBarChangeListener(toneListener);
   sync[0]=()->{
    HiFiDsp.Config dc=HiFiDsp.load(this);String irName=Convolver.customIrName(this);
+   String profName=HiFiDsp.PROFILE_SHORT[HiFiDsp.activeProfile(this)];
+   autoHint.setText("看不懂下面这些直接点上面就行：自动按「"+profName+"」配好母带、声场、DSEE 泛音、揭纱、防破音与 2x 最小相位升频（保留左右平衡、深夜补偿与已导入 PEQ）。");
    mbBtn.setText("母带重制："+HiFiDsp.MULTIBAND_NAMES[dc.multiband]);
    holoBtn.setText("全息声场："+HiFiDsp.HOLO_NAMES[dc.holographic]);
    dseeBtn.setText("DSEE泛音："+HiFiDsp.DSEE_NAMES[dc.dseeMode]);
@@ -1071,6 +1137,16 @@ public class MainActivity extends Activity {
  private void advancedPlaybackDialog(Runnable onUpdated){
   ScrollView scroll=new ScrollView(this);LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(16),dp(8),dp(16),dp(8));scroll.addView(box);
   final Runnable[] sync=new Runnable[1];
+  int accent=lastUiAccent!=0?lastUiAccent:0xfff0f0f4;
+  int luma=(Color.red(accent)*299+Color.green(accent)*587+Color.blue(accent)*114)/1000;
+  if(luma<145)accent=0xfff0f0f4;
+  Button autoOutBtn=button("一键推荐输出设置",()->applyRecommendedOutput(()->{sync[0].run();if(onUpdated!=null)onUpdated.run();}));
+  autoOutBtn.setTextColor(0xff0a0a0c);autoOutBtn.setTextSize(14);
+  autoOutBtn.setBackground(UiStyle.roundedBg(this,accent,14));
+  box.addView(autoOutBtn,new LinearLayout.LayoutParams(-1,dp(44)){{setMargins(dp(4),dp(2),dp(4),dp(4));}});
+  TextView outHint=text("自动开启 2x 最小相位升频、R128 响度统一、硬件音量直控、后台防抢焦点、纯净焦点与蓝牙增强。",12,0xffa1a1aa);
+  outHint.setGravity(Gravity.LEFT);outHint.setLineSpacing(0,1.25f);outHint.setPadding(dp(6),dp(0),dp(6),dp(4));box.addView(outHint);
+  box.addView(hairlineDivider());
   Button osBtn=button("",()->showStyled(new AlertDialog.Builder(this).setTitle("整数倍软件升频").setSingleChoiceItems(UsbExclusive.OVERSAMPLE_NAMES,UsbExclusive.oversampleMode(this),(d,w)->{UsbExclusive.setOversampleMode(this,w);if(service!=null)service.outputModeChanged();d.dismiss();sync[0].run();if(onUpdated!=null)onUpdated.run();}).setNegativeButton("取消",null).create()));
   Button fltBtn=button("",()->showStyled(new AlertDialog.Builder(this).setTitle("数字重采样滤波器").setSingleChoiceItems(UsbExclusive.FILTER_NAMES,UsbExclusive.filterMode(this),(d,w)->{UsbExclusive.setFilterMode(this,w);if(service!=null && UsbExclusive.oversampleMode(this)>0)service.outputModeChanged();d.dismiss();sync[0].run();if(onUpdated!=null)onUpdated.run();}).setNegativeButton("取消",null).create()));
   Button cacheBtn=button("",()->{
