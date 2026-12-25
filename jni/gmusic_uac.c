@@ -139,7 +139,9 @@ typedef struct {
 
     uint64_t rate_rem;
     uint64_t q16_rem;
-    int need_fade_in;
+    int ramp_len;
+    int fade_in_pos;
+    int fade_out_pos;
     int was_streaming;
 
     atomic_int playing;
@@ -192,40 +194,39 @@ static void release_and_reconnect(int fd, int ifno) {
     ioctl(fd, USBDEVFS_IOCTL, &conn);
 }
 
-/* Click-free micro-ramp (<=256 frames, ~5ms) used ONLY on pause/resume/underrun edges; steady-state PCM is 100% bit-exact untouched. */
-static void ramp_pcm_edge(uint8_t *buf, int frames, int channels, int sub_bytes, int is_float, int fade_out) {
-    if (frames <= 1 || channels <= 0 || sub_bytes < 2 || sub_bytes > 4) return;
-    int n = frames < 256 ? frames : 256;
-    int start = fade_out ? (frames - n) : 0;
+/* Click-free cross-packet ~5ms micro-ramp used ONLY on pause/resume/underrun edges; steady-state PCM is 100% bit-exact untouched. */
+static void apply_pcm_ramp_span(uint8_t *buf, int frames, int channels, int sub_bytes, int is_float, int pos, int total, int fade_out) {
+    if (frames <= 0 || total <= 1 || channels <= 0 || sub_bytes < 2 || sub_bytes > 4) return;
     int fb = channels * sub_bytes;
-    for (int i = 0; i < n; i++) {
-        int f = start + i;
-        int num = fade_out ? (n - 1 - i) : i;
-        uint8_t *fp = buf + (size_t)f * fb;
+    for (int i = 0; i < frames; i++) {
+        int step = pos + i;
+        if (!fade_out && step >= total) break;
+        int num = fade_out ? (step >= total ? 0 : (total - 1 - step)) : step;
+        uint8_t *fp = buf + (size_t)i * fb;
         for (int c = 0; c < channels; c++) {
             uint8_t *sp = fp + (size_t)c * sub_bytes;
             if (is_float && sub_bytes == 4) {
                 union { uint32_t u; float f; } v;
                 v.u = (uint32_t)sp[0] | ((uint32_t)sp[1] << 8) | ((uint32_t)sp[2] << 16) | ((uint32_t)sp[3] << 24);
-                v.f = v.f * ((float)num / (float)n);
+                v.f = v.f * ((float)num / (float)total);
                 sp[0] = (uint8_t)(v.u & 0xffU);
                 sp[1] = (uint8_t)((v.u >> 8) & 0xffU);
                 sp[2] = (uint8_t)((v.u >> 16) & 0xffU);
                 sp[3] = (uint8_t)((v.u >> 24) & 0xffU);
             } else if (sub_bytes == 2) {
                 int16_t s = (int16_t)((uint16_t)sp[0] | ((uint16_t)sp[1] << 8));
-                int32_t scaled = ((int32_t)s * num) / n;
+                int32_t scaled = ((int32_t)s * num) / total;
                 sp[0] = (uint8_t)(scaled & 0xff);
                 sp[1] = (uint8_t)((scaled >> 8) & 0xff);
             } else if (sub_bytes == 3) {
                 int32_t s = (int32_t)sp[0] | ((int32_t)sp[1] << 8) | ((int32_t)(int8_t)sp[2] << 16);
-                int32_t scaled = (int32_t)(((int64_t)s * num) / n);
+                int32_t scaled = (int32_t)(((int64_t)s * num) / total);
                 sp[0] = (uint8_t)(scaled & 0xff);
                 sp[1] = (uint8_t)((scaled >> 8) & 0xff);
                 sp[2] = (uint8_t)((scaled >> 16) & 0xff);
             } else if (sub_bytes == 4) {
                 int32_t s = (int32_t)((uint32_t)sp[0] | ((uint32_t)sp[1] << 8) | ((uint32_t)sp[2] << 16) | ((uint32_t)sp[3] << 24));
-                int32_t scaled = (int32_t)(((int64_t)s * num) / n);
+                int32_t scaled = (int32_t)(((int64_t)s * num) / total);
                 sp[0] = (uint8_t)(scaled & 0xff);
                 sp[1] = (uint8_t)((scaled >> 8) & 0xff);
                 sp[2] = (uint8_t)((scaled >> 16) & 0xff);
@@ -262,6 +263,10 @@ static void fill_out_urb(UacStream *s, struct usbdevfs_urb *urb) {
         int pkt_bytes = frames * fb;
 
         if (is_playing && frames > 0 && s->ring_count > 0) {
+            if (s->fade_out_pos >= 0) {
+                s->fade_in_pos = s->fade_out_pos < s->ramp_len ? (s->ramp_len - 1 - s->fade_out_pos) : 0;
+                s->fade_out_pos = -1;
+            }
             int take = frames < s->ring_count ? frames : s->ring_count;
             int first = s->ring_cap_frames - s->ring_read;
             if (first > take) first = take;
@@ -274,40 +279,53 @@ static void fill_out_urb(UacStream *s, struct usbdevfs_urb *urb) {
             s->ring_count -= take;
             consumed_total += take;
 
-            if (s->need_fade_in && take > 1) {
-                ramp_pcm_edge(dst, take, s->channels, s->sub_bytes, s->is_float, 0);
-                s->need_fade_in = 0;
+            if (s->fade_in_pos < s->ramp_len) {
+                apply_pcm_ramp_span(dst, take, s->channels, s->sub_bytes, s->is_float, s->fade_in_pos, s->ramp_len, 0);
+                s->fade_in_pos += take;
             }
             if (take < frames) {
                 /* Momentary underrun: smooth fade-out tail instead of hard step to zero */
-                if (take > 1) ramp_pcm_edge(dst, take, s->channels, s->sub_bytes, s->is_float, 1);
+                if (take > 1) apply_pcm_ramp_span(dst, take, s->channels, s->sub_bytes, s->is_float, 0, take, 1);
                 memset(dst + (size_t)take * fb, 0, (size_t)(frames - take) * fb);
-                s->need_fade_in = 1;
+                s->fade_in_pos = 0;
+                s->fade_out_pos = -1;
                 atomic_fetch_add(&s->underrun_count, 1LL);
             }
             s->was_streaming = 1;
         } else if (!is_playing && s->was_streaming && frames > 0 && s->ring_count > 0) {
-            /* Smooth ~5ms hardware-edge fade-out on pause so IEMs never hear an abrupt cut */
+            /* Smooth ~5ms cross-packet hardware-edge fade-out on pause so high-sensitivity IEMs never click */
+            if (s->fade_out_pos < 0) s->fade_out_pos = 0;
+            int rem_fade = s->ramp_len - s->fade_out_pos;
             int take = frames < s->ring_count ? frames : s->ring_count;
-            int first = s->ring_cap_frames - s->ring_read;
-            if (first > take) first = take;
-            memcpy(dst, s->ring + (size_t)s->ring_read * fb, (size_t)first * fb);
-            int second = take - first;
-            if (second > 0) memcpy(dst + (size_t)first * fb, s->ring, (size_t)second * fb);
-            s->ring_read = (s->ring_read + take) % s->ring_cap_frames;
-            s->ring_count -= take;
-            consumed_total += take;
-            if (take > 1) ramp_pcm_edge(dst, take, s->channels, s->sub_bytes, s->is_float, 1);
+            if (rem_fade > 0 && take > rem_fade) take = rem_fade;
+            if (rem_fade <= 0) take = 0;
+            if (take > 0) {
+                int first = s->ring_cap_frames - s->ring_read;
+                if (first > take) first = take;
+                memcpy(dst, s->ring + (size_t)s->ring_read * fb, (size_t)first * fb);
+                int second = take - first;
+                if (second > 0) memcpy(dst + (size_t)first * fb, s->ring, (size_t)second * fb);
+                s->ring_read = (s->ring_read + take) % s->ring_cap_frames;
+                s->ring_count -= take;
+                consumed_total += take;
+                apply_pcm_ramp_span(dst, take, s->channels, s->sub_bytes, s->is_float, s->fade_out_pos, s->ramp_len, 1);
+                s->fade_out_pos += take;
+            }
             if (take < frames) memset(dst + (size_t)take * fb, 0, (size_t)(frames - take) * fb);
-            s->was_streaming = 0;
-            s->need_fade_in = 1;
+            if (s->fade_out_pos >= s->ramp_len || s->ring_count == 0) {
+                s->was_streaming = 0;
+                s->fade_out_pos = -1;
+                s->fade_in_pos = 0;
+            }
         } else if (pkt_bytes > 0) {
             if (is_playing && s->was_streaming && s->ring_count == 0) {
                 atomic_fetch_add(&s->underrun_count, 1LL);
-                s->need_fade_in = 1;
+                s->fade_in_pos = 0;
+                s->fade_out_pos = -1;
             } else if (!is_playing) {
                 s->was_streaming = 0;
-                s->need_fade_in = 1;
+                s->fade_in_pos = 0;
+                s->fade_out_pos = -1;
             }
             memset(dst, 0, (size_t)pkt_bytes);
         }
@@ -470,9 +488,17 @@ static void *uac_iso_worker(void *arg) {
             continue;
         }
         consec_err = 0;
-        if (reaped == NULL || atomic_load(&s->stopping)) continue;
+        if (reaped == NULL) continue;
 
         uintptr_t tag = (uintptr_t)reaped->usercontext;
+        if (atomic_load(&s->stopping)) {
+            if (tag >= FB_TAG_BASE && tag < FB_TAG_BASE + NUM_FB_URBS) {
+                atomic_store(&s->fb_submitted[(int)(tag - FB_TAG_BASE)], 0);
+            } else if (tag >= 1 && tag <= NUM_OUT_URBS) {
+                atomic_store(&s->out_submitted[(int)(tag - 1)], 0);
+            }
+            continue;
+        }
         if (tag >= FB_TAG_BASE && tag < FB_TAG_BASE + NUM_FB_URBS) {
             handle_feedback_urb(s, (int)(tag - FB_TAG_BASE));
         } else if (tag >= 1 && tag <= NUM_OUT_URBS) {
@@ -569,6 +595,11 @@ JNIEXPORT jlong JNICALL Java_cn_pulse_player_UsbDacDriver_nativeOpen(
     s->packets_per_sec = packetsPerSec;
     s->fb_base_hz = fbBaseHz >= 1000 ? fbBaseHz : packetsPerSec;
     s->pkts_per_urb = packetsPerSec >= 4000 ? 32 : 8;
+    s->ramp_len = sampleRate / 200; /* ~5ms smooth cross-packet ramp */
+    if (s->ramp_len < 64) s->ramp_len = 64;
+    if (s->ramp_len > 1024) s->ramp_len = 1024;
+    s->fade_in_pos = 0;
+    s->fade_out_pos = -1;
     /* 1.8-second anti-stutter ring buffer so screen-off CPU sleep/GC or network hiccups never underrun */
     s->ring_cap_frames = (int)(((int64_t)sampleRate * 9) / 5);
     if (s->ring_cap_frames < 44100) s->ring_cap_frames = 44100;
@@ -686,7 +717,8 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeFlush(JNIEnv *env
     s->ring_write = 0;
     s->ring_count = 0;
     s->was_streaming = 0;
-    s->need_fade_in = 1;
+    s->fade_in_pos = 0;
+    s->fade_out_pos = -1;
     atomic_store(&s->played_frames, 0LL);
     pthread_mutex_unlock(&s->ring_lock);
 }
@@ -735,6 +767,13 @@ JNIEXPORT jint JNICALL Java_cn_pulse_player_UsbDacDriver_nativeStatus(JNIEnv *en
     return s->nominal_rate;
 }
 
+static int count_submitted_urbs(UacStream *s) {
+    int n = 0;
+    for (int i = 0; i < NUM_OUT_URBS; i++) if (atomic_load(&s->out_submitted[i])) n++;
+    for (int i = 0; i < NUM_FB_URBS; i++) if (atomic_load(&s->fb_submitted[i])) n++;
+    return n;
+}
+
 JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeClose(JNIEnv *env, jclass cls, jlong handle) {
     (void)env; (void)cls;
     UacStream *s = (UacStream *)(uintptr_t)handle;
@@ -752,8 +791,23 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeClose(JNIEnv *env
     if (s->thread_started) {
         pthread_join(s->thread, NULL);
     }
-    struct usbdevfs_urb *reaped = NULL;
-    while (ioctl(s->fd, USBDEVFS_REAPURBNDELAY, &reaped) == 0 && reaped != NULL) {}
+    /* Wait briefly so asynchronous kernel URB discards finish reaping before free() and SETINTERFACE(0). */
+    for (int tries = 0; tries < 120 && count_submitted_urbs(s) > 0; tries++) {
+        struct usbdevfs_urb *reaped = NULL;
+        while (ioctl(s->fd, USBDEVFS_REAPURBNDELAY, &reaped) == 0 && reaped != NULL) {
+            uintptr_t tag = (uintptr_t)reaped->usercontext;
+            if (tag >= FB_TAG_BASE && tag < FB_TAG_BASE + NUM_FB_URBS) {
+                atomic_store(&s->fb_submitted[(int)(tag - FB_TAG_BASE)], 0);
+            } else if (tag >= 1 && tag <= NUM_OUT_URBS) {
+                atomic_store(&s->out_submitted[(int)(tag - 1)], 0);
+            }
+        }
+        int err = GM_ERRNO;
+        if (count_submitted_urbs(s) <= 0) break;
+        if (err == GM_ENODEV || err == GM_ESHUTDOWN) break;
+        struct gmusic_timespec ts = { 0, 1000000L };
+        nanosleep(&ts, NULL);
+    }
     for (int i = 0; i < NUM_OUT_URBS; i++) { free(s->out_urbs[i]); free(s->out_bufs[i]); }
     for (int i = 0; i < NUM_FB_URBS; i++) { free(s->fb_urbs[i]); free(s->fb_bufs[i]); }
     free(s->ring);

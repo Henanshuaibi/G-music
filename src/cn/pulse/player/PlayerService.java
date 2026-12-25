@@ -39,7 +39,7 @@ public class PlayerService extends Service {
  private int savedPosition=0,savedDuration=0,seekTarget=0,autoRecoverCount=0;
  private long stablePlaySinceElapsed=0L;
  private String activeResolveKey="";
- private final Runnable checkpoint=new Runnable(){public void run(){if(playing()){if(autoRecoverCount>0 && stablePlaySinceElapsed>0L && SystemClock.elapsedRealtime()-stablePlaySinceElapsed>=60000L)autoRecoverCount=0;savePlayback();preProbeNext();main.postDelayed(this,5000);}}};
+ private final Runnable checkpoint=new Runnable(){public void run(){if(playing()){if(autoRecoverCount>0 && stablePlaySinceElapsed>0L && SystemClock.elapsedRealtime()-stablePlaySinceElapsed>=60000L)autoRecoverCount=0;syncPowerLocks();savePlayback();preProbeNext();main.postDelayed(this,5000);}}};
  public class LocalBinder extends Binder {public PlayerService get(){return PlayerService.this;}}
  public IBinder onBind(Intent i){return new LocalBinder();}
  private final BroadcastReceiver noisy=new BroadcastReceiver(){public void onReceive(Context c,Intent i){if(uacOpening || (uacSession!=null && uacSession.healthy()))return;pauseWithReason("耳机/蓝牙断开广播");}};
@@ -57,7 +57,7 @@ public class PlayerService extends Service {
   IntentFilter uf=new IntentFilter(UsbDacDriver.ACTION_USB_PERMISSION);
   uf.addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED);
   uf.addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED);
-  if(Build.VERSION.SDK_INT>=33)registerReceiver(usbReceiver,uf,Context.RECEIVER_EXPORTED);else registerReceiver(usbReceiver,uf);
+  if(Build.VERSION.SDK_INT>=33)registerReceiver(usbReceiver,uf,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(usbReceiver,uf);
   hadUsbOutput=UsbExclusive.hasUsbOutput(audio);
   hadExternalAudio=hasAnyExternalOutput(audio);
   syncProfileForCurrentOutput();
@@ -105,6 +105,19 @@ public class PlayerService extends Service {
     public void failed(){
      if(ticket!=generation)return;
      int at=position();
+     if(audio!=null && uacSession!=null && !uacSession.healthy()){
+      android.hardware.usb.UsbManager um=(android.hardware.usb.UsbManager)getSystemService(USB_SERVICE);
+      if(UsbDacDriver.findDac(um)==null){
+       if(playWhenReady)pauseWithReason("USB 解码器已断开");
+       parkPlayer(at);
+       closeUacSession(false);UsbExclusive.clear(audio);
+       syncProfileForCurrentOutput();
+       usbStatus="USB 解码器已拔出，已自动暂停保护";
+       status="USB 解码器已拔出，已自动暂停保护";
+       update();
+       return;
+      }
+     }
      if(audio!=null && ready && playWhenReady && autoRecoverCount<5){
       autoRecoverCount++;
       final int attempt=autoRecoverCount;
@@ -174,7 +187,7 @@ public class PlayerService extends Service {
          if(ticket!=generation || player!=target)return;
          crossSourceFallback=true;activeResolveKey=fbKey;
          if(audio!=null)android.widget.Toast.makeText(PlayerService.this,"当前未连油管，已自动切 B站音源播放",android.widget.Toast.LENGTH_SHORT).show();
-         setSource(ticket,target,bres.media,BiliClient.headers(),bres.bitrateKbps,bres.backupUrls);
+         setSource(ticket,target,bres.media,BiliClient.mediaHeaders(),bres.bitrateKbps,bres.backupUrls);
         });
         return;
        }
@@ -205,7 +218,7 @@ public class PlayerService extends Service {
       if(current()!=null)activeResolveKey=current().url;
       if(result.pic!=null && !result.pic.isEmpty() && current()!=null)CoverArt.rememberCoverUrl(PlayerService.this,current().url,result.pic);
       reloadLyrics();reloadCover();
-      setSource(ticket,target,result.media,BiliClient.headers(),result.bitrateKbps,result.backupUrls);
+      setSource(ticket,target,result.media,BiliClient.mediaHeaders(),result.bitrateKbps,result.backupUrls);
      });
     }catch(Exception biliErr){
      String q=YtClient.crossSourceQuery(curTrack);
@@ -265,6 +278,7 @@ public class PlayerService extends Service {
   HiResPlayer hp=new HiResPlayer(this,listener,(spec,note)->{if(ticket!=generation)return;sourceSpec=spec;engineNote=note;update();});
   hp.setGaplessCallback((next,spec,note)->onGaplessAdvanced(ticket,next,spec,note));
   hp.setSleepGain(currentSleepGain);
+  hp.setAnalysisActive(!analysisOwners.isEmpty());
   return hp;
  }
  private void onGaplessAdvanced(int ticket,HiResPlayer.GaplessNext next,UsbExclusive.SourceSpec spec,String note){
@@ -283,7 +297,9 @@ public class PlayerService extends Service {
   activeResolveKey=t.url;
   sourceSpec=spec!=null?spec:UsbExclusive.SourceSpec.UNKNOWN;
   engineNote=note==null?"":note;
-  preProbedKey="";clearPrePicked();releaseAnalysis();
+  preProbedKey="";clearPrePicked();
+  if(analyzer!=null){analyzer.close();analyzer=null;}
+  ((HiResPlayer)player).setAnalysisActive(!analysisOwners.isEmpty());
   currentLyrics=LrcLyrics.EMPTY;lyricsTrackUrl="";
   currentCover=null;coverTrackUrl="";
   reloadLyrics();reloadCover();
@@ -361,7 +377,7 @@ public class PlayerService extends Service {
       }
      }
      if(uac==null){
-      sysTarget=UsbExclusive.prepareOutput(this,audio,source,headers,true,hiRes);
+      sysTarget=UsbExclusive.prepareOutput(this,audio,source,headers,true,hiRes,spec);
       if(msg.isEmpty())msg=sysTarget.status;
      }
     }finally{uacOpening=false;}
@@ -385,6 +401,7 @@ public class PlayerService extends Service {
       hp.setBitrateHint(bitrateKbps);
       hp.setDspConfig(HiFiDsp.load(this));
       hp.setSleepGain(currentSleepGain);
+      hp.setPreProbedSpec(finalSpec);
       if(chosenUac!=null)hp.setUacSession(chosenUac);else hp.setUsbTarget(chosenSys);
      }
      status="正在载入…";openSource(ticket,target,source,headers);update();
@@ -504,6 +521,10 @@ public class PlayerService extends Service {
   if(old!=null)old.close(releaseToAndroid);
   usbBitPerfectActive=false;syncVolumeRouting();syncUacKeepAlive();
  }
+ private int uacPreMuteVol=45;
+ private void notifyUiListeners(){
+  for(Runnable listener:new ArrayList<>(listeners))listener.run();
+ }
  private void syncVolumeRouting(){
   if(session==null)return;
   UsbDacDriver.Session uac=uacSession;
@@ -516,13 +537,36 @@ public class PlayerService extends Service {
    if(uacVolumeProvider==null || uacVolumeProvider.getMaxVolume()!=maxSteps){
     uacVolumeProvider=new VolumeProvider(VolumeProvider.VOLUME_CONTROL_ABSOLUTE,maxSteps,step){
      public void onSetVolumeTo(int v){setUacVolume(v*delta);}
-     public void onAdjustVolume(int dir){if(dir!=0)setUacVolume(UsbExclusive.uacVolume(PlayerService.this)+(dir>0?delta:-delta));}
+     public void onAdjustVolume(int dir){handleUacVolumeAdjust(dir);}
     };
    }else uacVolumeProvider.setCurrentVolume(step);
    session.setPlaybackToRemote(uacVolumeProvider);
   }else{
    session.setPlaybackToLocal(UsbExclusive.MEDIA);
   }
+ }
+ private void handleUacVolumeAdjust(int dir){
+  int cur=UsbExclusive.uacVolume(this);
+  int delta=UsbExclusive.uacUltraFineVol(this)?1:2;
+  if(dir==AudioManager.ADJUST_MUTE){
+   if(cur>0)uacPreMuteVol=cur;
+   setUacVolume(0);
+  }else if(dir==AudioManager.ADJUST_UNMUTE){
+   if(cur<=0)setUacVolume(Math.max(delta,uacPreMuteVol));
+  }else if(dir==AudioManager.ADJUST_TOGGLE_MUTE){
+   if(cur>0){uacPreMuteVol=cur;setUacVolume(0);}
+   else setUacVolume(Math.max(delta,uacPreMuteVol));
+  }else if(dir>0){
+   setUacVolume(cur+delta);
+  }else if(dir<0){
+   setUacVolume(cur-delta);
+  }
+ }
+ public boolean adjustUacVolumeByKey(int dir){
+  UsbDacDriver.Session uac=uacSession;
+  if(uac==null || !uac.healthy() || dir==0)return false;
+  handleUacVolumeAdjust(dir>0?AudioManager.ADJUST_RAISE:AudioManager.ADJUST_LOWER);
+  return true;
  }
  public void rebuildVolumeRouting(){
   uacVolumeProvider=null;
@@ -531,6 +575,11 @@ public class PlayerService extends Service {
  }
  public void setUacVolume(int percent){
   int clamped=Math.max(0,Math.min(100,percent));
+  int prev=UsbExclusive.uacVolume(this);
+  if(clamped==prev && pendingUacVol.get()<0){
+   notifyUiListeners();
+   return;
+  }
   UsbExclusive.setUacVolume(this,clamped);
   boolean ultra=UsbExclusive.uacUltraFineVol(this);
   if(uacVolumeProvider!=null)uacVolumeProvider.setCurrentVolume(ultra?clamped:(clamped+1)/2);
@@ -556,17 +605,18 @@ public class PlayerService extends Service {
       final float sw=(curUac!=null && curUac.healthy())?curUac.applyVolume(latest,UsbExclusive.uacHwVolume(this)):UsbExclusive.uacGain(latest);
       main.post(()->{
        if(player instanceof HiResPlayer)((HiResPlayer)player).setUacGain(sw);
-       update();
+       notifyUiListeners();
       });
+      try{Thread.sleep(40L);}catch(InterruptedException ignored){Thread.currentThread().interrupt();break;}
       latest=pendingUacVol.getAndSet(-1);
      }
     });
    }
    if(!useHw && player instanceof HiResPlayer)((HiResPlayer)player).setUacGain(UsbExclusive.uacGain(percent));
-   update();
+   notifyUiListeners();
   }else{
    if(player instanceof HiResPlayer)((HiResPlayer)player).setUacGain(UsbExclusive.uacGain(percent));
-   update();
+   notifyUiListeners();
   }
  }
  public UsbDacDriver.Session activeUacSession(){return uacSession;}
@@ -824,9 +874,10 @@ public class PlayerService extends Service {
     try{
      BiliClient.Result res=BiliClient.open(nextUrl.substring(5));
      if(res.parts.size()==1 && res.media!=null){
-      putPreResolved(nextUrl,new PreResolved(res.media,BiliClient.headers(),res.backupUrls,res.bitrateKbps,res.pic,res,null,120000L));
-      warmNextHttp(res.media,res.backupUrls,BiliClient.headers(),nextUrl);
-      queueGaplessOnPlayer(genSnap,nextIdx,nextTrack,res.media,BiliClient.headers(),res.backupUrls,res.bitrateKbps);
+      Map<String,String> mh=BiliClient.mediaHeaders();
+      putPreResolved(nextUrl,new PreResolved(res.media,mh,res.backupUrls,res.bitrateKbps,res.pic,res,null,120000L));
+      warmNextHttp(res.media,res.backupUrls,mh,nextUrl);
+      queueGaplessOnPlayer(genSnap,nextIdx,nextTrack,res.media,mh,res.backupUrls,res.bitrateKbps);
      }
     }catch(Exception ignored){}
    });
@@ -849,6 +900,13 @@ public class PlayerService extends Service {
   warmNextHttp(nextUrl,Collections.emptyList(),Collections.emptyMap(),nextUrl);
   queueGaplessOnPlayer(genSnap,nextIdx,nextTrack,nextUrl,Collections.emptyMap(),Collections.emptyList(),0);
   resolver.execute(()->{UsbExclusive.SourceSpec s=UsbExclusive.probe(this,nextUrl,Collections.emptyMap());if(s!=UsbExclusive.SourceSpec.UNKNOWN){preProbedUrl=nextUrl;preProbedSpec=s;}});
+ }
+
+ public void clearResolvedStreamCaches(){
+  synchronized(preResolvedCache){preResolvedCache.clear();}
+  closeWarmedHttp();
+  clearPlayerGapless();
+  preProbedKey="";preProbedUrl="";preProbedSpec=UsbExclusive.SourceSpec.UNKNOWN;
  }
 
  public String usbStatus(){return usbStatus;}
@@ -887,7 +945,7 @@ public class PlayerService extends Service {
    String newMedia=null;List<String> newBackups=Collections.emptyList();Map<String,String> newHeaders=Collections.emptyMap();
    if(key.startsWith("bili:")){
     BiliClient.Result res=BiliClient.open(key.substring(5));
-    newMedia=res.media;newBackups=res.backupUrls;newHeaders=BiliClient.headers();
+    newMedia=res.media;newBackups=res.backupUrls;newHeaders=BiliClient.mediaHeaders();
    }else if(key.startsWith("yt:")){
     YtClient.Result res=YtClient.open(key);
     newMedia=res.media;newHeaders=res.headers;
@@ -966,11 +1024,33 @@ public class PlayerService extends Service {
  }
  // A short grace period lets portrait and landscape share the warmed decoder.
  // Each surface releases its own token; a late detach cannot close another surface's decoder.
- public void retainAnalysis(Object owner){analysisOwners.add(owner);main.removeCallbacks(releaseIdleAnalysis);}
+ public void retainAnalysis(Object owner){
+  analysisOwners.add(owner);main.removeCallbacks(releaseIdleAnalysis);
+  if(player instanceof HiResPlayer)((HiResPlayer)player).setAnalysisActive(true);
+ }
  public void releaseAnalysis(Object owner){if(analysisOwners.remove(owner) && analysisOwners.isEmpty())main.postDelayed(releaseIdleAnalysis,1500);}
- public boolean analysisFrame(AudioReaction reaction,long now){if(!ready || mediaSource==null || analysisOwners.isEmpty())return false;if(analyzer==null)analyzer=new PcmAnalyzer(this,mediaSource,new HashMap<>(mediaHeaders),position());return analyzer.feed(position(),reaction,now);}
- public String analysisStatus(){return analyzer==null?"等待播放音频":analyzer.status();}
- public void releaseAnalysis(){main.removeCallbacks(releaseIdleAnalysis);if(analyzer!=null){analyzer.close();analyzer=null;}}
+ public boolean analysisFrame(AudioReaction reaction,long now){
+  if(!ready || mediaSource==null || analysisOwners.isEmpty())return false;
+  if(player instanceof HiResPlayer){
+   HiResPlayer hp=(HiResPlayer)player;
+   if(!hp.isUsingFallback()){
+    if(analyzer!=null){analyzer.close();analyzer=null;}
+    hp.setAnalysisActive(true);
+    return hp.feedAnalysis(reaction,now);
+   }
+  }
+  if(analyzer==null)analyzer=new PcmAnalyzer(this,mediaSource,new HashMap<>(mediaHeaders),position());
+  return analyzer.feed(position(),reaction,now);
+ }
+ public String analysisStatus(){
+  if(player instanceof HiResPlayer && !((HiResPlayer)player).isUsingFallback())return ((HiResPlayer)player).liveAnalysisStatus();
+  return analyzer==null?"等待播放音频":analyzer.status();
+ }
+ public void releaseAnalysis(){
+  main.removeCallbacks(releaseIdleAnalysis);
+  if(player instanceof HiResPlayer)((HiResPlayer)player).setAnalysisActive(false);
+  if(analyzer!=null){analyzer.close();analyzer=null;}
+ }
  public void addListener(Runnable listener){listeners.add(listener);}
  public void removeListener(Runnable listener){listeners.remove(listener);}
  // Queue order and bookmark share one transaction so duplicate occurrences restore exactly.
@@ -1020,25 +1100,39 @@ public class PlayerService extends Service {
   if(deletedId!=null && !deletedId.isEmpty())CloudAccount.recordPlaylistDeleted(this,deletedId,System.currentTimeMillis());
   scheduleCloudSync();
  }
+ public void notifyPlaylistTrackChanged(String playlistId,String trackUrl,boolean present){
+  if(audio==null)return;
+  if(playlistId!=null && !playlistId.isEmpty() && trackUrl!=null && !trackUrl.isEmpty()){
+   CloudAccount.recordPlaylistTrackOp(this,playlistId,trackUrl,present,System.currentTimeMillis());
+  }
+  scheduleCloudSync();
+ }
+ public void notifyPlaylistTracksAdded(String playlistId,List<Track> addedTracks){
+  if(audio==null)return;
+  if(playlistId!=null && !playlistId.isEmpty() && addedTracks!=null && !addedTracks.isEmpty()){
+   CloudAccount.recordPlaylistTrackOpsBatch(this,playlistId,addedTracks,System.currentTimeMillis());
+  }
+  scheduleCloudSync();
+ }
  public void syncCloudAccount(SyncCallback cb){
   if(!CloudAccount.isLoggedIn(this)){if(cb!=null)cb.done(false,"请先登录云同步账号");return;}
   if(cloudSyncing){if(cb!=null)cb.done(false,"正在同步中，请稍候");return;}
   cloudSyncing=true;musicStores();
   final String user=CloudAccount.username(this),pass=CloudAccount.password(this);
   final String davUrl=CloudAccount.webdavUrl(this),davUser=CloudAccount.webdavUser(this),davPass=CloudAccount.webdavPass(this);
-  final CloudAccount.Snapshot snap=new CloudAccount.Snapshot(favorites.oldestFirst(),CloudAccount.loadFavOps(this),playlists.list(),CloudAccount.loadPlaylistDeleted(this),playbackMode,VisualSettings.load(this));
+  final CloudAccount.Snapshot snap=new CloudAccount.Snapshot(favorites.oldestFirst(),CloudAccount.loadFavOps(this),playlists.list(),CloudAccount.loadPlaylistDeleted(this),CloudAccount.loadPlaylistTrackOps(this),playbackMode,VisualSettings.load(this));
   cloudExec.execute(()->{
    try{
     CloudAccount.SyncResult res=CloudAccount.performSync(user,pass,davUrl,davUser,davPass,snap);
     final JSONObject remoteMergedJson=new JSONObject(CloudAccount.encodeSnapshotJson(res.merged));
     main.post(()->{
      try{
-      CloudAccount.Snapshot latestLocal=new CloudAccount.Snapshot(favorites.oldestFirst(),CloudAccount.loadFavOps(this),playlists.list(),CloudAccount.loadPlaylistDeleted(this),playbackMode,VisualSettings.load(this));
+      CloudAccount.Snapshot latestLocal=new CloudAccount.Snapshot(favorites.oldestFirst(),CloudAccount.loadFavOps(this),playlists.list(),CloudAccount.loadPlaylistDeleted(this),CloudAccount.loadPlaylistTrackOps(this),playbackMode,VisualSettings.load(this));
       CloudAccount.Snapshot finalSnap=CloudAccount.mergeSnapshots(latestLocal,remoteMergedJson);
       favorites.replaceAll(finalSnap.favoritesOldestFirst);
       playlists.replaceAll(finalSnap.playlists);
       String summary=finalSnap.favoritesOldestFirst.size()+" 首喜欢 · "+finalSnap.playlists.size()+" 个歌单";
-      CloudAccount.saveSyncState(this,finalSnap.favOps,finalSnap.playlistDeleted,System.currentTimeMillis(),summary);
+      CloudAccount.saveSyncState(this,finalSnap.favOps,finalSnap.playlistDeleted,finalSnap.playlistTrackOps,System.currentTimeMillis(),summary);
       lastAutoSyncElapsed=SystemClock.elapsedRealtime();
       update();
       if(cb!=null)cb.done(true,(res.createdNew?"已创建加密云账号并上传：":"双向同步完成：")+summary);
@@ -1252,7 +1346,10 @@ public class PlayerService extends Service {
  }
  void syncPowerLocks(){
   boolean keepCpu=playWhenReady && (loading || ready);
-  Track cur=current();boolean isNet=keepCpu && ((mediaSource!=null && mediaSource.startsWith("https://"))||(cur!=null && (cur.url.startsWith("https://")||cur.url.startsWith("bili:")||cur.url.startsWith("bili-link:")||cur.url.startsWith("yt:")||cur.url.startsWith("auto:"))));
+  Track cur=current();
+  boolean remoteTrack=cur!=null && (cur.url.startsWith("https://")||cur.url.startsWith("bili:")||cur.url.startsWith("bili-link:")||cur.url.startsWith("yt:")||cur.url.startsWith("auto:"));
+  boolean streamActive=(mediaSource!=null && mediaSource.startsWith("https://")) && (!(player instanceof HiResPlayer) || ((HiResPlayer)player).isNetworkStreamingActive());
+  boolean isNet=keepCpu && (streamActive || (loading && remoteTrack));
   try{if(cpuWakeLock!=null){if(keepCpu){if(!cpuWakeLock.isHeld())cpuWakeLock.acquire();}else if(cpuWakeLock.isHeld())cpuWakeLock.release();}}catch(RuntimeException ignored){}
   try{if(netWifiLock!=null){if(isNet){if(!netWifiLock.isHeld())netWifiLock.acquire();}else if(netWifiLock.isHeld())netWifiLock.release();}}catch(RuntimeException ignored){}
   syncUacKeepAlive();

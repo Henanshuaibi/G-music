@@ -116,8 +116,83 @@ public final class LrcLyrics {
   if(c==null || trackUrl==null)return "";
   return c.getSharedPreferences("lyrics",0).getString(trackUrl,"");
  }
+ private static final int MAX_LYRIC_CACHE_FILES=250;
+ private static final Object LYRIC_CACHE_LOCK=new Object();
+
+ private static File lyricCacheDir(Context c){return new File(c.getCacheDir(),"lyrics");}
+
+ static String lyricCacheFileName(String trackUrl){
+  try{
+   byte[] d=java.security.MessageDigest.getInstance("SHA-256").digest(trackUrl.getBytes(StandardCharsets.UTF_8));
+   StringBuilder sb=new StringBuilder(36);
+   for(int i=0;i<16;i++)sb.append(String.format(Locale.US,"%02x",d[i]&0xff));
+   return sb.append(".lrc").toString();
+  }catch(Exception e){
+   return Integer.toHexString(trackUrl.hashCode())+".lrc";
+  }
+ }
+
+ static String readCacheFile(File dir,String trackUrl){
+  if(dir==null || trackUrl==null || trackUrl.isEmpty())return "";
+  synchronized(LYRIC_CACHE_LOCK){
+   File f=new File(dir,lyricCacheFileName(trackUrl));
+   if(!f.isFile() || f.length()<=0 || f.length()>512*1024)return "";
+   try{
+    byte[] raw=new byte[(int)f.length()];
+    try(FileInputStream in=new FileInputStream(f)){
+     int off=0,r;
+     while(off<raw.length && (r=in.read(raw,off,raw.length-off))>0)off+=r;
+     if(off<=0)return "";
+     f.setLastModified(System.currentTimeMillis());
+     return new String(raw,0,off,StandardCharsets.UTF_8);
+    }
+   }catch(Exception ignored){return "";}
+  }
+ }
+
+ static void writeCacheFile(File dir,String trackUrl,String raw,int maxFiles){
+  if(dir==null || trackUrl==null || trackUrl.isEmpty() || raw==null || raw.trim().isEmpty())return;
+  synchronized(LYRIC_CACHE_LOCK){
+   if(!dir.exists() && !dir.mkdirs())return;
+   String name=lyricCacheFileName(trackUrl);
+   File dst=new File(dir,name);
+   File tmp=new File(dir,name+".tmp");
+   try(FileOutputStream out=new FileOutputStream(tmp)){
+    out.write(raw.getBytes(StandardCharsets.UTF_8));
+   }catch(Exception e){tmp.delete();return;}
+   if(dst.exists())dst.delete();
+   if(!tmp.renameTo(dst)){tmp.delete();return;}
+   dst.setLastModified(System.currentTimeMillis());
+   evictLyricCache(dir,Math.max(1,maxFiles));
+  }
+ }
+
+ static void deleteCacheFile(File dir,String trackUrl){
+  if(dir==null || trackUrl==null || trackUrl.isEmpty())return;
+  synchronized(LYRIC_CACHE_LOCK){
+   File f=new File(dir,lyricCacheFileName(trackUrl));
+   if(f.exists())f.delete();
+  }
+ }
+
+ private static void evictLyricCache(File dir,int maxFiles){
+  File[] all=dir.listFiles();
+  if(all==null || all.length<=maxFiles)return;
+  ArrayList<File> lrcs=new ArrayList<>();
+  for(File f:all){
+   if(!f.isFile())continue;
+   if(f.getName().endsWith(".tmp")){f.delete();continue;}
+   if(f.getName().endsWith(".lrc"))lrcs.add(f);
+  }
+  if(lrcs.size()<=maxFiles)return;
+  Collections.sort(lrcs,(a,b)->Long.compare(a.lastModified(),b.lastModified()));
+  int drop=lrcs.size()-maxFiles;
+  for(int i=0;i<drop;i++)lrcs.get(i).delete();
+ }
+
  public static void clearCache(Context c,String trackUrl){
   if(c==null || trackUrl==null || trackUrl.isEmpty())return;
+  deleteCacheFile(lyricCacheDir(c),trackUrl);
   c.getSharedPreferences("lyrics_cache",0).edit().remove(trackUrl).remove(CACHE_PREFIX+trackUrl).apply();
  }
 
@@ -247,7 +322,17 @@ public final class LrcLyrics {
     if(!e.isEmpty())return new Loaded(e,"本地内嵌歌词");
    }
    if(context!=null){
-    String cached=context.getSharedPreferences("lyrics_cache",0).getString(CACHE_PREFIX+track.url,"");
+    File cDir=lyricCacheDir(context);
+    String cached=readCacheFile(cDir,track.url);
+    if(cached.trim().isEmpty()){
+     SharedPreferences legacy=context.getSharedPreferences("lyrics_cache",0);
+     String leg=legacy.getString(CACHE_PREFIX+track.url,"");
+     if(!leg.trim().isEmpty()){
+      cached=leg;
+      writeCacheFile(cDir,track.url,leg,MAX_LYRIC_CACHE_FILES);
+      legacy.edit().remove(CACHE_PREFIX+track.url).remove(track.url).apply();
+     }
+    }
     if(!cached.trim().isEmpty()){
      LrcLyrics cc=parse(cached);
      if(!cc.isEmpty())return new Loaded(cc,"已缓存同步歌词");
@@ -319,14 +404,7 @@ public final class LrcLyrics {
 
  private static void cacheLyric(Context context,String trackUrl,String raw){
   if(context==null || trackUrl==null || raw==null || raw.trim().isEmpty())return;
-  SharedPreferences cp=context.getSharedPreferences("lyrics_cache",0);
-  Map<String,?> all=cp.getAll();
-  SharedPreferences.Editor ed=cp.edit();
-  if(all.size()>250){
-   int drop=all.size()/2;
-   for(String k:all.keySet()){if(drop--<=0)break;ed.remove(k);}
-  }
-  ed.putString(CACHE_PREFIX+trackUrl,raw).apply();
+  writeCacheFile(lyricCacheDir(context),trackUrl,raw,MAX_LYRIC_CACHE_FILES);
  }
 
  /** Interactive manual search across NetEase Cloud (China direct) + LRCLIB in parallel. */

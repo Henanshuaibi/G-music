@@ -48,24 +48,29 @@ public final class MasteringEngine {
   fillSinc6(TP_K25,0.25);fillSinc6(TP_K50,0.50);fillSinc6(TP_K75,0.75);
  }
 
- /** Zero-allocation 39-tap polyphase Half-Band 2x oversampler & anti-aliasing decimator (10 MAC/sample per channel). */
+ /** Zero-allocation 39-tap polyphase Half-Band 2x oversampler & anti-aliasing decimator (10 MAC/sample per channel, ring-buffered). */
  private static final class HalfBand2x {
-  final double[] up=new double[20];
-  final double[] dn=new double[39];
-  void reset(){Arrays.fill(up,0.0);Arrays.fill(dn,0.0);}
+  final double[] up=new double[32];
+  final double[] dn=new double[64];
+  int upIdx=0,dnIdx=0;
+  void reset(){Arrays.fill(up,0.0);Arrays.fill(dn,0.0);upIdx=0;dnIdx=0;}
   double upStep0(double x){
-   for(int i=19;i>0;i--)up[i]=up[i-1];
-   up[0]=x;
+   int p=(upIdx+1)&31;
+   upIdx=p;
+   up[p]=x;
    double acc=0.0;
-   for(int m=0;m<10;m++)acc+=HB[m]*(up[9-m]+up[10+m]);
+   for(int m=0;m<10;m++)acc+=HB[m]*(up[(p-9+m)&31]+up[(p-10-m)&31]);
    return 2.0*acc;
   }
-  double upStep1(){return up[9];}
+  double upStep1(){return up[(upIdx-9)&31];}
   double downStep(double v0,double v1){
-   for(int i=38;i>=2;i--)dn[i]=dn[i-2];
-   dn[1]=v0;dn[0]=v1;
-   double acc=0.5*dn[19];
-   for(int m=0;m<10;m++){int d=m*2+1;acc+=HB[m]*(dn[19-d]+dn[19+d]);}
+   int p1=(dnIdx+1)&63;
+   dn[p1]=v0;
+   int p0=(p1+1)&63;
+   dn[p0]=v1;
+   dnIdx=p0;
+   double acc=0.5*dn[(p0-19)&63];
+   for(int m=0;m<10;m++){int d=m*2+1;acc+=HB[m]*(dn[(p0-19+d)&63]+dn[(p0-19-d)&63]);}
    return acc;
   }
  }
@@ -145,8 +150,9 @@ public final class MasteringEngine {
  private int laLen=144,laIdx=0;
  private double[] laBufL=new double[144],laBufR=new double[144];
  private double[] dqVal=new double[256];
- private int[] dqIdx=new int[256];
- private int dqHead=0,dqTail=0,dqMask=255,sampleCounter=0;
+ private long[] dqIdx=new long[256];
+ private int dqHead=0,dqTail=0,dqMask=255;
+ private long sampleCounter=0L;
  private final double[] tpHistL=new double[6],tpHistR=new double[6];
  private final double[] outTpHistL=new double[6],outTpHistR=new double[6];
  private double limGain=1.0,slowLimGain=1.0,limAtt=0.04,slowAtt=0.002,limRelFast=0.0012,limRelSlow=0.00013;
@@ -167,9 +173,9 @@ public final class MasteringEngine {
   attMid=1.0-Math.exp(-1.0/(fs*0.006));relMid=1.0-Math.exp(-1.0/(fs*0.075));
   attHigh=1.0-Math.exp(-1.0/(fs*0.003));relHigh=1.0-Math.exp(-1.0/(fs*0.045));
 
-  // Holographic filters
-  vocalRelL1.peaking(fs,1850.0,0.95,1.3);
-  vocalRelL2.peaking(fs,1850.0,0.95,2.2);
+  // Holographic filters (2550Hz clean vocal articulation instead of nasal 1850Hz honk)
+  vocalRelL1.peaking(fs,2550.0,1.25,0.7);
+  vocalRelL2.peaking(fs,2550.0,1.25,1.2);
   sideAp1.setFreq(fs,380.0);
   sideAp2.setFreq(fs,1950.0);
   holoSubAlpha=1.0-Math.exp(-2.0*Math.PI*140.0/fs);
@@ -197,7 +203,7 @@ public final class MasteringEngine {
   laLen=Math.max(32,Math.min(512,(int)Math.round(fs*0.003)));
   int cap=1;while(cap<laLen*2)cap<<=1;
   laBufL=new double[laLen];laBufR=new double[laLen];
-  dqVal=new double[cap];dqIdx=new int[cap];dqMask=cap-1;
+  dqVal=new double[cap];dqIdx=new long[cap];dqMask=cap-1;
   limAtt=1.0-Math.exp(-6.2/laLen);
   slowAtt=1.0-Math.exp(-1.0/(fs*0.014));
   limRelFast=1.0-Math.exp(-1.0/(fs*0.018));
@@ -220,7 +226,7 @@ public final class MasteringEngine {
   Arrays.fill(laBufL,0.0);Arrays.fill(laBufR,0.0);
   Arrays.fill(tpHistL,0.0);Arrays.fill(tpHistR,0.0);
   Arrays.fill(outTpHistL,0.0);Arrays.fill(outTpHistR,0.0);
-  laIdx=0;dqHead=0;dqTail=0;sampleCounter=0;limGain=1.0;slowLimGain=1.0;limEngagedNow=false;
+  laIdx=0;dqHead=0;dqTail=0;sampleCounter=0L;limGain=1.0;slowLimGain=1.0;limEngagedNow=false;
   resetTelemetry();
  }
 
@@ -235,15 +241,16 @@ public final class MasteringEngine {
  public double lossyCutoffScore(){return dLossyCutoff;}
 
  public int lookaheadFrames(){return laLen;}
+ void setSampleCounterForTest(long v){sampleCounter=v;}
 
  /** Pure 3-band LR4 split-and-recombine gain test helper (level 0 = unity flat crossover test). */
  public void processMultiband(double[] lBuf,double[] rBuf,int frames,int level){
   if(frames<=0 || rate<=0)return;
   final boolean unity=(level<=0);
-  final double upMidMax=level==2?1.64:1.38;   // crisp vocal & instrument micro-detail lift
-  final double upHighMax=level==2?1.68:1.40;  // airy reverb tail & crystalline shimmer lift
-  final double upLowMax=level==2?1.14:1.08;   // disciplined sub weight (NEVER lifts bass mud or room boom!)
-  final double downThr=0.28;                  // -11 dBFS gentle mastering glue threshold
+  final double upMidMax=level==2?1.44:1.18;   // clean quiet micro-detail lift without inflating backing clutter
+  final double upHighMax=level==2?1.46:1.20;  // airy reverb tail & crystalline shimmer lift
+  final double upLowMax=level==2?1.06:1.02;   // disciplined sub weight (NEVER lifts bass mud or room boom!)
+  final double downThr=0.42;                  // -7.5 dBFS transparent mastering glue (preserves macro-dynamics)
   for(int i=0;i<frames;i++){
    double l=lBuf[i],r=rBuf[i];
    // Phase-coherent LR4 split: low + mid + high sums with 0.000 dB flat magnitude
@@ -271,9 +278,9 @@ public final class MasteringEngine {
    envMid+=(aM>envMid?attMid:relMid)*(aM-envMid);
    envHigh+=(aH>envHigh?attHigh:relHigh)*(aH-envHigh);
 
-   double gLow=bandMasteringGain(envLow,upLowMax,downThr,0.36);
-   double gMid=bandMasteringGain(envMid,upMidMax,downThr,0.32);
-   double gHi=bandMasteringGain(envHigh,upHighMax,downThr*0.85,0.38);
+   double gLow=bandMasteringGain(envLow,upLowMax,downThr,0.22);
+   double gMid=bandMasteringGain(envMid,upMidMax,downThr,0.20);
+   double gHi=bandMasteringGain(envHigh,upHighMax,downThr*0.90,0.24);
    lBuf[i]=lowL*gLow+midL*gMid+hiL*gHi;
    rBuf[i]=lowR*gLow+midR*gMid+hiR*gHi;
   }
@@ -284,29 +291,29 @@ public final class MasteringEngine {
   if(env<=0.0012)return 1.0;
   double gate=env<0.006?((env-0.0012)/0.0048):1.0;
   double g=1.0;
-  if(env<0.16){
-   // Upward micro-detail lift for quiet/moderate passages (-46 dBFS .. -16 dBFS)
-   double norm=Math.max(0.0,Math.min(1.0,(0.16-env)/0.145));
-   g=1.0+gate*(upMax-1.0)*Math.sqrt(norm);
+  if(env<0.105){
+   // Linear upward micro-detail lift restricted to genuine quiet passages (leaves busy backing instruments un-cluttered!)
+   double norm=Math.max(0.0,Math.min(1.0,(0.105-env)/0.097));
+   g=1.0+gate*(upMax-1.0)*norm;
   }else if(env>downThr){
-   // Gentle downward mastering glue compression above -11 dBFS
+   // Gentle downward mastering glue compression above -7.5 dBFS
    double over=env/downThr;
    g=Math.pow(over,-downSlope);
   }
   return g;
  }
 
- /** Frequency-stratified Holographic Out-of-Head Separation (mono sub <140Hz + zero-comb All-Pass Side + forward vocal relief). */
+ /** Frequency-stratified Holographic Out-of-Head Separation (mono sub <140Hz + zero-comb All-Pass Side + clean vocal presence). */
  public void processHolographic(double[] lBuf,double[] rBuf,int frames,int level){
   if(level<=0 || frames<=0 || rate<=0)return;
-  final double sideWidth=level==2?1.66:1.36;
-  final double airBoost=level==2?0.42:0.22;
-  final double trim=level==2?0.91:0.95;
+  final double sideWidth=level==2?1.44:1.22;
+  final double airBoost=level==2?0.28:0.14;
+  final double trim=level==2?0.94:0.97;
   final Biquad vocEq=level==2?vocalRelL2:vocalRelL1;
   for(int i=0;i<frames;i++){
    double l=lBuf[i],r=rBuf[i];
    double mid=0.5*(l+r),side=0.5*(l-r);
-   // 1. Intimate center vocal presence relief on Mid channel only
+   // 1. Clean center vocal presence articulation on Mid channel only
    double midFocus=vocEq.stepL(mid);
    // 2. Mono-lock sub-bass <140Hz (zeroes out muddy low-frequency Side energy)
    holoSubLp+=holoSubAlpha*(side-holoSubLp);
@@ -331,7 +338,7 @@ public final class MasteringEngine {
  public void processDsee(double[] lBuf,double[] rBuf,int frames,int mode,boolean sourceLossless){
   if(mode<=0 || frames<=0 || rate<40000)return;
   if(mode==1 && sourceLossless)return; // smart mode bypasses true lossless FLAC/WAV
-  final double drive=mode==2?0.36:0.32;
+  final double drive=sourceLossless?0.13:(mode==2?0.34:0.32);
   double cutoff=dLossyCutoff;
   for(int i=0;i<frames;i++){
    double l=lBuf[i],r=rBuf[i];
@@ -456,9 +463,9 @@ public final class MasteringEngine {
    double alignedL=hL[2],alignedR=hR[2];
    double tpRaw=Math.max(evalTruePeak4x(hL),evalTruePeak4x(hR));
    double pk=tpRaw*1.012;
-   int idx=sampleCounter++;
+   long idx=sampleCounter++;
    // Pop expired entries older than lookahead window
-   while(dqHead!=dqTail && dqIdx[dqHead]<=idx-win)dqHead=(dqHead+1)&capMask;
+   while(dqHead!=dqTail && (idx-dqIdx[dqHead])>=win)dqHead=(dqHead+1)&capMask;
    // Maintain monotonic decreasing peak deque
    while(dqHead!=dqTail && dqVal[(dqTail-1)&capMask]<=pk)dqTail=(dqTail-1)&capMask;
    dqVal[dqTail]=pk;dqIdx[dqTail]=idx;dqTail=(dqTail+1)&capMask;

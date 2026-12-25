@@ -198,7 +198,7 @@ public final class UsbExclusive {
   }
   return null;
  }
- private static SourceSpec probeStreamHeader(Context context,String source){
+ static SourceSpec probeStreamHeader(Context context,String source){
   if(source==null || source.startsWith("https://") || source.startsWith("http://"))return null;
   try(InputStream in=source.startsWith("content:")?context.getContentResolver().openInputStream(Uri.parse(source)):new FileInputStream(source)){
    if(in==null)return null;
@@ -251,7 +251,10 @@ public final class UsbExclusive {
  }
 
  static Target prepareOutput(Context context,AudioManager audio,String source,Map<String,String> headers,boolean exclusive,boolean hiRes){
-  SourceSpec spec=probe(context,source,headers);
+  return prepareOutput(context,audio,source,headers,exclusive,hiRes,null);
+ }
+ static Target prepareOutput(Context context,AudioManager audio,String source,Map<String,String> headers,boolean exclusive,boolean hiRes,SourceSpec preProbed){
+  SourceSpec spec=(preProbed!=null && preProbed!=SourceSpec.UNKNOWN)?preProbed:probe(context,source,headers);
   if(!exclusive)return new Target(null,null,spec,"");
   if(!systemMixerSupported())return new Target(null,null,spec,"系统混音未开放 bit-perfect，优先使用 UAC 硬件直驱");
   try{return Api34.apply(audio,spec,hiRes);}catch(RuntimeException e){return new Target(null,null,spec,"系统混音独占未启用，优先使用 UAC 硬件直驱");}

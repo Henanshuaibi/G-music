@@ -132,13 +132,13 @@ public final class BiliClient {
  }
  public static void setUserSessdata(Context c,String raw){
   String clean=normalizeSessdata(raw);
-  userSessdata=clean;sessLoaded=true;cookieTimestamp=0L;
   if(c!=null){
    SharedPreferences.Editor ed=c.getSharedPreferences("bili_auth",0).edit();
    if(clean.isEmpty())ed.remove("sessdata_enc");
-   else ed.putString("sessdata_enc",CloudAccount.encryptLocalSecret(clean));
+   else ed.putString("sessdata_enc",CloudAccount.encryptLocalSecretStrict(clean));
    ed.apply();
   }
+  userSessdata=clean;sessLoaded=true;cookieTimestamp=0L;
  }
  public static boolean hasUserSessdata(Context c){
   if(!sessLoaded && c!=null)loadUserSessdata(c);
@@ -151,6 +151,14 @@ public final class BiliClient {
   h.put("User-Agent",CHROME_UA);
   String ck=composeCookie(cachedCookie,userSessdata);
   if(!ck.isEmpty())h.put("Cookie",ck);
+  return h;
+ }
+
+ /** Minimal headers for Bilibili CDN audio streaming/downloads — never attaches account Cookie/SESSDATA. */
+ public static Map<String,String> mediaHeaders(){
+  Map<String,String> h=new HashMap<>();
+  h.put("Referer","https://www.bilibili.com/");
+  h.put("User-Agent",CHROME_UA);
   return h;
  }
 

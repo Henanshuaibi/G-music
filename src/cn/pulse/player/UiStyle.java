@@ -167,4 +167,35 @@ final class UiStyle {
   if(hours>0)return hours+" 小时 "+mins+" 分";
   return totalMin+" 分";
  }
+
+ /** Lightweight non-blocking overlay pill shown briefly when hardware volume keys adjust UAC DAC volume. */
+ static final class VolumeHud {
+  private final android.app.Activity activity;
+  private final android.os.Handler handler;
+  private TextView pill;
+  private final Runnable hide=()->{if(pill!=null)pill.setVisibility(View.GONE);};
+  VolumeHud(android.app.Activity activity,android.os.Handler handler){this.activity=activity;this.handler=handler;}
+  void show(String text){
+   if(activity.isFinishing() || activity.isDestroyed())return;
+   if(pill==null){
+    android.view.ViewGroup content=activity.findViewById(android.R.id.content);
+    if(content==null)return;
+    TextView tv=new TextView(activity);
+    tv.setTextColor(Color.WHITE);tv.setTextSize(12.5f);tv.setGravity(Gravity.CENTER);
+    tv.setPadding(dp(activity,14),dp(activity,7),dp(activity,14),dp(activity,7));
+    tv.setBackground(roundedStrokeBg(activity,0xdd141418,BORDER,0.8f,18));
+    tv.setElevation(dp(activity,8));
+    applyTabular(tv);
+    android.widget.FrameLayout.LayoutParams lp=new android.widget.FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+    lp.topMargin=dp(activity,52);
+    content.addView(tv,lp);
+    pill=tv;
+   }
+   pill.setText(text);
+   pill.setVisibility(View.VISIBLE);
+   handler.removeCallbacks(hide);
+   handler.postDelayed(hide,1150L);
+  }
+  void clear(){handler.removeCallbacks(hide);if(pill!=null)pill.setVisibility(View.GONE);}
+ }
 }

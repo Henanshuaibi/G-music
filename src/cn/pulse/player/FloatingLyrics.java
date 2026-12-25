@@ -78,11 +78,13 @@ public final class FloatingLyrics {
   private TextView line1,line2;
   private WindowManager.LayoutParams lp;
   private boolean attached;
+  private boolean screenOff;
+  private BroadcastReceiver screenReceiver;
   private Config config;
   private final Runnable hideTools=()->{if(toolsRow!=null)toolsRow.setVisibility(View.GONE);};
   private final Runnable tick=new Runnable(){
    public void run(){
-    if(!attached)return;
+    if(!attached || screenOff || !isScreenInteractive())return;
     renderText();
     if(service.playing())main.postDelayed(this,180L);
    }
@@ -90,6 +92,11 @@ public final class FloatingLyrics {
 
   public Controller(PlayerService service,Handler main){
    this.service=service;this.main=main;
+  }
+
+  private boolean isScreenInteractive(){
+   PowerManager pm=(PowerManager)service.getSystemService(Context.POWER_SERVICE);
+   return pm==null || pm.isInteractive();
   }
 
   public void sync(){
@@ -102,17 +109,24 @@ public final class FloatingLyrics {
    }else{
     applyStyleAndFlags();
    }
-   renderText();
+   screenOff=!isScreenInteractive();
    main.removeCallbacks(tick);
-   if(service.playing())main.postDelayed(tick,180L);
+   if(!screenOff){
+    renderText();
+    if(service.playing())main.postDelayed(tick,180L);
+   }
   }
 
   public void detach(){
    main.removeCallbacks(tick);main.removeCallbacks(hideTools);
+   if(screenReceiver!=null){
+    try{service.unregisterReceiver(screenReceiver);}catch(Exception ignored){}
+    screenReceiver=null;
+   }
    if(attached && wm!=null && root!=null){
     try{wm.removeViewImmediate(root);}catch(Exception ignored){try{wm.removeView(root);}catch(Exception ig2){}}
    }
-   attached=false;root=null;toolsRow=null;line1=null;line2=null;lp=null;
+   attached=false;screenOff=false;root=null;toolsRow=null;line1=null;line2=null;lp=null;
   }
 
   private int dp(float x){return (int)(x*service.getResources().getDisplayMetrics().density+.5f);}
@@ -194,6 +208,29 @@ public final class FloatingLyrics {
     applyStyleAndFlags();
     wm.addView(root,lp);
     attached=true;
+    if(screenReceiver==null){
+     screenReceiver=new BroadcastReceiver(){
+      public void onReceive(Context c,Intent i){
+       if(i==null)return;
+       String act=i.getAction();
+       if(Intent.ACTION_SCREEN_OFF.equals(act)){
+        screenOff=true;
+        main.removeCallbacks(tick);
+       }else if(Intent.ACTION_SCREEN_ON.equals(act)){
+        screenOff=false;
+        if(attached && service.playing()){
+         renderText();
+         main.removeCallbacks(tick);
+         main.postDelayed(tick,180L);
+        }
+       }
+      }
+     };
+     IntentFilter sf=new IntentFilter(Intent.ACTION_SCREEN_OFF);
+     sf.addAction(Intent.ACTION_SCREEN_ON);
+     if(Build.VERSION.SDK_INT>=33)service.registerReceiver(screenReceiver,sf,Context.RECEIVER_NOT_EXPORTED);
+     else service.registerReceiver(screenReceiver,sf);
+    }
     return true;
    }catch(Exception e){
     detach();return false;

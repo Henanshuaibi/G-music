@@ -86,4 +86,155 @@ public final class PcmAnalyzer implements AutoCloseable {
    }
   }finally{if(codec!=null){try{codec.stop();}catch(Exception ignored){}try{codec.release();}catch(Exception ignored){}}try{extractor.release();}catch(Exception ignored){}closeSource();remoteSource=null;}
  }
+
+ /**
+  * Lightweight foreground-only PCM tap fed directly by HiResPlayer's decoded stream.
+  * Audio thread only copies 1024 mono floats into a preallocated circular pool every ~20ms;
+  * FFT (PcmSignal) is computed lazily on the UI thread for the rendered frame only.
+  */
+ static final class LiveFeed {
+  private static final int CAP=128; // power-of-2 (~2.5s @ 50Hz)
+  private static final class Slot {
+   long frame=-1L;
+   int rate=48000;
+   final float[] pcm=new float[PcmSignal.SIZE];
+   PcmSignal signal;
+  }
+  private final Object ringLock=new Object();
+  private Slot[] ring;
+  private int writeIdx=0;
+  private final float[] accum=new float[PcmSignal.SIZE];
+  private final float[] uiScratch=new float[PcmSignal.SIZE];
+  private int accumCount=0;
+  private long accumStartFrame=0L,lastEmitFrame=Long.MIN_VALUE;
+  private volatile int resetEpoch=0;
+  private int seenResetEpoch=0;
+  private volatile boolean active=false;
+  private volatile boolean hasPacket=false;
+
+  boolean isActive(){return active;}
+  String status(){return hasPacket?"原始音频节奏 · 不受系统音量影响":"正在同步音频节奏…";}
+
+  void setActive(boolean on){
+   if(on==active)return;
+   if(on){
+    synchronized(ringLock){
+     if(ring==null){
+      ring=new Slot[CAP];
+      for(int i=0;i<CAP;i++)ring[i]=new Slot();
+     }
+    }
+    reset();
+    active=true;
+   }else{
+    active=false;
+    reset();
+   }
+  }
+
+  void reset(){
+   resetEpoch++;hasPacket=false;
+   synchronized(ringLock){
+    if(ring!=null){
+     for(int i=0;i<CAP;i++){ring[i].frame=-1L;ring[i].signal=null;}
+    }
+    writeIdx=0;
+   }
+  }
+
+  /** Called on the audio thread when active; zero heap allocations on steady-state hot path. */
+  void push(float[] interleaved,int offset,int sampleCount,int channels,int sampleRate,long startFrame){
+   if(!active || interleaved==null || sampleCount<=0 || channels<=0 || sampleRate<=0)return;
+   int ep=resetEpoch;
+   if(ep!=seenResetEpoch){seenResetEpoch=ep;accumCount=0;accumStartFrame=0L;lastEmitFrame=Long.MIN_VALUE;}
+   final int frames=sampleCount/channels;
+   final long stepFrames=Math.max(1L,sampleRate/50L);
+   int f=0;
+   while(f<frames){
+    if(accumCount==0){
+     if(lastEmitFrame!=Long.MIN_VALUE){
+      long delta=(startFrame+f)-lastEmitFrame;
+      if(delta<stepFrames){
+       long skip=stepFrames-delta;
+       if(skip>=frames-f)return;
+       f+=(int)skip;
+      }
+     }
+     accumStartFrame=startFrame+f;
+    }
+    int need=PcmSignal.SIZE-accumCount;
+    int take=Math.min(need,frames-f);
+    if(channels==2){
+     int base=offset+f*2;
+     for(int i=0;i<take;i++){
+      accum[accumCount++]=0.5f*(interleaved[base]+interleaved[base+1]);
+      base+=2;
+     }
+    }else if(channels==1){
+     System.arraycopy(interleaved,offset+f,accum,accumCount,take);
+     accumCount+=take;
+    }else{
+     int base=offset+f*channels;
+     float inv=1f/channels;
+     for(int i=0;i<take;i++){
+      float sum=0f;
+      for(int c=0;c<channels;c++)sum+=interleaved[base+c];
+      accum[accumCount++]=sum*inv;
+      base+=channels;
+     }
+    }
+    f+=take;
+    if(accumCount==PcmSignal.SIZE){
+     synchronized(ringLock){
+      if(active && ring!=null){
+       Slot s=ring[writeIdx];
+       System.arraycopy(accum,0,s.pcm,0,PcmSignal.SIZE);
+       s.frame=accumStartFrame;
+       s.rate=sampleRate;
+       s.signal=null;
+       writeIdx=(writeIdx+1)&(CAP-1);
+       hasPacket=true;
+      }
+     }
+     lastEmitFrame=accumStartFrame;
+     accumCount=0;
+    }
+   }
+  }
+
+  /** Called on the UI render tick; computes PcmSignal lazily for the chosen frame only. */
+  boolean feedFrame(long playedFrame,int sampleRate,AudioReaction reaction,long now){
+   if(!active || reaction==null || sampleRate<=0)return false;
+   long lead=Math.max(256L,sampleRate/40L);
+   long maxDiff=Math.max(1024L,sampleRate/4L);
+   Slot chosen=null;
+   long chosenFrame=-1L;
+   int chosenRate=sampleRate;
+   PcmSignal cached=null;
+   synchronized(ringLock){
+    if(ring==null)return false;
+    for(int i=0;i<CAP;i++){
+     Slot s=ring[i];
+     if(s.frame>=0L && s.frame<=playedFrame+lead && (chosen==null || s.frame>chosen.frame)){
+      chosen=s;
+     }
+    }
+    if(chosen==null || Math.abs(chosen.frame-playedFrame)>maxDiff)return false;
+    chosenFrame=chosen.frame;
+    chosenRate=chosen.rate;
+    cached=chosen.signal;
+    if(cached==null){
+     System.arraycopy(chosen.pcm,0,uiScratch,0,PcmSignal.SIZE);
+    }
+   }
+   if(cached==null){
+    cached=new PcmSignal(uiScratch);
+    synchronized(ringLock){
+     if(chosen.frame==chosenFrame)chosen.signal=cached;
+    }
+   }
+   reaction.accept(cached.wave,cached.fft,chosenRate,now);
+   return true;
+  }
+ }
 }

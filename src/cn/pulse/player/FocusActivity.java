@@ -21,6 +21,7 @@ public final class FocusActivity extends Activity {
  private PlayerService service;private boolean bound,resumed,dragging;
  private Bitmap lastSrc,renderedBg;private int lastBlur=-1,backdropGen=0;
  private final Handler handler=new Handler(Looper.getMainLooper());
+ private final UiStyle.VolumeHud volumeHud=new UiStyle.VolumeHud(this,handler);
  private final ExecutorService blurPool=Executors.newSingleThreadExecutor();
 
  private final Runnable hudTick=new Runnable(){
@@ -182,8 +183,17 @@ public final class FocusActivity extends Activity {
  private static String clock2(int ms){int sec=Math.max(0,ms/1000);return String.format(Locale.ROOT,"%02d:%02d",sec/60,sec%60);}
 
  private void hideBars(){if(Build.VERSION.SDK_INT>=30){getWindow().setDecorFitsSystemWindows(false);WindowInsetsController controller=getWindow().getInsetsController();if(controller!=null){controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);controller.hide(WindowInsets.Type.systemBars());}}else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE);}
+ public boolean onKeyDown(int keyCode,KeyEvent event){
+  if((keyCode==KeyEvent.KEYCODE_VOLUME_UP || keyCode==KeyEvent.KEYCODE_VOLUME_DOWN) && service!=null){
+   if(service.adjustUacVolumeByKey(keyCode==KeyEvent.KEYCODE_VOLUME_UP?1:-1)){
+    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(UsbExclusive.uacVolume(this)));
+    return true;
+   }
+  }
+  return super.onKeyDown(keyCode,event);
+ }
  public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)hideBars();}
  protected void onResume(){super.onResume();visual.reloadVisualSettings();resumed=true;hideBars();if(service!=null)service.addListener(playerChanged);playerChanged.run();}
- protected void onPause(){resumed=false;handler.removeCallbacks(hudTick);if(service!=null)service.removeListener(playerChanged);visual.release();super.onPause();}
- protected void onDestroy(){resumed=false;backdropGen++;blurPool.shutdownNow();handler.removeCallbacks(hudTick);if(service!=null)service.removeListener(playerChanged);visual.release();if(bound)unbindService(connection);super.onDestroy();}
+ protected void onPause(){resumed=false;volumeHud.clear();handler.removeCallbacks(hudTick);if(service!=null)service.removeListener(playerChanged);visual.release();super.onPause();}
+ protected void onDestroy(){resumed=false;volumeHud.clear();backdropGen++;blurPool.shutdownNow();handler.removeCallbacks(hudTick);if(service!=null)service.removeListener(playerChanged);visual.release();if(bound)unbindService(connection);super.onDestroy();}
 }

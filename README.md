@@ -1,64 +1,43 @@
 # G music
 
-极简、零第三方依赖的 Android 音乐播放器（Java 8 + 原生 C/JNI），主打 **母带级 64-bit 音频管线、自研 UAC 1.0/2.0 硬件独占直驱、影院级横屏 CD 声波可视化、桌面悬浮歌词、免 VPN 双源歌词与油管/B站无感双源听歌**。
+极简、零第三方依赖的 Android 音乐播放器（Java 8 + 原生 C/JNI），主打 **母带级 64-bit 音频管线、自研 UAC 1.0/2.0 硬件独占直驱、十二大师一键调音矩阵、影院级横屏 CD 声波可视化、桌面悬浮歌词、免 VPN 双源歌词与油管/B站无感双源听歌**。
 
-- **包名**：`cn.pulse.player`（当前版本 `0.45` / `versionCode 45`）
+- **包名**：`cn.pulse.player`（当前版本 `1.36` / `versionCode 136`）
 - **系统支持**：Android 8.0 – Android 15（`minSdk 26` / `targetSdk 35`，含 16KB 页对齐原生库）
 - **依赖体积**：0 第三方运行时库，纯 Android Framework + 自研 `libgmusic_uac.so`
-
-## 界面展示
-
-> 欢迎将竖屏主界面与横屏影院模式截图放到 `docs/` 目录后取消下方注释展示：
->
-> ```markdown
-> | 竖屏主界面 | 横屏影院专注模式 |
-> | :---: | :---: |
-> | ![竖屏主界面](docs/portrait.png) | ![横屏影院模式](docs/landscape.png) |
-> ```
 
 ## 核心特性
 
 | 模块 | 亮点说明 |
 | --- | --- |
-| **Hi-Fi 音频与硬件直驱** | 自研 [`libgmusic_uac.so`](jni/gmusic_uac.c) 绕过 Android `AudioFlinger` 与 48kHz 重采样，完整支持 UAC 1.0/2.0 异步显式时钟反馈；同采样率零重采样直出，跨采样率采用 512 相位 LUT 的 8-Tap Blackman-Sinc 重采样与二阶噪声整形 TPDF 抖动。 |
-| **64-bit 母带调音台** | [`HiFiDsp.java`](src/cn/pulse/player/HiFiDsp.java) 内置纯 Bit-Perfect 直通、森海 IE 200 / TRN 美人鱼 / 蓝牙智能增强等预设，支持 62Hz / 1.45kHz / 11.5kHz 三段微调、135Hz 以下低频单声道锚定的 M/S 声场与慢速 RMS 跨曲响度均衡。 |
-| **音频可视化与封面系统** | 竖屏支持通透暗黑毛玻璃控制栏、超细可拖动 [`SlimProgressBar`](src/cn/pulse/player/SlimProgressBar.java)、后台异步模糊封面背景、旋转唱片与动态取色；双击进入横屏影院模式（旋转 CD + 72 槽放射点阵光环 + 左右对称声波翼）。 |
-| **外部歌单批量导入** | 一键粘贴**网易云歌单 / 网易云个人主页全部歌单 / QQ 音乐 / 酷我 / B站收藏夹**链接，或粘贴**汽水/酷狗/Apple Music/截屏提字**歌单文本，2 秒导入几百首歌；播放时按精确时长自动在油管 + B站双源匹配原版音轨并持久缓存，支持曲尾静默预匹配与一键换音源。 |
-| **双源找歌与无感切源** | 并发搜索 YouTube + B站（支持无限翻页与音乐优先排序），开不开 VPN 均可按时长/版本自动跨源回退播放同一首收藏；内置猜你喜欢私人电台与本地 FLAC/MP3/WAV 导入。 |
-| **歌词与后台保活** | 网易云公开词库（免 VPN 双语）+ LRCLIB 并行竞速，支持手动搜词换词、每曲 ±0.5s 微调与可锁定触摸穿透的桌面悬浮歌词；内置五重切后台保活机制与暂停原因诊断。 |
-| **多端加密云同步** | 端到端 AES-256-GCM 加密的 LWW-CRDT 双向同步（支持 WebDAV，本地凭据 Keystore 加密存储）与 10 位高熵随机传歌暗号。 |
+| **Hi-Fi 音频与 UAC 硬件直驱** | 自研 [`libgmusic_uac.so`](jni/gmusic_uac.c) 绕过 Android `AudioFlinger` 与 48kHz 重采样，完整支持 UAC 1.0/2.0 异步显式时钟反馈、跨包 5ms 防爆音包络与安全退出 URB 排空；支持 2x/4x 整数倍升频（32-Tap 线性/最小相位 Kaiser-Sinc LUT）与 5 阶噪声整形 TPDF 抖动。 |
+| **64-bit 母带调音台** | [`HiFiDsp.java`](src/cn/pulse/player/HiFiDsp.java) + [`MasteringEngine.java`](src/cn/pulse/player/MasteringEngine.java) + [`Convolver.java`](src/cn/pulse/player/Convolver.java) 内置十二大师声学矩阵、IE 200 / TRN 美人鱼 / 蓝牙独立耳机档位、10 段 64-bit AutoEQ/PEQ、2×2 分区 FFT 卷积、2x 抗混叠 DSEE 与甲类胆味、3ms 4x 真峰值前瞻限幅及 ITU-R BS.1770-4 跨曲响度统一。 |
+| **音频可视化与封面系统** | 竖屏暗黑毛玻璃控制栏、超细可拖动 [`SlimProgressBar`](src/cn/pulse/player/SlimProgressBar.java)、后台异步氛围模糊与动态取色；前台声波节奏由 `HiResPlayer` 零双解码直采驱动；双击进入横屏影院模式。 |
+| **外部歌单与双源听歌** | 一键导入网易云 / QQ 音乐 / 酷我 / B站收藏夹或文本歌单，支持 0ms 真无缝切歌、整曲 RAM 预载、可控 LRU 离线磁盘缓存、B站 SESSDATA 24bit/96kHz FLAC 解锁及油管/B站自动跨源回退。 |
+| **歌词与后台保活** | 网易云公开词库（免 VPN 双语）+ LRCLIB 并行竞速、独立文件 LRU 歌词缓存、桌面悬浮歌词（息屏自动停刷省电）；内置五重后台保活、拔出 USB 小尾巴即时静音保护与暂停原因诊断。 |
+| **多端加密云同步** | 端到端 AES-256-GCM 加密的 LWW-CRDT 双向同步（支持喜欢、歌单与歌单单曲增删同步，可选 WebDAV，本地凭据强制 Keystore 加密）与 10 位高熵随机传歌暗号。 |
 
-## 0.45 最新更新
+## 1.36 最新更新
 
-- **外部音乐软件歌单批量导入**：在「歌单」「找歌」和「更多 → 导入其他软件歌单」中直接粘贴 **网易云歌单/个人主页链接、QQ 音乐、酷我、B站收藏夹链接**，或粘贴 **汽水/酷狗/Apple Music/相册截屏提字** 文本，几百首歌 1–2 秒整单导入；播放时按精确时长自动双源匹配原版音轨、提前静默预解析下一首，并支持歌词页一键「切换音源版本」以及同步/传歌/下载。
+- **「旗舰揭纱解析」深度去闷去杂**：重排 DSP 阶段顺序（先线性 FIR 再动态/有损空气/瞬态），收紧多段向上压缩不再拔高背景伴奏与混响；关闭「旗舰揭纱解析」的全通相位涂抹与无损 DSEE 合成毛刺，修复通用档误用温润砍高频 EQ；重调 IE 200 / TRN 美人鱼 1024 阶旗舰 FIR、人声频点（2.25–2.55 kHz）与增益余量，告别鼻音发闷与限幅器抽吸，升级后自动刷新旧版内置大师档位。
+- **UAC 小尾巴音量稳定性与驱动加固**：修复连按/长按音量键时向 USB EP0 狂发不支持的静音控制请求（STALL 风暴）与双倍通知栏刷新问题；新增 40ms 合并节流、连续 EP0 失败自动熔断回退软件音量、前台实体音量键直接接管 USB 独占音量（配轻量浮层反馈）；C 驱动升级跨包 5ms 余弦淡入淡出与退出前 URB 安全排空，杜绝爆音与退出悬空 URB。
+- **隐私安全与零双份流量**：新增不含 Cookie 的 `BiliClient.mediaHeaders()`，彻底阻断 B 站 `SESSDATA` 发往第三方 CDN 或系统下载器；`usbReceiver` 收紧为 `RECEIVER_NOT_EXPORTED`；本地凭据强制走 Android Keystore 加密；`HiResPlayer` 直连 `PcmAnalyzer.LiveFeed` 供给前景频谱，并消除播前重复 HTTPS 探测，省去一半流量与双解码 CPU。
+- **母带 DSP 与高采样率修复**：修复 `MasteringEngine` 3ms 前瞻限幅器 `int` 计数器溢出并将 2x Half-Band 滤波器改为零搬移环形缓冲；修复 `HiFiDsp` 单声道音轨未同步右声道问题；统一 `LoudnessEngine` 限幅器模式判断并将 R128 写盘迁至后台单线程；192kHz 曲尾排空动态对齐实际 DSP 总延迟。
+- **息屏省电、拔出保护与缓存同步**：`FloatingLyrics` 息屏自动停刷、整曲进内存后自动释放 `WifiLock`；拔出 USB 小尾巴时立即暂停保护不再误转外放；更新 B 站 `SESSDATA` 自动清旧音质缓存；歌词缓存迁出 `SharedPreferences` 改为独立文件 LRU；云同步补齐歌单单曲级 LWW 删除同步；拆分 `CloudSyncUi` 与 `SoundConsoleUi` 精简 `MainActivity`。
 
-## 0.44 修复回顾
-
-- **修复定时停止播放弹窗与渐弱引擎**：解决原 `AlertDialog` 同时使用 `setMessage + setItems` 导致选项完全不显示的问题，重构为支持 8 档快捷定时（播完本首 / 5–90 分钟）+ `1–480` 分钟自定义输入 + 主界面实时倒计时胶囊条的新面板；同时修复到期瞬间增益提前复位引起的音量回弹与最后 30 秒高频刷新通知栏问题。
-
-## 0.43 优化回顾
-
-- **主界面视觉升级**：引入统一矢量图标集、通透暗黑毛玻璃胶囊按钮、居中强调圆形播放键、与横屏一致的超细可拖动 `SlimProgressBar`（联动封面动态取色），修复歌名视觉左偏，并将 14 项「更多」平铺菜单重构为 4 分组双列底部面板（[`MoreMenuSheet.java`](src/cn/pulse/player/MoreMenuSheet.java)）。
-- **三项性能优化**：`HiResPlayer` 8-Tap Sinc 重采样升级为 512 相位预计算 LUT（实时音频线程零堆分配/零三角函数计算）；封面氛围模糊移出 UI 主线程并加入滑块防抖；`SwipeTrackRow` 与选歌列表全面启用 `ListView` 视图复用。
-- **安全与底层加固**：自动生成的房间/传歌暗号升级为 10 位高熵字母数字串（保留手动自定义暗号兼容并提示短纯数字风险）；`gmusic_uac.c` 补齐 URB 提交状态原子性与 seek/flush 帧计数锁同步；`build.sh` 自动读取 `AndroidManifest.xml` 版本号。
-
-完整版本历史见 [CHANGELOG.md](CHANGELOG.md)，静态主题格式说明见 [EXTENSIONS.md](EXTENSIONS.md)。
+完整历史变更见 [CHANGELOG.md](CHANGELOG.md)，静态主题格式说明见 [EXTENSIONS.md](EXTENSIONS.md)。
 
 ## 构建与安装
 
-在准备好 JDK、GCC/Clang、`aapt2`、`zipalign`、`apksigner` 以及 `tools/` 下的 `android.jar`、`android-res.jar`、`r8.jar` 后，直接执行：
+在准备好 JDK、GCC/Clang、`aapt2`、`zipalign`、`apksigner` 以及 `tools/` 下的 `android.jar`、`android-res.jar`、`r8.jar` 后，执行：
 
 ```sh
 sh build.sh
 ```
 
-构建产物位于 `build/G-music-0.45.apk`（版本号自动读取自 `AndroidManifest.xml`）。在 Termux 中可直接复制到下载目录覆盖安装：
+构建产物位于 `build/G-music-1.36.apk`（版本号自动读取自 `AndroidManifest.xml`）。推送 `v*` 标签后 GitHub Actions 会自动编译 `arm64-v8a` 原生库、签名并发布到 GitHub Releases。
 
-```sh
-cp build/G-music-0.45.apk ~/storage/downloads/
-```
-
-> 签名私钥与密码绝不提交到仓库。脚本会校验 `signing-certificate.sha256`，优先读取本机 `tools/pulse.keystore` 或 `$HOME/.local/share/gmusic-signing/pulse.keystore`，防止误用新密钥导致无法覆盖更新。
+> 签名私钥与密码绝不提交到仓库，构建脚本会严格校验 `signing-certificate.sha256`。
 
 ## 回归验证
 
@@ -66,7 +45,7 @@ cp build/G-music-0.45.apk ~/storage/downloads/
 sh tests/check.sh
 ```
 
-自动化脚本覆盖完整编译、DEX 打包、静态包合规检查（`tests/static-package-check.py`）以及 `DeviceSongIdentityCheck`、`DeviceLibraryCheck`、`DevicePlaybackRecoveryCheck`、`DeviceDataCheck`、`DeviceFavoritesCheck`、`DeviceQueueReorderCheck`、`DeviceVisualSettingsCheck`、`UsbExclusiveCheck` 等设备端单元测试。真机触屏手感、通知栏交互与外接 USB 解码器仍需安装 APK 后实测确认。
+自动化脚本覆盖编译、DEX 打包、静态包合规检查（`tests/static-package-check.py`）与各核心模块测试。真机触屏手感、系统级电源行为与物理 USB DAC 仍需安装 APK 后在目标设备实测确认。
 
 ## 许可证
 

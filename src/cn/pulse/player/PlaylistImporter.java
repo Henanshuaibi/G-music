@@ -1367,27 +1367,6 @@ public final class PlaylistImporter {
   throw lastErr!=null?lastErr:new IOException("未能在 B站 / 油管找到可播放音源，可点击「换音源」手动搜索");
  }
 
- public static void preResolveSilent(Context ctx,PlayerService.Track track){
-  if(ctx==null || track==null || !isAutoSource(track.url))return;
-  if(!getCachedSource(ctx,track.url).isEmpty())return;
-  try{
-   ArrayList<PlayerService.Track> cands=searchCandidatesForTrack(track);
-   ResolvedMedia best=null;
-   int bestScore=-1,tried=0;
-   for(PlayerService.Track c:cands){
-    if(tried>=3)break;
-    tried++;
-    try{
-     ResolvedMedia rm=openPlayableUrl(c.url);
-     int sc=mediaQualityScore(rm);
-     if(sc>bestScore){best=rm;bestScore=sc;}
-     if(bestScore>=500)break;
-    }catch(Exception ignored){}
-   }
-   if(best!=null)putCachedSource(ctx,track.url,best.resolvedUrl);
-  }catch(Exception ignored){}
- }
-
  public static ResolvedMedia openPlayableUrl(String source)throws Exception{
   if(source.startsWith("yt:")){
    YtClient.Result res=YtClient.open(source);
@@ -1396,7 +1375,7 @@ public final class PlaylistImporter {
   if(source.startsWith("bili:")){
    BiliClient.Result res=BiliClient.open(source.substring(5));
    String resolved=res.parts.isEmpty()?source:res.parts.get(res.selected).url;
-   return new ResolvedMedia(resolved,res.media,res.mime,BiliClient.headers(),res.pic,res.bitrateKbps,res.backupUrls);
+   return new ResolvedMedia(resolved,res.media,res.mime,BiliClient.mediaHeaders(),res.pic,res.bitrateKbps,res.backupUrls);
   }
   throw new IOException("不支持的音源格式");
  }

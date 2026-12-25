@@ -367,10 +367,10 @@ public final class Convolver {
    // True 2x2 Binaural Nearfield Studio Monitors: out-of-head loudspeaker staging + treated control room early rays
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*2,(int)Math.round(rate*0.085)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
-   // Direct loudspeaker pinna-shaped path (64-tap min-phase +/-30deg azimuth cue, pre-compensated for coherent cross-ear <800Hz sum!)
+   // Direct loudspeaker pinna-shaped path (256-tap min-phase +/-30deg azimuth cue, cleanly carving 220Hz coherent cross-ear sum!)
    double[] pinna=buildMinPhaseTargetFir(rate,
-    new double[]{30,110,220,420,900,2200,3400,6500,8200,12000,17000},
-    new double[]{-1.8,-2.2,-3.2,-1.6,0.4,1.6,2.2,-0.6,-1.4,2.0,1.6},64);
+    new double[]{30,110,220,420,950,2200,3400,6500,8200,12000,17000},
+    new double[]{-1.2,-2.2,-4.2,-1.6,1.0,1.4,1.2,-0.6,-1.2,1.6,1.4},256);
    for(int i=0;i<pinna.length && i<len;i++){ll[i]+=pinna[i]*0.86;rr[i]+=pinna[i]*0.86;}
    // Cross-ear HRTF head-shadow + 250us ITD delay (key physical cue pushing soundstage in front of head without bass bloat)
    int itd=Math.max(1,(int)Math.round(rate*0.00025));
@@ -393,10 +393,10 @@ public final class Convolver {
     addTap(reflXL,(int)Math.round(rate*xMs[i]/1000.0),xAmp[i],rate,0.45);
     addTap(reflXR,(int)Math.round(rate*(xMs[i]+0.8)/1000.0),xAmp[i],rate,0.45);
    }
-   onePoleLowPass(reflL,rate,5200.0);onePoleHighPass(reflL,rate,130.0);
-   onePoleLowPass(reflR,rate,5200.0);onePoleHighPass(reflR,rate,130.0);
-   onePoleLowPass(reflXL,rate,3800.0);onePoleHighPass(reflXL,rate,160.0);
-   onePoleLowPass(reflXR,rate,3800.0);onePoleHighPass(reflXR,rate,160.0);
+   onePoleLowPass(reflL,rate,5200.0);onePoleHighPass(reflL,rate,220.0);
+   onePoleLowPass(reflR,rate,5200.0);onePoleHighPass(reflR,rate,220.0);
+   onePoleLowPass(reflXL,rate,3800.0);onePoleHighPass(reflXL,rate,240.0);
+   onePoleLowPass(reflXR,rate,3800.0);onePoleHighPass(reflXR,rate,240.0);
    for(int i=0;i<len;i++){ll[i]+=reflL[i];rr[i]+=reflR[i];lr[i]+=reflXR[i];rl[i]+=reflXL[i];}
    normalizeStereo(ll,rr,lr,rl);
    return new Impulse(ll,lr,rl,rr);
@@ -438,26 +438,26 @@ public final class Convolver {
     double s4=(((r>>>3)&1)==0?1.0:-1.0)*env*fade*0.65;
     wetLL[idx]+=s1;wetRR[idx]+=s2;wetLR[idx]+=s3;wetRL[idx]+=s4;
    }
-   onePoleLowPass(wetLL,rate,4600.0);onePoleHighPass(wetLL,rate,145.0);
-   onePoleLowPass(wetRR,rate,4600.0);onePoleHighPass(wetRR,rate,145.0);
-   onePoleLowPass(wetLR,rate,3900.0);onePoleHighPass(wetLR,rate,165.0);
-   onePoleLowPass(wetRL,rate,3900.0);onePoleHighPass(wetRL,rate,165.0);
+   onePoleLowPass(wetLL,rate,4600.0);onePoleHighPass(wetLL,rate,240.0);
+   onePoleLowPass(wetRR,rate,4600.0);onePoleHighPass(wetRR,rate,240.0);
+   onePoleLowPass(wetLR,rate,3900.0);onePoleHighPass(wetLR,rate,260.0);
+   onePoleLowPass(wetRL,rate,3900.0);onePoleHighPass(wetRL,rate,260.0);
    for(int i=0;i<len;i++){ll[i]+=wetLL[i];rr[i]+=wetRR[i];lr[i]+=wetLR[i];rl[i]+=wetRL[i];}
    normalizeStereo(ll,rr,lr,rl);
    return new Impulse(ll,lr,rl,rr);
   }
   if(preset==PRESET_IE200_FLAGSHIP){
-   // IE 200 -> Flagship IE 900 / Reference Target: deep tight sub-bass, carved 7.65kHz peak, crisp vocal presence & flagship sparkle
+   // IE 200 -> Flagship IE 900 / Reference Target: tight sub-bass, deep 180-320Hz de-mud, zero nasal 1.5kHz honk, narrow surgical 7.65kHz carve & airy openness
    double[] h=buildMinPhaseTargetFir(rate,
-    new double[]{25,45,80,180,350,800,1500,2800,4400,6200,7650,9500,12500,16000},
-    new double[]{4.2,3.5,1.8,-1.6,-0.5,0.6,1.6,2.6,2.8,-0.8,-4.8,0.5,3.2,3.6},BLOCK);
+    new double[]{25,45,80,180,320,800,1500,2800,4500,6400,7650,9200,12500,16000},
+    new double[]{2.6,2.4,0.4,-2.6,-1.6,-0.2,0.4,2.2,2.4,0.2,-4.0,1.2,2.6,2.8},BLOCK);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_MERMAID_FLAGSHIP){
-   // TRN Mermaid -> Flagship Hybrid Target: clean 160Hz bleed, lush vocal center, smooth 5.6k/8.2k BA treble, airy extension
+   // TRN Mermaid -> Flagship Hybrid Target: deep 160-300Hz mud carve, uncolored midrange, crisp 3-4.5kHz definition, smooth non-veiled 5.65k/8.2k BA treble & airy extension
    double[] h=buildMinPhaseTargetFir(rate,
-    new double[]{28,60,160,320,950,1800,2900,4400,5650,8200,10500,12800,16500},
-    new double[]{2.4,1.0,-3.0,-1.4,2.0,2.4,1.5,-0.6,-4.2,-3.8,0.8,3.4,3.0},BLOCK);
+    new double[]{28,60,160,300,950,1800,3000,4500,5650,7000,8200,10500,13000,16500},
+    new double[]{1.6,0.6,-3.2,-1.8,0.4,0.8,2.0,1.4,-2.4,-0.6,-2.4,1.4,2.6,2.4},BLOCK);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_TUBE_CONSOLE){
@@ -473,52 +473,52 @@ public final class Convolver {
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] voice=buildMinPhaseTargetFir(rate,
     new double[]{25,50,120,230,700,1800,3200,5800,7600,10500,13500,17500},
-    new double[]{1.4,1.0,-0.4,-2.2,0.4,1.6,2.4,-1.4,-1.8,2.6,3.4,3.0},512);
-   for(int i=0;i<voice.length && i<len;i++){ll[i]+=voice[i]*0.88;rr[i]+=voice[i]*0.88;}
+    new double[]{1.2,0.8,-0.4,-2.4,0.2,0.8,1.5,-1.0,-1.6,2.2,2.8,2.4},512);
+   for(int i=0;i<voice.length && i<len;i++){ll[i]+=voice[i]*0.90;rr[i]+=voice[i]*0.90;}
    // Subtle angled-driver cross-stage (lighter than studio monitors to keep ultra-wide open-back panorama!)
    int itd=Math.max(1,(int)Math.round(rate*0.00021));
-   double[] cross=new double[Math.min(len,itd+180)];cross[itd]=0.19;
+   double[] cross=new double[Math.min(len,itd+180)];cross[itd]=0.16;
    onePoleLowPass(cross,rate,1550.0);
    for(int i=0;i<cross.length && i<len;i++){lr[i]+=cross[i];rl[i]+=cross[i];}
-   // Ultra-clean open-baffle airy chamber reflections (11-62ms, high-passed >240Hz for crystal zero-mud imaging)
+   // Ultra-clean open-baffle airy chamber reflections (11-62ms, high-passed >260Hz for crystal zero-mud imaging)
    double[] lMs={11.4,18.9,27.3,37.8,49.2,63.5};
    double[] rMs={12.3,20.1,28.8,39.6,51.7,66.2};
-   double[] amps={0.18,-0.145,0.115,-0.088,0.062,-0.040};
+   double[] amps={0.135,-0.110,0.086,-0.064,0.044,-0.028};
    double[] airL=new double[len],airR=new double[len],airXL=new double[len],airXR=new double[len];
    for(int i=0;i<lMs.length;i++){
     addTap(airL,(int)Math.round(rate*lMs[i]/1000.0),amps[i],rate,0.28);
     addTap(airR,(int)Math.round(rate*rMs[i]/1000.0),amps[i],rate,0.28);
-    addTap(airXL,(int)Math.round(rate*(lMs[i]+2.2)/1000.0),amps[i]*0.58,rate,0.35);
-    addTap(airXR,(int)Math.round(rate*(rMs[i]+2.4)/1000.0),-amps[i]*0.58,rate,0.35);
+    addTap(airXL,(int)Math.round(rate*(lMs[i]+2.2)/1000.0),amps[i]*0.55,rate,0.35);
+    addTap(airXR,(int)Math.round(rate*(rMs[i]+2.4)/1000.0),-amps[i]*0.55,rate,0.35);
    }
-   onePoleLowPass(airL,rate,7800.0);onePoleHighPass(airL,rate,240.0);
-   onePoleLowPass(airR,rate,7800.0);onePoleHighPass(airR,rate,240.0);
-   onePoleLowPass(airXL,rate,6200.0);onePoleHighPass(airXL,rate,280.0);
-   onePoleLowPass(airXR,rate,6200.0);onePoleHighPass(airXR,rate,280.0);
+   onePoleLowPass(airL,rate,7800.0);onePoleHighPass(airL,rate,260.0);
+   onePoleLowPass(airR,rate,7800.0);onePoleHighPass(airR,rate,260.0);
+   onePoleLowPass(airXL,rate,6200.0);onePoleHighPass(airXL,rate,300.0);
+   onePoleLowPass(airXR,rate,6200.0);onePoleHighPass(airXR,rate,300.0);
    for(int i=0;i<len;i++){ll[i]+=airL[i];rr[i]+=airR[i];lr[i]+=airXR[i];rl[i]+=airXL[i];}
    normalizeStereo(ll,rr,lr,rl);
    return new Impulse(ll,lr,rl,rr);
   }
   if(preset==PRESET_DMPZ1){
-   // Flagship Golden Reference Mastering Console (Sony DMP-Z1 inspired): pitch-black depth, crisp 210Hz anti-mud carve, velvety vocal density, tight sub
+   // Flagship Golden Reference Mastering Console (Sony DMP-Z1 inspired): pitch-black depth, crisp 210Hz anti-mud carve, velvety vocal clarity, tight sub
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*2,(int)Math.round(rate*0.055)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] voice=buildMinPhaseTargetFir(rate,
     new double[]{25,48,95,210,550,1350,2800,4500,6800,8200,11500,15500},
-    new double[]{2.2,2.0,0.4,-2.4,0.4,2.0,2.2,1.6,-1.0,-1.4,2.6,3.2},512);
-   for(int i=0;i<voice.length && i<len;i++){ll[i]+=voice[i]*0.92;rr[i]+=voice[i]*0.92;}
-   // Subtle analog console depth micro-space (6-32ms tight mastering room cue, ultra-clean >220Hz)
+    new double[]{1.8,1.5,0.2,-2.6,0.0,0.8,2.0,1.6,-0.5,-0.9,2.2,2.6},512);
+   for(int i=0;i<voice.length && i<len;i++){ll[i]+=voice[i]*0.94;rr[i]+=voice[i]*0.94;}
+   // Subtle analog console depth micro-space (6-32ms tight mastering room cue, ultra-clean >250Hz)
    double[] ms={6.8,13.4,21.9,31.5};
-   double[] amp={0.085,-0.062,0.042,-0.025};
+   double[] amp={0.062,-0.045,0.030,-0.017};
    double[] spL=new double[len],spR=new double[len],spX=new double[len];
    for(int i=0;i<ms.length;i++){
     addTap(spL,(int)Math.round(rate*ms[i]/1000.0),amp[i],rate,0.22);
     addTap(spR,(int)Math.round(rate*(ms[i]+0.7)/1000.0),amp[i],rate,0.22);
-    addTap(spX,(int)Math.round(rate*(ms[i]+1.9)/1000.0),amp[i]*0.55,rate,0.28);
+    addTap(spX,(int)Math.round(rate*(ms[i]+1.9)/1000.0),amp[i]*0.50,rate,0.28);
    }
-   onePoleLowPass(spL,rate,6200.0);onePoleHighPass(spL,rate,230.0);
-   onePoleLowPass(spR,rate,6200.0);onePoleHighPass(spR,rate,230.0);
-   onePoleLowPass(spX,rate,4200.0);onePoleHighPass(spX,rate,250.0);
+   onePoleLowPass(spL,rate,6200.0);onePoleHighPass(spL,rate,250.0);
+   onePoleLowPass(spR,rate,6200.0);onePoleHighPass(spR,rate,250.0);
+   onePoleLowPass(spX,rate,4200.0);onePoleHighPass(spX,rate,270.0);
    for(int i=0;i<len;i++){ll[i]+=spL[i];rr[i]+=spR[i];lr[i]+=spX[i];rl[i]-=spX[i]*0.85;}
    normalizeStereo(ll,rr,lr,rl);
    return new Impulse(ll,lr,rl,rr);

@@ -198,6 +198,7 @@ final class PlaylistImportUi {
     try{
      String id=service.playlists().create(plName);
      service.playlists().add(id,slice);
+     service.notifyPlaylistTracksAdded(id,slice);
      createdPlaylists++;
      totalSongs+=slice.size();
     }catch(Exception e){
@@ -208,7 +209,7 @@ final class PlaylistImportUi {
     service.addFavoritesBatch(all);
    }
   }
-  service.notifyPlaylistChanged(null);
+  if(createdPlaylists==0)service.notifyPlaylistChanged(null);
   if(onChanged!=null)onChanged.run();
   if(totalSongs==0){Toast.makeText(activity,"未能写入歌曲，请检查歌单上限",Toast.LENGTH_LONG).show();return;}
   final ArrayList<PlayerService.Track> playTracks=firstPlaylistTracks;

@@ -36,13 +36,18 @@ public final class CloudAccount {
   public final Map<String,Long> favOps;
   public final ArrayList<PlaylistStore.Playlist> playlists;
   public final Map<String,Long> playlistDeleted;
+  public final Map<String,Long> playlistTrackOps;
   public final int playbackMode;
   public final VisualSettings visuals;
   public Snapshot(List<PlayerService.Track> favs,Map<String,Long> fOps,List<PlaylistStore.Playlist> pls,Map<String,Long> plDel,int mode,VisualSettings vis){
+   this(favs,fOps,pls,plDel,Collections.emptyMap(),mode,vis);
+  }
+  public Snapshot(List<PlayerService.Track> favs,Map<String,Long> fOps,List<PlaylistStore.Playlist> pls,Map<String,Long> plDel,Map<String,Long> plTrackOps,int mode,VisualSettings vis){
    this.favoritesOldestFirst=new ArrayList<>(favs);
    this.favOps=new HashMap<>(fOps);
    this.playlists=new ArrayList<>(pls);
    this.playlistDeleted=new HashMap<>(plDel);
+   this.playlistTrackOps=plTrackOps==null?new HashMap<>():new HashMap<>(plTrackOps);
    this.playbackMode=mode;
    this.visuals=vis;
   }
@@ -78,8 +83,8 @@ public final class CloudAccount {
   String u=user==null?"":user.trim();
   if(u.length()<2 || u.length()>40)throw new IllegalArgumentException("账号名称需为 2～40 个字符");
   if(pass==null || pass.length()<4)throw new IllegalArgumentException("密码至少需要 4 位");
-  String encPass=encryptLocalSecret(pass);
-  String encDavPass=(davPass==null || davPass.isEmpty())?"":encryptLocalSecret(davPass);
+  String encPass=encryptLocalSecretStrict(pass);
+  String encDavPass=(davPass==null || davPass.isEmpty())?"":encryptLocalSecretStrict(davPass);
   c.getSharedPreferences(PREFS,0).edit()
    .putString("user",u).putString("pass",encPass)
    .putString("webdavUrl",davUrl==null?"":davUrl.trim())
@@ -90,7 +95,7 @@ public final class CloudAccount {
 
  public static void logout(Context c){
   if(c==null)return;
-  c.getSharedPreferences(PREFS,0).edit().remove("user").remove("pass").remove("lastTogetherCode").remove("togetherNick").remove("togetherDevId").putLong("lastSyncMs",0L).putString("lastSummary","未登录").apply();
+  c.getSharedPreferences(PREFS,0).edit().remove("user").remove("pass").putLong("lastSyncMs",0L).putString("lastSummary","未登录").apply();
  }
 
  private static String readLocalSecret(Context c,String key){
@@ -119,6 +124,15 @@ public final class CloudAccount {
    .setKeySize(256)
    .build());
   return kg.generateKey();
+ }
+
+ static String encryptLocalSecretStrict(String plain){
+  if(plain==null || plain.isEmpty())return "";
+  try{
+   return encryptLocalWithKey(getOrCreateLocalKey(),plain);
+  }catch(Throwable t){
+   throw new IllegalArgumentException("设备安全密钥库暂不可用，为保护账号安全未明文保存，请重试或重启设备");
+  }
  }
 
  static String encryptLocalSecret(String plain){
@@ -205,20 +219,53 @@ public final class CloudAccount {
   p.edit().putString("plDel",writeLongMap(del).toString()).apply();
  }
 
+ static String playlistTrackKey(String playlistId,String trackUrl){
+  return playlistId+"\n"+trackUrl;
+ }
+
+ public static void recordPlaylistTrackOp(Context c,String playlistId,String trackUrl,boolean present,long nowMs){
+  if(c==null || playlistId==null || playlistId.isEmpty() || trackUrl==null || trackUrl.isEmpty())return;
+  long stamp=Math.max(2L,nowMs);
+  SharedPreferences p=c.getSharedPreferences(PREFS,0);
+  Map<String,Long> ops=readLongMap(p.getString("plTrackOps","{}"));
+  ops.put(playlistTrackKey(playlistId,trackUrl),present?stamp:-stamp);
+  pruneTombstones(ops,4000,true);
+  p.edit().putString("plTrackOps",writeLongMap(ops).toString()).apply();
+ }
+
+ public static void recordPlaylistTrackOpsBatch(Context c,String playlistId,List<PlayerService.Track> tracks,long nowMs){
+  if(c==null || playlistId==null || playlistId.isEmpty() || tracks==null || tracks.isEmpty())return;
+  long stamp=Math.max(2L,nowMs);
+  SharedPreferences p=c.getSharedPreferences(PREFS,0);
+  Map<String,Long> ops=readLongMap(p.getString("plTrackOps","{}"));
+  for(PlayerService.Track t:tracks){
+   if(t!=null && t.url!=null && !t.url.isEmpty())ops.put(playlistTrackKey(playlistId,t.url),stamp);
+  }
+  pruneTombstones(ops,4000,true);
+  p.edit().putString("plTrackOps",writeLongMap(ops).toString()).apply();
+ }
+
  public static Map<String,Long> loadFavOps(Context c){
   return c==null?new HashMap<>():readLongMap(c.getSharedPreferences(PREFS,0).getString("favOps","{}"));
  }
  public static Map<String,Long> loadPlaylistDeleted(Context c){
   return c==null?new HashMap<>():readLongMap(c.getSharedPreferences(PREFS,0).getString("plDel","{}"));
  }
+ public static Map<String,Long> loadPlaylistTrackOps(Context c){
+  return c==null?new HashMap<>():readLongMap(c.getSharedPreferences(PREFS,0).getString("plTrackOps","{}"));
+ }
  public static void saveSyncState(Context c,Map<String,Long> favOps,Map<String,Long> plDel,long syncMs,String summary){
+  saveSyncState(c,favOps,plDel,null,syncMs,summary);
+ }
+ public static void saveSyncState(Context c,Map<String,Long> favOps,Map<String,Long> plDel,Map<String,Long> plTrackOps,long syncMs,String summary){
   if(c==null)return;
-  c.getSharedPreferences(PREFS,0).edit()
+  SharedPreferences.Editor ed=c.getSharedPreferences(PREFS,0).edit()
    .putString("favOps",writeLongMap(favOps).toString())
    .putString("plDel",writeLongMap(plDel).toString())
    .putLong("lastSyncMs",syncMs)
-   .putString("lastSummary",summary==null?"":summary)
-   .apply();
+   .putString("lastSummary",summary==null?"":summary);
+  if(plTrackOps!=null)ed.putString("plTrackOps",writeLongMap(plTrackOps).toString());
+  ed.apply();
  }
 
  static String deriveSlotKey(String user,String pass){
@@ -280,7 +327,7 @@ public final class CloudAccount {
   return plain.toString("UTF-8");
  }
 
- /** LWW-CRDT bidirectional merge of favorites, playlists, and tombstones. */
+ /** LWW-CRDT bidirectional merge of favorites, playlists, playlist track edits, and tombstones. */
  static Snapshot mergeSnapshots(Snapshot local,JSONObject remote)throws Exception{
   Map<String,Long> lOps=new HashMap<>(local.favOps);
   LinkedHashMap<String,PlayerService.Track> catalog=new LinkedHashMap<>();
@@ -291,9 +338,17 @@ public final class CloudAccount {
   }
 
   Map<String,Long> plDel=new HashMap<>(local.playlistDeleted);
+  Map<String,Long> lPtOps=new HashMap<>(local.playlistTrackOps);
   LinkedHashMap<String,PlaylistStore.Playlist> mergedPls=new LinkedHashMap<>();
   for(PlaylistStore.Playlist p:local.playlists){
-   if(!plDel.containsKey(p.id))mergedPls.put(p.id,new PlaylistStore.Playlist(p.id,p.name,p.tracks));
+   if(!plDel.containsKey(p.id)){
+    mergedPls.put(p.id,new PlaylistStore.Playlist(p.id,p.name,p.tracks));
+    for(PlayerService.Track t:p.tracks){
+     String k=playlistTrackKey(p.id,t.url);
+     Long cur=lPtOps.get(k);
+     if(cur==null || cur<=0L)lPtOps.put(k,1L);
+    }
+   }
   }
 
   if(remote==null){
@@ -301,7 +356,7 @@ public final class CloudAccount {
    for(Map.Entry<String,PlayerService.Track> e:catalog.entrySet()){
     if(lOps.getOrDefault(e.getKey(),0L)>0L)finalFavs.add(e.getValue());
    }
-   return new Snapshot(finalFavs,lOps,new ArrayList<>(mergedPls.values()),plDel,local.playbackMode,local.visuals);
+   return new Snapshot(finalFavs,lOps,new ArrayList<>(mergedPls.values()),plDel,lPtOps,local.playbackMode,local.visuals);
   }
 
   ArrayList<PlayerService.Track> rFavs=remote.has("favorites")?LibraryBackup.tracks(remote.getJSONArray("favorites")):new ArrayList<>();
@@ -336,21 +391,56 @@ public final class CloudAccount {
   pruneTombstones(plDel,300,false);
   for(String deadId:plDel.keySet())mergedPls.remove(deadId);
 
-  if(remote.has("playlists")){
-   ArrayList<PlaylistStore.Playlist> rPls=PlaylistStore.decode(remote.getJSONArray("playlists"));
-   for(PlaylistStore.Playlist rp:rPls){
-    if(plDel.containsKey(rp.id))continue;
-    PlaylistStore.Playlist existing=mergedPls.get(rp.id);
-    if(existing==null && mergedPls.size()<100){
-     mergedPls.put(rp.id,rp);
-    }else if(existing!=null){
-     ArrayList<PlayerService.Track> combined=new ArrayList<>(existing.tracks);
-     LibraryBackup.mergeQueue(combined,rp.tracks);
-     if(combined.size()<=1000)mergedPls.put(existing.id,new PlaylistStore.Playlist(existing.id,existing.name,combined));
-    }
+  Map<String,Long> rPtOps=readLongMapObj(remote.optJSONObject("playlistTrackOps"));
+  ArrayList<PlaylistStore.Playlist> rPls=remote.has("playlists")?PlaylistStore.decode(remote.getJSONArray("playlists")):new ArrayList<>();
+  for(PlaylistStore.Playlist rp:rPls){
+   if(plDel.containsKey(rp.id))continue;
+   for(PlayerService.Track t:rp.tracks){
+    String k=playlistTrackKey(rp.id,t.url);
+    Long cur=rPtOps.get(k);
+    if(cur==null || cur<=0L)rPtOps.put(k,1L);
    }
   }
-  return new Snapshot(mergedFavs,winOps,new ArrayList<>(mergedPls.values()),plDel,local.playbackMode,local.visuals);
+  Set<String> allPtKeys=new LinkedHashSet<>();
+  allPtKeys.addAll(lPtOps.keySet());allPtKeys.addAll(rPtOps.keySet());
+  Map<String,Long> winPtOps=new HashMap<>();
+  for(String k:allPtKeys){
+   int sep=k.indexOf('\n');
+   if(sep>0 && plDel.containsKey(k.substring(0,sep)))continue;
+   long a=lPtOps.getOrDefault(k,0L),b=rPtOps.getOrDefault(k,0L);
+   long aa=Math.abs(a),ab=Math.abs(b);
+   long w=ab>aa?b:(aa>ab?a:Math.max(a,b));
+   if(w!=0L)winPtOps.put(k,w);
+  }
+  pruneTombstones(winPtOps,4000,true);
+
+  LinkedHashMap<String,PlaylistStore.Playlist> remoteById=new LinkedHashMap<>();
+  for(PlaylistStore.Playlist rp:rPls){
+   if(!plDel.containsKey(rp.id))remoteById.put(rp.id,rp);
+  }
+  LinkedHashSet<String> allPlIds=new LinkedHashSet<>();
+  allPlIds.addAll(mergedPls.keySet());
+  for(String rid:remoteById.keySet()){
+   if(allPlIds.size()<100 || allPlIds.contains(rid))allPlIds.add(rid);
+  }
+  ArrayList<PlaylistStore.Playlist> finalPlaylists=new ArrayList<>();
+  for(String pid:allPlIds){
+   PlaylistStore.Playlist lp=mergedPls.get(pid);
+   PlaylistStore.Playlist rp=remoteById.get(pid);
+   String name=lp!=null?lp.name:rp.name;
+   ArrayList<PlayerService.Track> combined=new ArrayList<>();
+   if(lp!=null)combined.addAll(lp.tracks);
+   if(rp!=null)LibraryBackup.mergeQueue(combined,rp.tracks);
+   ArrayList<PlayerService.Track> kept=new ArrayList<>();
+   for(PlayerService.Track t:combined){
+    if(winPtOps.getOrDefault(playlistTrackKey(pid,t.url),1L)>0L){
+     kept.add(t);
+     if(kept.size()>=1000)break;
+    }
+   }
+   finalPlaylists.add(new PlaylistStore.Playlist(pid,name,kept));
+  }
+  return new Snapshot(mergedFavs,winOps,finalPlaylists,plDel,winPtOps,local.playbackMode,local.visuals);
  }
 
  static String encodeSnapshotJson(Snapshot s)throws JSONException{
@@ -369,6 +459,7 @@ public final class CloudAccount {
    .put("favOps",writeLongMap(s.favOps))
    .put("playlists",plArr)
    .put("playlistDeleted",writeLongMap(s.playlistDeleted))
+   .put("playlistTrackOps",writeLongMap(s.playlistTrackOps))
    .put("playbackMode",s.playbackMode);
   if(s.visuals!=null){
    root.put("visuals",new JSONObject().put("circle",s.visuals.circle).put("motion",s.visuals.motion).put("bars",s.visuals.bars));

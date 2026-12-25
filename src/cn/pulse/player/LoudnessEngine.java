@@ -242,20 +242,39 @@ public final class LoudnessEngine {
   synchronized(STORE_LOCK){ensureLoaded(c);return memCache.get(trackKey);}
  }
 
- public static void save(Context c,String trackKey,float lufs,float peak){
-  if(c==null || trackKey==null || trackKey.isEmpty() || Float.isNaN(lufs))return;
-  String json;
-  synchronized(STORE_LOCK){
-   ensureLoaded(c);
-   memCache.put(trackKey,new Entry(lufs,peak));
-   JSONObject o=new JSONObject();
-   try{
-    for(Map.Entry<String,Entry> e:memCache.entrySet()){
-     o.put(e.getKey(),String.format(Locale.US,"%.2f,%.3f",e.getValue().lufs,e.getValue().peak));
-    }
-   }catch(Exception ignored){}
-   json=o.toString();
+  private static final java.util.concurrent.ExecutorService SAVE_EXEC=java.util.concurrent.Executors.newSingleThreadExecutor(r->{
+   Thread t=new Thread(r,"pulse-r128-save");t.setDaemon(true);return t;
+  });
+  private static boolean saveScheduled=false;
+
+  public static void save(Context c,String trackKey,float lufs,float peak){
+   if(c==null || trackKey==null || trackKey.isEmpty() || Float.isNaN(lufs))return;
+   final Context appCtx=c.getApplicationContext()!=null?c.getApplicationContext():c;
+   boolean schedule;
+   synchronized(STORE_LOCK){
+    ensureLoaded(appCtx);
+    memCache.put(trackKey,new Entry(lufs,peak));
+    schedule=!saveScheduled;
+    saveScheduled=true;
+   }
+   if(schedule){
+    SAVE_EXEC.execute(()->flushSavedEntries(appCtx));
+   }
   }
-  try{c.getSharedPreferences("loudness_r128",0).edit().putString("entries",json).apply();}catch(Exception ignored){}
+
+  private static void flushSavedEntries(Context appCtx){
+   String json;
+   synchronized(STORE_LOCK){
+    saveScheduled=false;
+    if(memCache==null)return;
+    JSONObject o=new JSONObject();
+    try{
+     for(Map.Entry<String,Entry> e:memCache.entrySet()){
+      o.put(e.getKey(),String.format(Locale.US,"%.2f,%.3f",e.getValue().lufs,e.getValue().peak));
+     }
+    }catch(Exception ignored){}
+    json=o.toString();
+   }
+   try{appCtx.getSharedPreferences("loudness_r128",0).edit().putString("entries",json).apply();}catch(Exception ignored){}
+  }
  }
-}

@@ -49,7 +49,7 @@ public final class TrackDownloads {
    DownloadManager.Request request=new DownloadManager.Request(Uri.parse(source)).setTitle(name).setDescription("G music · 歌曲下载").setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED).setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,"G music/"+safe+"-"+System.currentTimeMillis()+"."+extension);
    if(mime!=null)request.setMimeType(mime);
    if(bili){
-    for(Map.Entry<String,String> h:BiliClient.headers().entrySet())request.addRequestHeader(h.getKey(),h.getValue());
+    for(Map.Entry<String,String> h:BiliClient.mediaHeaders().entrySet())request.addRequestHeader(h.getKey(),h.getValue());
    }else{
     request.addRequestHeader("User-Agent",ua);
    }

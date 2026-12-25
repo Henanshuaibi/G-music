@@ -1186,7 +1186,110 @@ public final class UsbExclusiveCheck {
   int qAac64=PlaylistImporter.mediaQualityScore(new PlaylistImporter.ResolvedMedia("bili:6","https://x","audio/mp4",null,"",64));
   expect(qFlac>qDolby && qDolby>qOpus && qOpus>=qAac192 && qAac192>qAac128 && qAac128>qAac64 && qAac128<480,"Auto-source quality scorer ranks FLAC > Dolby > Opus >= 192k AAC > 128k > 64k and flags <175k for upgrade");
 
-  System.out.println("PASS: v1.30 Zero-Mud 12-Mode Acoustic Audit + Low-Bitrate Rescue + High-Fidelity Source Selection");
+  // 1.36 Regression Tests: BiliClient mediaHeaders privacy, UAC EP0 dedup, 64-bit limiter index, mono DSP & 192kHz latency, configHasLimiter, LiveFeed, file-based lyric LRU, playlist track CRDT
+  BiliClient.setUserSessdata(null,"secret_vip_token_123456");
+  try{
+   Map<String,String> apiHdrs=BiliClient.headers();
+   Map<String,String> cdnHdrs=BiliClient.mediaHeaders();
+   expect(apiHdrs.containsKey("Cookie") && apiHdrs.get("Cookie").contains("SESSDATA=secret_vip_token_123456"),"BiliClient.headers() keeps SESSDATA for API requests");
+   expect(!cdnHdrs.containsKey("Cookie") && "https://www.bilibili.com/".equals(cdnHdrs.get("Referer")),"BiliClient.mediaHeaders() strips Cookie/SESSDATA for CDN & downloads");
+  }finally{BiliClient.setUserSessdata(null,"");}
+
+  expect(!UsbDacDriver.shouldWriteVolume(-512,-512) && UsbDacDriver.shouldWriteVolume(Integer.MIN_VALUE,-512) && UsbDacDriver.shouldWriteVolume(-512,-256),"UsbDacDriver skips redundant EP0 volume writes when Q8 is unchanged");
+  expect(!UsbDacDriver.shouldWriteMute(false,null,true) && !UsbDacDriver.shouldWriteMute(true,Boolean.FALSE,false) && UsbDacDriver.shouldWriteMute(true,Boolean.FALSE,true) && UsbDacDriver.shouldWriteMute(true,null,false),"UsbDacDriver skips redundant EP0 mute writes when mute state is unchanged");
+
+  me.ensureRate(48000);me.reset();
+  me.setSampleCounterForTest((long)Integer.MAX_VALUE-5L);
+  double[] wrapL=new double[2048],wrapR=new double[2048];
+  for(int f=0;f<2048;f++){double s=1.35*Math.sin(2.0*Math.PI*1000.0*f/48000.0);wrapL[f]=s;wrapR[f]=s;}
+  me.processLookaheadLimiter(wrapL,wrapR,2048,0.96);
+  double wrapPeak=0.0;
+  for(int f=300;f<2048;f++)wrapPeak=Math.max(wrapPeak,Math.abs(wrapL[f]));
+  expect(wrapPeak>0.60 && wrapPeak<=0.975,"64-bit MasteringEngine limiter counter crosses Integer.MAX_VALUE cleanly without deque hang: pk="+wrapPeak);
+
+  HiFiDsp.Config eqOnlyCfg=new HiFiDsp.Config(1,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100);
+  HiFiDsp.Config limCfg=new HiFiDsp.Config(0,0,-6,0,0,false,0,0,0,0,true,false,false,ParametricEq.EMPTY,Convolver.PRESET_STUDIO,0,0,true,0,0,0,100);
+  expect(!HiResPlayer.configHasLimiter(true,eqOnlyCfg) && HiResPlayer.configHasLimiter(true,limCfg) && !HiResPlayer.configHasLimiter(false,limCfg),"HiResPlayer.configHasLimiter accurately detects whether DSP limiter is active");
+
+  HiFiDsp.Processor monoDsp=new HiFiDsp.Processor();
+  float[] monoBuf=new float[4096];
+  for(int f=0;f<monoBuf.length;f++)monoBuf[f]=(float)(0.5*Math.sin(2.0*Math.PI*62.0*f/192000.0));
+  monoDsp.process(monoBuf,0,monoBuf.length,1,192000,limCfg,false,true,1.0f,false,false);
+  double monoMax=0.0;boolean monoFinite=true;
+  for(float v:monoBuf){if(Float.isNaN(v)||Float.isInfinite(v))monoFinite=false;monoMax=Math.max(monoMax,Math.abs(v));}
+  expect(monoFinite && monoMax>0.01 && monoMax<0.99,"HiFiDsp processes mono track through EQ + 2x2 Convolver + Lookahead cleanly: max="+monoMax);
+  expect(monoDsp.latencyFrames()==Convolver.BLOCK+512,"HiFiDsp.latencyFrames reports exact 192kHz convolver + 3ms lookahead latency (1536 > old 1408): "+monoDsp.latencyFrames());
+
+  PcmAnalyzer.LiveFeed lf=new PcmAnalyzer.LiveFeed();
+  AudioReaction ar=new AudioReaction();
+  lf.setActive(true);
+  float[] feedStereo=new float[4096*2];
+  for(int f=0;f<4096;f++){float s=(float)(0.6*Math.sin(2.0*Math.PI*220.0*f/48000.0));feedStereo[f*2]=s;feedStereo[f*2+1]=s;}
+  lf.push(feedStereo,0,feedStereo.length,2,48000,0L);
+  expect(lf.feedFrame(2048L,48000,ar,1000L),"PcmAnalyzer.LiveFeed delivers FFT packet directly from decoded stream");
+  AudioReaction.Frame arFrame=new AudioReaction.Frame();
+  ar.copy(arFrame,1000L,true);
+  expect(arFrame.signal && arFrame.bass>0.01f,"PcmAnalyzer.LiveFeed + LUT PcmSignal detects 220Hz bass energy: "+arFrame.bass);
+  lf.setActive(false);
+  expect(!lf.feedFrame(2048L,48000,ar,1050L),"PcmAnalyzer.LiveFeed clears and pauses cleanly when deactivated");
+
+  File lrcCacheDir=new File(dir,"lrc_lru_test");
+  try{
+   LrcLyrics.writeCacheFile(lrcCacheDir,"bili:u1","[00:01.00]一",2);
+   new File(lrcCacheDir,LrcLyrics.lyricCacheFileName("bili:u1")).setLastModified(System.currentTimeMillis()-60000L);
+   LrcLyrics.writeCacheFile(lrcCacheDir,"bili:u2","[00:01.00]二",2);
+   new File(lrcCacheDir,LrcLyrics.lyricCacheFileName("bili:u2")).setLastModified(System.currentTimeMillis()-30000L);
+   LrcLyrics.writeCacheFile(lrcCacheDir,"bili:u3","[00:01.00]三",2);
+   expect(LrcLyrics.readCacheFile(lrcCacheDir,"bili:u1").isEmpty(),"File-based LrcLyrics LRU evicts oldest entry beyond cap");
+   expect("[00:01.00]二".equals(LrcLyrics.readCacheFile(lrcCacheDir,"bili:u2")) && "[00:01.00]三".equals(LrcLyrics.readCacheFile(lrcCacheDir,"bili:u3")),"File-based LrcLyrics LRU retains recent entries intact");
+   LrcLyrics.deleteCacheFile(lrcCacheDir,"bili:u2");
+   expect(LrcLyrics.readCacheFile(lrcCacheDir,"bili:u2").isEmpty(),"LrcLyrics.deleteCacheFile deletes target entry");
+  }finally{AudioDiskCache.clearDir(lrcCacheDir);lrcCacheDir.delete();}
+
+  PlayerService.Track crdt1=new PlayerService.Track("Song1","Artist","yt:crdt1",200000);
+  PlayerService.Track crdt2=new PlayerService.Track("Song2","Artist","yt:crdt2",210000);
+  PlaylistStore.Playlist plPhone=new PlaylistStore.Playlist("pl1","常听",Collections.singletonList(crdt2));
+  PlaylistStore.Playlist plTablet=new PlaylistStore.Playlist("pl1","常听",Arrays.asList(crdt1,crdt2));
+  Map<String,Long> phonePtOps=new HashMap<>();phonePtOps.put(CloudAccount.playlistTrackKey("pl1",crdt1.url),-5000L);
+  Map<String,Long> tabletPtOps=new HashMap<>();tabletPtOps.put(CloudAccount.playlistTrackKey("pl1",crdt1.url),2000L);
+  CloudAccount.Snapshot sPhone=new CloudAccount.Snapshot(Collections.emptyList(),Collections.emptyMap(),Collections.singletonList(plPhone),Collections.emptyMap(),phonePtOps,0,VisualSettings.DEFAULT);
+  CloudAccount.Snapshot sTablet=new CloudAccount.Snapshot(Collections.emptyList(),Collections.emptyMap(),Collections.singletonList(plTablet),Collections.emptyMap(),tabletPtOps,0,VisualSettings.DEFAULT);
+  CloudAccount.Snapshot mDel=CloudAccount.mergeSnapshots(sPhone,new org.json.JSONObject(CloudAccount.encodeSnapshotJson(sTablet)));
+  expect(mDel.playlists.size()==1 && mDel.playlists.get(0).tracks.size()==1 && crdt2.url.equals(mDel.playlists.get(0).tracks.get(0).url),"CloudAccount playlist track CRDT tombstone prevents deleted track resurrection");
+  Map<String,Long> reAddOps=new HashMap<>();reAddOps.put(CloudAccount.playlistTrackKey("pl1",crdt1.url),9000L);
+  CloudAccount.Snapshot sReAdd=new CloudAccount.Snapshot(Collections.emptyList(),Collections.emptyMap(),Collections.singletonList(plTablet),Collections.emptyMap(),reAddOps,0,VisualSettings.DEFAULT);
+  CloudAccount.Snapshot mReAdd=CloudAccount.mergeSnapshots(mDel,new org.json.JSONObject(CloudAccount.encodeSnapshotJson(sReAdd)));
+  expect(mReAdd.playlists.size()==1 && mReAdd.playlists.get(0).tracks.size()==2,"CloudAccount playlist track CRDT allows newer re-add to win cleanly");
+
+  // 1.36 Flagship Clarity ("旗舰揭纱解析") Dynamic Headroom, Anti-Veil & Anti-Congestion Audit (IE 200, TRN Mermaid, General)
+  for(int prof:new int[]{HiFiDsp.PROFILE_IE200,HiFiDsp.PROFILE_MERMAID,HiFiDsp.PROFILE_GENERAL}){
+   HiFiDsp.Config c3=HiFiDsp.buildMasterMode(prof,3,null);
+   expect(c3.holographic==0 && c3.dseeMode==1 && c3.multiband==1,"Mode 3 ("+HiFiDsp.PROFILE_SHORT[prof]+") disables phase-smearing holographic & lossless DSEE hash and uses light multiband");
+   if(prof==HiFiDsp.PROFILE_GENERAL)expect(c3.eqPreset==3,"General profile Mode 3 uses transparent clarity EQ 3 instead of warm treble-cutting EQ 4");
+   float[] sweep3=multiTone.clone();
+   auditDsp.reset();auditDsp.process(sweep3,0,sweep3.length,2,48000,c3,false,true,1.0f,false,false);
+   double c3a210=dftAmp(sweep3,4096,8192,48000,210.0);
+   double c3a1k=dftAmp(sweep3,4096,8192,48000,1000.0);
+   double c3a3k=dftAmp(sweep3,4096,8192,48000,3000.0);
+   double c3a10k=dftAmp(sweep3,4096,8192,48000,10000.0);
+   double mud3Db=20.0*Math.log10(Math.max(1e-6,c3a210)/Math.max(1e-6,c3a1k));
+   double clar3Db=20.0*Math.log10(Math.max(1e-6,c3a3k)/Math.max(1e-6,c3a1k));
+   double air3Db=20.0*Math.log10(Math.max(1e-6,c3a10k)/Math.max(1e-6,c3a1k));
+   // Realistic dynamic pop master (-11 LUFS bed + crisp drum/vocal transients peaking ~-1.5 dBFS)
+   float[] popMix=new float[24000*2];
+   for(int f=0;f<24000;f++){
+    double bed=0.11*Math.sin(2.0*Math.PI*60.0*f/48000.0)+0.09*Math.sin(2.0*Math.PI*220.0*f/48000.0)+0.13*Math.sin(2.0*Math.PI*1100.0*f/48000.0)+0.09*Math.sin(2.0*Math.PI*3200.0*f/48000.0)+0.07*Math.sin(2.0*Math.PI*10500.0*f/48000.0);
+    double beat=(f%6000<240)?0.28*Math.exp(-(f%6000)/120.0)*Math.sin(2.0*Math.PI*1800.0*f/48000.0):0.0;
+    float s=(float)(bed+beat);
+    popMix[f*2]=s;popMix[f*2+1]=(float)(bed*0.92+beat);
+   }
+   auditDsp.reset();auditDsp.process(popMix,0,popMix.length,2,48000,c3,false,true,1.0f,false,false);
+   double grDb=auditDsp.limiterMaxGrDb();
+   System.out.println(String.format(Locale.US,"  [Mode 3 %s] 210Hz(mud)=%+.1fdB  3k(clar)=%+.1fdB  10k(air)=%+.1fdB  popMaxGR=%.2fdB",HiFiDsp.PROFILE_SHORT[prof],mud3Db,clar3Db,air3Db,grDb));
+   expect(mud3Db<-1.2 && clar3Db>0.5 && air3Db>-0.5 && grDb<3.5,"Mode 3 ("+HiFiDsp.PROFILE_SHORT[prof]+") stays veiled-free, crisp & dynamic without brickwall pumping: mud="+mud3Db+" clar="+clar3Db+" air="+air3Db+" gr="+grDb);
+  }
+
+  System.out.println("PASS: v1.36 UAC Anti-Storm + Zero-Leak + LiveFeed + DSP + Sync Checks");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;

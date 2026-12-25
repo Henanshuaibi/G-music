@@ -1,5 +1,25 @@
 # G music 更新日志
 
+## 1.36（UAC 音量防风暴、旗舰解析去闷去杂、零双份解码流量与息屏省电）
+
+- **「旗舰揭纱解析」与重度 DSP 模式深度去闷、去杂调校**（[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[MasteringEngine.java](src/cn/pulse/player/MasteringEngine.java)、[Convolver.java](src/cn/pulse/player/Convolver.java)）：
+  1. 重排 Stage 2 处理管线为「线性 FIR 卷积 → 轻度三段微细节 → 有损空气重建 → >340Hz 瞬态揭纱 → 空间」，彻底消除此前瞬态尖峰撞击非线性 DSEE 泛音、又被多段压缩器反压抽吸的发杂问题；
+  2. 收紧多段向上压缩触发区（由凹函数改为线性仅抬升真正弱音呼吸细节，不再把中等音量伴奏与混响顶到人声平面），并放宽向下阈值至 -7.5 dBFS、收敛等响补偿上限，让 3ms 真峰值前瞻限幅器只做干净保护而不再常年深压；
+  3. 精修「旗舰揭纱解析」：修复通用耳机档误回退「温润流行人声（砍高频）」的隐患（改为通透器乐 EQ）；关闭全通相位涂抹、`DSEE` 改为无损自动旁路防高频毛刺；人声微调与全息浮雕频点从偏鼻音的 1.45–1.85 kHz 迁至清澈的 2.25–2.55 kHz；重调 IE 200 / TRN 美人鱼 1024 阶旗舰 FIR（深切 160–320 Hz 浑浊、去鼻音堆叠、收窄齿音豁口），升级后自动刷新旧版内置大师预设。
+- **UAC 硬件独占音量防风暴与原生驱动加固**（[jni/gmusic_uac.c](jni/gmusic_uac.c)、[UsbDacDriver.java](src/cn/pulse/player/UsbDacDriver.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[MainActivity.java](src/cn/pulse/player/MainActivity.java)、[FocusActivity.java](src/cn/pulse/player/FocusActivity.java)）：
+  1. `UsbDacDriver` 在初始化探测静音通道模式，对未变化的 Q8 硬件音量与静音状态零重复下发 EP0 `controlTransfer`，连续 3 次 EP0 失败自动熔断回退软件音量，并改用 `rd.lock() + ctrlLock` 消除 `applyVolume` 与 `close()` 竞态；
+  2. `PlayerService` 合并节流快速连按音量键（40ms 间隔），改用轻量 UI 监听刷新取代全量通知栏/MediaSession 轰炸；前台主界面与横屏专注页直接接管实体音量键并弹出轻量化 `USB 音量` 提示条；
+  3. `gmusic_uac.c` 将单包微秒级淡入淡出升级为跨包 5ms 余弦包络，`nativeClose` 增加退出前 URB 排空回收循环，彻底杜绝爆音与退出时内核悬空 URB；
+  4. 拔出 USB 小尾巴时即使底层写入先于 `DETACHED` 广播报错也立即暂停保护，不再触发 300ms 延迟后切外放；`usbReceiver` 在 Android 13+ 收紧为 `RECEIVER_NOT_EXPORTED`。
+- **隐私安全与零双份流量/解码**（[BiliClient.java](src/cn/pulse/player/BiliClient.java)、[PcmAnalyzer.java](src/cn/pulse/player/PcmAnalyzer.java)、[PcmSignal.java](src/cn/pulse/player/PcmSignal.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[UsbExclusive.java](src/cn/pulse/player/UsbExclusive.java)）：
+  1. 新增不含 `Cookie/SESSDATA` 的 `BiliClient.mediaHeaders()` 用于 B 站音频 CDN 播放与下载，防止账号凭证外泄；本地账号密码与 `SESSDATA` 强制走 Android Keystore 加密；
+  2. `PcmAnalyzer.LiveFeed` 直接从 `HiResPlayer` 已解码音频流零分配采样，UI 渲染帧按需执行查表加速 FFT，彻底省掉开启可视化时的第二路网络下载与第二路 `MediaCodec` 解码；
+  3. 复用预探测 `SourceSpec` 与已打开的 `MediaExtractor`，消除在线切歌前多余的 HTTPS 探测连接。
+- **母带 DSP 健壮性、R128 响度与息屏续航优化**（[MasteringEngine.java](src/cn/pulse/player/MasteringEngine.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[LoudnessEngine.java](src/cn/pulse/player/LoudnessEngine.java)、[FloatingLyrics.java](src/cn/pulse/player/FloatingLyrics.java)、[LrcLyrics.java](src/cn/pulse/player/LrcLyrics.java)、[CloudAccount.java](src/cn/pulse/player/CloudAccount.java)）：
+  1. 修复 `MasteringEngine` 前瞻限幅器 `int` 计数器溢出并将 2x Half-Band 滤波器改为 2 的幂环形缓冲；修复 `HiFiDsp` 单声道音轨未同步右声道问题；统一 `HiResPlayer.configHasLimiter()` 并在运行期动态刷新 R128 限幅保护；将 `LoudnessEngine.save()` 移出音频线程；192kHz 曲尾排空动态匹配 `dsp.latencyFrames() + 128`；
+  2. 桌面悬浮歌词在息屏时自动停止 180ms 定时刷新；在线歌曲完成 100% 内存预载后自动释放 `WifiLock`；
+  3. 歌词在线缓存迁出 `SharedPreferences` 改为 `cacheDir/lyrics` 原子文件 LRU；更新/清除 B 站 `SESSDATA` 自动清旧音质缓存；云同步补齐歌单曲目级 LWW 删除同步并清理历史残留键；拆分 `CloudSyncUi` 与 `SoundConsoleUi` 精简 `MainActivity`。
+
 ## 0.45（外部音乐软件歌单批量导入 + 双源智能按需匹配）
 
 - **一键批量导入外部歌单**（[PlaylistImporter.java](src/cn/pulse/player/PlaylistImporter.java)、[PlaylistImportUi.java](src/cn/pulse/player/PlaylistImportUi.java)）：
