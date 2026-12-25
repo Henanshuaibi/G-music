@@ -241,40 +241,40 @@ public final class HiFiDsp {
   if(mode==0){
    return new Config(0,0,0,0,0,false,0,0,bal,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100);
   }else if(mode==1){
-   // 万元金砖母带重制：耳机物理校准 + 紧致不轰低频 + 通透人声 + 轻度微细节（不拉杂背景）+ 智能有损补空气 + 2x微胆味
-   return new Config(iemEq,0,0,1,2,false,0,1,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_DMPZ1,1,0,true,1,1,1,92);
+   // 万元金砖母带重制：耳机物理校准 + 紧致自然低频 + 轻度微细节（零瞬态泵浦）+ 智能有损补空气 + 2x微胆味
+   return new Config(iemEq,0,0,1,1,false,0,1,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_DMPZ1,0,0,true,1,1,1,90);
   }else if(mode==2){
-   // 森海 HD 800S 开放大耳幻境：先校平耳机齿音峰，再叠开放厅堂 2x2 广角声场与通透极高频空气感
-   return new Config(iemEq,0,iemEq==1?-2:-1,0,2,false,0,0,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_HD800S,1,0,true,1,1,1,92);
+   // 森海 HD 800S 开放大耳幻境：先校平耳机齿音峰，再叠开放厅堂 2x2 广角声场与通透极高频空气感（零瞬态泵浦）
+   return new Config(iemEq,0,iemEq==1?-2:-1,0,1,false,0,0,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_HD800S,0,0,true,0,1,1,90);
   }else if(mode==3){
-   // 旗舰揭纱高解析：耳机专属 1024 阶去糊旗舰 FIR（通用档用通透 EQ）+ 干净 >340Hz 刀刻瞬态 + 零相位涂抹 + 无损自动旁路 DSEE
+   // 旗舰揭纱高解析（纯线性发烧参考）：零多段相位旋转 · 零4ms瞬态泵浦 · 零相位涂抹 · 单路 1024 阶参考 FIR + 有损智能空气重建
    int conv=prof==PROFILE_IE200?Convolver.PRESET_IE200_FLAGSHIP:(prof==PROFILE_MERMAID?Convolver.PRESET_MERMAID_FLAGSHIP:Convolver.PRESET_OFF);
    int eq=conv==0?(prof==PROFILE_BT?6:3):0;
-   return new Config(eq,0,0,1,2,false,0,0,bal,0,true,true,night,peq,conv,2,0,true,1,0,1,100);
+   return new Config(eq,0,0,0,0,false,0,0,bal,0,true,true,night,peq,conv,0,0,true,0,0,1,100);
   }else if(mode==4){
-   // 录音棚近场音箱外化：耳机校准 + 真 2x2 HRTF（已内置跨耳声场，不叠加双重 Crossfeed）+ 精准平衡监听
-   return new Config(iemEq,0,iemEq==1?-1:0,1,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_STUDIO,1,0,true,1,0,1,100);
+   // 录音棚近场音箱外化：耳机校准 + 真 2x2 HRTF（零压缩、零瞬态泵浦，精准平衡监听）
+   return new Config(iemEq,0,iemEq==1?-1:0,1,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_STUDIO,0,0,true,0,0,1,100);
   }else if(mode==5){
    // 万人演唱会前排 Live：耳机校准 + 震撼大体育场 3D 声场 + 清晰 PA 人声 + 紧致现场低频
-   return new Config(iemEq,0,iemEq==1?0:1,1,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_LIVE_STADIUM,1,1,true,1,1,1,88);
+   return new Config(iemEq,0,iemEq==1?0:1,1,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_LIVE_STADIUM,1,1,true,1,1,1,85);
   }else if(mode==6){
-   // 甲类胆机毒人声：耳机校准 + 2x零混叠单端三极管偶次谐波 + 润厚人声同时保持通透不闷
-   return new Config(iemEq,0,iemEq==1?0:1,2,0,false,1,2,bal,iemEq>0?0:-2,true,true,night,peq,Convolver.PRESET_TUBE_CONSOLE,1,0,true,1,0,1,100);
+   // 甲类胆机毒人声：耳机校准 + 2x零混叠单端三极管偶次谐波 + 润厚人声（零瞬态泵浦）
+   return new Config(iemEq,0,iemEq==1?0:1,1,0,false,1,2,bal,iemEq>0?0:-2,true,true,night,peq,Convolver.PRESET_TUBE_CONSOLE,0,0,true,0,0,1,100);
   }else if(mode==7){
-   // 维也纳金色大厅 3D：耳机校准 + 260ms 丝绒厅堂 2x2 交响声场 + 自然微细节 + 宽广脱塞
-   return new Config(iemEq,0,iemEq==1?-1:0,1,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_HALL,1,0,true,1,1,1,85);
+   // 维也纳金色大厅 3D：耳机校准 + 260ms 丝绒厅堂 2x2 交响声场（保留完整大动态）
+   return new Config(iemEq,0,iemEq==1?-1:0,0,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_HALL,0,0,true,0,1,1,82);
   }else if(mode==8){
-   // 女毒清甜贴耳：耳机校准 + 512阶甜润人声浮雕 FIR + 精准斩齿音 + 零相位涂抹贴耳人声 + 轻度电子管水润光泽
-   return new Config(iemEq,0,iemEq==1?-2:-1,2,2,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_FEMALE_VOCAL,1,0,true,1,0,1,100);
+   // 女毒清甜贴耳：耳机校准 + 512阶甜润人声浮雕 FIR + 精准斩齿音 + 轻度电子管水润光泽（零相位涂抹与泵浦）
+   return new Config(iemEq,0,iemEq==1?-2:-1,1,1,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_FEMALE_VOCAL,0,0,true,0,0,1,100);
   }else if(mode==9){
-   // 黑胶模拟怀旧：耳机校准 + 2x2 盘带黑胶暖声底（内置唱头串扰，不重复叠加 Crossfeed）+ 浓郁 2x 零混叠偶次谐波
-   return new Config(iemEq,0,iemEq==1?0:1,1,-1,false,0,2,bal,iemEq>0?0:-1,true,false,night,peq,Convolver.PRESET_VINYL_MASTER,1,0,true,1,0,0,100);
+   // 黑胶模拟怀旧：耳机校准 + 2x2 盘带黑胶暖声底 + 浓郁 2x 零混叠偶次谐波（零瞬态泵浦）
+   return new Config(iemEq,0,iemEq==1?0:1,1,-1,false,0,2,bal,iemEq>0?0:-1,true,false,night,peq,Convolver.PRESET_VINYL_MASTER,0,0,true,0,0,0,100);
   }else if(mode==10){
    // 电音重低音炮：耳机校准 + 2x2 紧致超低潜箱体 + 深挖 210Hz 去糊 + 澎湃虚拟低音炮 + 刀刻鼓点
    return new Config(iemEq,0,iemEq==1?1:2,1,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_CLUB_SUB,2,2,true,1,1,1,100);
   }else if(mode==11){
-   // 爵士深夜小酒馆：耳机校准 + 2x2 暖木早反射近场氛围 + 轻度零混叠胆味 + 通透萨克斯与人声
-   return new Config(iemEq,0,iemEq==1?0:1,1,1,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_JAZZ_CLUB,1,0,true,1,0,1,86);
+   // 爵士深夜小酒馆：耳机校准 + 2x2 暖木早反射近场氛围 + 轻度零混叠胆味（保留自然微动态）
+   return new Config(iemEq,0,iemEq==1?0:1,1,1,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_JAZZ_CLUB,0,0,true,0,0,1,84);
   }else{
    // ACG 二次元高速燃曲：耳机校准 + 512阶密集编曲分层 FIR + 刀刻高速瞬态 + 零相位涂抹高分离
    return new Config(iemEq,0,iemEq==1?0:1,1,2,false,0,0,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_ACG_ANISONG,2,1,true,1,0,1,100);
@@ -339,11 +339,11 @@ public final class HiFiDsp {
   ed.apply();
   return true;
  }
- private static final int TUNING_VER=136;
+ private static final int TUNING_VER=137;
  private static String profilePrefix(int profile){return profile<=0?"":("p"+profile+"_");}
  private static Config defaultForProfile(int profile){
   if(profile==PROFILE_IE200 || profile==PROFILE_MERMAID)return buildMasterMode(profile,3,null);
-  if(profile==PROFILE_BT)return new Config(6,0,0,1,2,false,0,0,0,0,true,true,false,ParametricEq.EMPTY,0,1,0,true,1,0,1,100);
+  if(profile==PROFILE_BT)return new Config(6,0,0,0,1,false,0,0,0,0,true,true,false,ParametricEq.EMPTY,0,0,0,true,0,0,1,100);
   return new Config(0,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100);
  }
 
@@ -789,7 +789,7 @@ public final class HiFiDsp {
 
    final boolean runConv=doConv && convolver.isReady();
    final boolean doCf=eff.crossfeed>0 && channels>=2;
-   final boolean do3d=(eff.stage3d>0 || btAuto) && channels>=2;
+   final boolean do3d=eff.stage3d>0 && channels>=2;
    final boolean doWarmth=eff.warmth>0;
    final boolean doBal=eff.balanceSteps!=0 && channels>=2;
    final boolean doNorm=eff.loudnessNorm;
@@ -839,6 +839,7 @@ public final class HiFiDsp {
     if(doPeq)combinedCut*=effPeqPreamp;
     if(doNight)combinedCut*=effNightPreamp;
     if(doHolo)combinedCut*=(eff.holographic==2?0.94:0.97);
+    if(doCf)combinedCut*=cfNorm;
     if(combinedCut<0.999)makeupGain=Math.min(1.28,Math.pow(1.0/Math.max(0.45,combinedCut),0.65));
    }
 

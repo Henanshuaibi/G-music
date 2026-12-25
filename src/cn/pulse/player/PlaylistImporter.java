@@ -1343,6 +1343,8 @@ public final class PlaylistImporter {
     }catch(Exception ignored){clearCachedSource(ctx,track.url);}
    }
   }
+  boolean preferHiRes=BiliClient.hasUserSessdata(ctx);
+  int earlyAcceptScore=preferHiRes?1000:500;
   ArrayList<PlayerService.Track> cands=searchCandidatesForTrack(track);
   Exception lastErr=null;
   int tried=0,opened=0;
@@ -1354,7 +1356,7 @@ public final class PlaylistImporter {
     opened++;
     int sc=mediaQualityScore(rm);
     if(sc>bestScore){best=rm;bestScore=sc;}
-    if(bestScore>=500)break; // immediately accept FLAC / Dolby / full-band Opus / 30280 180k+ AAC!
+    if(bestScore>=earlyAcceptScore)break; // immediately accept FLAC (VIP) or full-band Opus / 30280 180k+ AAC (guest)
    }catch(Exception e){lastErr=e;}
   }
   if(best!=null){

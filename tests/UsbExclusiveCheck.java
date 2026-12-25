@@ -1261,10 +1261,10 @@ public final class UsbExclusiveCheck {
   CloudAccount.Snapshot mReAdd=CloudAccount.mergeSnapshots(mDel,new org.json.JSONObject(CloudAccount.encodeSnapshotJson(sReAdd)));
   expect(mReAdd.playlists.size()==1 && mReAdd.playlists.get(0).tracks.size()==2,"CloudAccount playlist track CRDT allows newer re-add to win cleanly");
 
-  // 1.36 Flagship Clarity ("旗舰揭纱解析") Dynamic Headroom, Anti-Veil & Anti-Congestion Audit (IE 200, TRN Mermaid, General)
+  // 1.37 Pure-Linear Flagship Reference ("旗舰揭纱解析"), Bilibili WBI Signing, 64-bit 24-bit Packing, >48kHz Dither Guard & Zero-Haas Bluetooth
   for(int prof:new int[]{HiFiDsp.PROFILE_IE200,HiFiDsp.PROFILE_MERMAID,HiFiDsp.PROFILE_GENERAL}){
    HiFiDsp.Config c3=HiFiDsp.buildMasterMode(prof,3,null);
-   expect(c3.holographic==0 && c3.dseeMode==1 && c3.multiband==1,"Mode 3 ("+HiFiDsp.PROFILE_SHORT[prof]+") disables phase-smearing holographic & lossless DSEE hash and uses light multiband");
+   expect(c3.holographic==0 && c3.dseeMode==1 && c3.multiband==0 && c3.clarity==0,"Mode 3 ("+HiFiDsp.PROFILE_SHORT[prof]+") uses pure-linear zero-pumping reference path");
    if(prof==HiFiDsp.PROFILE_GENERAL)expect(c3.eqPreset==3,"General profile Mode 3 uses transparent clarity EQ 3 instead of warm treble-cutting EQ 4");
    float[] sweep3=multiTone.clone();
    auditDsp.reset();auditDsp.process(sweep3,0,sweep3.length,2,48000,c3,false,true,1.0f,false,false);
@@ -1285,11 +1285,44 @@ public final class UsbExclusiveCheck {
    }
    auditDsp.reset();auditDsp.process(popMix,0,popMix.length,2,48000,c3,false,true,1.0f,false,false);
    double grDb=auditDsp.limiterMaxGrDb();
-   System.out.println(String.format(Locale.US,"  [Mode 3 %s] 210Hz(mud)=%+.1fdB  3k(clar)=%+.1fdB  10k(air)=%+.1fdB  popMaxGR=%.2fdB",HiFiDsp.PROFILE_SHORT[prof],mud3Db,clar3Db,air3Db,grDb));
-   expect(mud3Db<-1.2 && clar3Db>0.5 && air3Db>-0.5 && grDb<3.5,"Mode 3 ("+HiFiDsp.PROFILE_SHORT[prof]+") stays veiled-free, crisp & dynamic without brickwall pumping: mud="+mud3Db+" clar="+clar3Db+" air="+air3Db+" gr="+grDb);
+   // Pure 1kHz sine harmonic distortion check on lossless Mode 3: linear FIR must have ZERO synthetic THD!
+   float[] thdBuf=new float[12288*2];
+   for(int f=0;f<12288;f++){float s=(float)(0.5*Math.sin(2.0*Math.PI*1000.0*f/48000.0));thdBuf[f*2]=s;thdBuf[f*2+1]=s;}
+   auditDsp.reset();auditDsp.process(thdBuf,0,thdBuf.length,2,48000,c3,false,true,1.0f,false,false);
+   double h1=dftAmp(thdBuf,4096,7680,48000,1000.0),h2=dftAmp(thdBuf,4096,7680,48000,2000.0),h3=dftAmp(thdBuf,4096,7680,48000,3000.0);
+   double thdRatio=Math.hypot(h2,h3)/Math.max(1e-6,h1);
+   System.out.println(String.format(Locale.US,"  [Mode 3 %s] 210Hz=%+.1fdB  3k=%+.1fdB  10k=%+.1fdB  popMaxGR=%.2fdB  THD=%.6f",HiFiDsp.PROFILE_SHORT[prof],mud3Db,clar3Db,air3Db,grDb,thdRatio));
+   expect(mud3Db<-0.6 && clar3Db>0.5 && air3Db>-0.5 && grDb<1.5 && thdRatio<1e-4,"Mode 3 ("+HiFiDsp.PROFILE_SHORT[prof]+") is pure-linear, natural-bodied, distortion-free & un-squashed: mud="+mud3Db+" clar="+clar3Db+" air="+air3Db+" gr="+grDb+" thd="+thdRatio);
   }
 
-  System.out.println("PASS: v1.36 UAC Anti-Storm + Zero-Leak + LiveFeed + DSP + Sync Checks");
+  // Bluetooth auto-enhancement must stay zero-Haas (identical L/R on centered stereo high-freq tone)
+  float[] btMonoHi=new float[8192*2];
+  for(int f=0;f<8192;f++){float s=(float)(0.4*Math.sin(2.0*Math.PI*3500.0*f/48000.0));btMonoHi[f*2]=s;btMonoHi[f*2+1]=s;}
+  auditDsp.reset();auditDsp.process(btMonoHi,0,btMonoHi.length,2,48000,new HiFiDsp.Config(0,0,0,0),true,true,1.0f,false,false);
+  double btLrDiff=0;for(int f=2048;f<8192;f++)btLrDiff=Math.max(btLrDiff,Math.abs(btMonoHi[f*2]-btMonoHi[f*2+1]));
+  expect(btLrDiff<1e-5,"Bluetooth enhancement keeps centered 3.5kHz stereo phase 100% locked with zero Haas comb-filter skew: diff="+btLrDiff);
+
+  // Bilibili WBI signing official reference vector verification
+  String wImg=BiliClient.extractWbiKey("https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png");
+  String wSub=BiliClient.extractWbiKey("https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png");
+  String wMixin=BiliClient.deriveWbiMixinKey(wImg,wSub);
+  expect("ea1db124af3c7062474693fa704f4ff8".equals(wMixin),"BiliClient derives exact official 32-char WBI mixin key: "+wMixin);
+  Map<String,String> wParams=new HashMap<>();wParams.put("foo","114");wParams.put("bar","514");wParams.put("zab","1919810");
+  String wSigned=BiliClient.signWbiQuery(wParams,wMixin,1702204169L);
+  expect("bar=514&foo=114&wts=1702204169&zab=1919810&w_rid=8f6f2b5b3d485fe1886cec6a0be8c5d4".equals(wSigned),"BiliClient WBI query signature matches official reference MD5: "+wSigned);
+
+  // 24-bit 64-bit-double packing & >48kHz 16-bit noise-shaper bypass check
+  float[] p24In=new float[]{0.5f,-0.5f,0.999999f,-1.0f};
+  byte[] p24Out=new byte[12];float[] ns96=new float[10];int[] rng96={0x12345678};
+  int p24Len=HiResPlayer.packPcmShaped(p24In,0,4,2,android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED,1f,true,rng96,ns96,p24Out,96000);
+  boolean nsUntouched=true;for(float st:ns96)if(st!=0f)nsUntouched=false;
+  expect(p24Len==12 && nsUntouched,"24-bit double packer uses clean TPDF without 5th-order feedback state");
+  byte[] p16HiOut=new byte[8];
+  HiResPlayer.packPcmShaped(p24In,0,4,2,android.media.AudioFormat.ENCODING_PCM_16BIT,1f,true,rng96,ns96,p16HiOut,96000);
+  boolean ns96Untouched=true;for(float st:ns96)if(st!=0f)ns96Untouched=false;
+  expect(ns96Untouched,"16-bit >48kHz stream bypasses 44.1kHz-calibrated 5th-order Lipshitz feedback cleanly");
+
+  System.out.println("PASS: v1.37 Pure-Linear Reference + WBI + 64-bit Packing + UAC Anti-Storm Checks");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;

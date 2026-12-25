@@ -406,9 +406,9 @@ public final class Convolver {
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*4,(int)Math.round(rate*0.26)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    ll[0]=0.80;rr[0]=0.80;
-   // Subtle cross-ear staging
+   // Subtle cross-ear staging (high-passed >240Hz to keep lower-mid hall body crystal clear)
    int itd=Math.max(1,(int)Math.round(rate*0.00027));
-   double[] c0=new double[Math.min(len,itd+200)];c0[itd]=0.22;onePoleLowPass(c0,rate,1600.0);
+   double[] c0=new double[Math.min(len,itd+200)];c0[itd]=0.18;onePoleLowPass(c0,rate,1600.0);onePoleHighPass(c0,rate,240.0);
    for(int i=0;i<c0.length;i++){lr[i]+=c0[i];rl[i]+=c0[i];}
    // Lateral early reflections + deterministic velvet diffused tail
    double[] wetLL=new double[len],wetRR=new double[len],wetLR=new double[len],wetRL=new double[len];
@@ -447,17 +447,17 @@ public final class Convolver {
    return new Impulse(ll,lr,rl,rr);
   }
   if(preset==PRESET_IE200_FLAGSHIP){
-   // IE 200 -> Flagship IE 900 / Reference Target: tight sub-bass, deep 180-320Hz de-mud, zero nasal 1.5kHz honk, narrow surgical 7.65kHz carve & airy openness
+   // IE 200 -> Reference Audiophile Target: tight natural sub-bass, intact chest warmth, lifelike vocal clarity, fills 5kHz dip, surgical 7.65kHz notch & silky non-glare air
    double[] h=buildMinPhaseTargetFir(rate,
-    new double[]{25,45,80,180,320,800,1500,2800,4500,6400,7650,9200,12500,16000},
-    new double[]{2.6,2.4,0.4,-2.6,-1.6,-0.2,0.4,2.2,2.4,0.2,-4.0,1.2,2.6,2.8},BLOCK);
+    new double[]{25,45,85,180,320,700,1400,2600,4600,6200,7650,9500,12500,16000},
+    new double[]{2.8,2.5,0.7,-1.0,-0.6,0.0,0.4,1.3,1.6,0.4,-3.9,0.8,1.7,1.8},BLOCK);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_MERMAID_FLAGSHIP){
-   // TRN Mermaid -> Flagship Hybrid Target: deep 160-300Hz mud carve, uncolored midrange, crisp 3-4.5kHz definition, smooth non-veiled 5.65k/8.2k BA treble & airy extension
+   // TRN Mermaid -> Reference Hybrid Target: clean 160-280Hz DD bleed control without thinning body, natural midrange, smooth BA 5.65k/8.2k control & silky air
    double[] h=buildMinPhaseTargetFir(rate,
-    new double[]{28,60,160,300,950,1800,3000,4500,5650,7000,8200,10500,13000,16500},
-    new double[]{1.6,0.6,-3.2,-1.8,0.4,0.8,2.0,1.4,-2.4,-0.6,-2.4,1.4,2.6,2.4},BLOCK);
+    new double[]{28,60,160,280,800,1600,2800,4400,5650,7000,8200,10500,13000,16500},
+    new double[]{1.6,0.6,-1.8,-1.0,0.2,0.6,1.4,1.0,-2.2,-0.4,-2.0,0.9,1.6,1.5},BLOCK);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_TUBE_CONSOLE){

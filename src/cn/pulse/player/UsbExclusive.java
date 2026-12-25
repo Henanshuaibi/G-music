@@ -51,8 +51,8 @@ public final class UsbExclusive {
  public static void setSkipSilence(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("skipSilence",on).apply();}
  public static boolean autoResumeOnPlug(Context c){return c.getSharedPreferences("playback",0).getBoolean("autoResumeOnPlug",false);}
  public static void setAutoResumeOnPlug(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("autoResumeOnPlug",on).apply();}
- /** EBU R128 (ITU-R BS.1770-4) 跨曲自动响度统一：默认开启，原声 A/B 对比或纯原声直通模式自动旁路保 100% 比特原样。 */
- public static boolean loudnessMatch(Context c){return c.getSharedPreferences("playback",0).getBoolean("loudnessMatch",true);}
+ /** EBU R128 (ITU-R BS.1770-4) 跨曲自动响度统一：默认关闭以保留原曲满幅动态与气势；开启后纯原声/A/B 对比自动旁路。 */
+ public static boolean loudnessMatch(Context c){return c.getSharedPreferences("playback",0).getBoolean("loudnessMatch",false);}
  public static void setLoudnessMatch(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("loudnessMatch",on).apply();}
  public static float uacGain(int vol){if(vol<=0)return 0f;if(vol>=100)return 1f;return (float)Math.pow(10.0,((vol-100)*0.50)/20.0);}
  public static String uacVolumeLabel(int vol){if(vol<=0)return "0%（静音）";if(vol>=100)return "100%（0.0 dB 满幅源码直通）";return String.format(Locale.US,"%d%%（%.1f dB）",vol,(vol-100)*0.50f);}

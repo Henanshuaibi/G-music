@@ -1,5 +1,16 @@
 # G music 更新日志
 
+## 1.37（B 站 WBI 高码率拉流、R128 默认释放动态与纯线性旗舰参考声）
+
+- **B 站 WBI 官方签名拉流与无会员高码率优化**（[BiliClient.java](src/cn/pulse/player/BiliClient.java)、[PlaylistImporter.java](src/cn/pulse/player/PlaylistImporter.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)）：
+  1. 接入官方 WBI 签名 `/x/player/wbi/playurl`（自动获取并缓存 `wbi_img` 密钥，兼容游客 `-101` 响应并支持旧接口回退），解决老接口非会员易被限流至 64k/132k 低码率 AAC 的问题，稳定获取免费最高档 `30280` 音轨；
+  2. 优化 `SESSDATA` 引导提示（普通免费账号也能避免游客降级、稳拿 `30280` 高码率；大会员账号自动多探候选优先抢 FLAC/杜比）。
+- **底层无染音质与纯线性「旗舰揭纱解析」重构**（[UsbExclusive.java](src/cn/pulse/player/UsbExclusive.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[Convolver.java](src/cn/pulse/player/Convolver.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)）：
+  1. EBU R128 跨曲等响度改为**默认关闭**（保留开关可按需启用），不再默认将流行歌压低 `-5 ~ -7 dB`，彻底还原原曲满幅气势与自然动态，原声 A/B 对比响度完全一致；
+  2. 移除蓝牙增强隐式强插的 `0.4ms Haas` 延迟，消除蓝牙听歌时的中高频梳状滤波染色；
+  3. 重构「旗舰揭纱解析」为真正的发烧级**纯线性参考模式**（零多段 LR4 360° 相位旋转、零 4ms 瞬态泵浦、零相位涂抹、单路 1024 阶最小相位 FIR + 仅对有损流生效的 2x DSEE 空气重建），并按 IE 200 / TRN 美人鱼真实声学重调饱满自然的参考曲线（不挖空中低频厚度、不叠刺耳高频），升级后自动刷新旧版内置大师模式；
+  4. `HiResPlayer` 24-bit 打包升级至 64-bit `double` 纯净 TPDF 抖动，5 阶 Lipshitz 噪形严格限定在 `<=48kHz` 16-bit。
+
 ## 1.36（UAC 音量防风暴、旗舰解析去闷去杂、零双份解码流量与息屏省电）
 
 - **「旗舰揭纱解析」与重度 DSP 模式深度去闷、去杂调校**（[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[MasteringEngine.java](src/cn/pulse/player/MasteringEngine.java)、[Convolver.java](src/cn/pulse/player/Convolver.java)）：

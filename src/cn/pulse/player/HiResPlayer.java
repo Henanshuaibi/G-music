@@ -320,26 +320,29 @@ final class HiResPlayer implements AudioPlayer {
   * with optional 5th-order Lipshitz psychoacoustic noise-shaped TPDF dither (fallback to 2nd-order if caller passes 2-slot state).
   */
  static int packPcmShaped(float[] src,int offset,int count,int channels,int encoding,float scale,boolean dither,int[] rngHolder,float[] nsState,byte[] dst){
+  return packPcmShaped(src,offset,count,channels,encoding,scale,dither,rngHolder,nsState,dst,44100);
+ }
+ static int packPcmShaped(float[] src,int offset,int count,int channels,int encoding,float scale,boolean dither,int[] rngHolder,float[] nsState,byte[] dst,int sampleRate){
   int rng=rngHolder[0],o=0,ch=Math.max(1,channels);boolean unity=scale>=0.99999f;
-  boolean shape5=dither && nsState!=null && nsState.length>=ch*5;
-  boolean shape2=!shape5 && dither && nsState!=null && nsState.length>=ch*2;
+  // Lipshitz 5th-order F-weighted shaping is calibrated specifically for 44.1/48kHz 16-bit;
+  // at 24-bit (-144 dBFS) or >48kHz sample rates, pure 64-bit double TPDF dither is strictly cleaner.
+  boolean baseRate=(sampleRate<=48000);
+  boolean shape5=dither && baseRate && nsState!=null && nsState.length>=ch*5;
+  boolean shape2=!shape5 && dither && baseRate && nsState!=null && nsState.length>=ch*2;
   if(encoding==AudioFormat.ENCODING_PCM_24BIT_PACKED){
    for(int i=0;i<count;i++){
-    int c=i%ch;
-    float base=(unity?src[offset+i]:src[offset+i]*scale)*8388608f;
-    float v=base;
-    if(shape5){int si=c*5;v+=NS5_0*nsState[si]+NS5_1*nsState[si+1]+NS5_2*nsState[si+2]+NS5_3*nsState[si+3]+NS5_4*nsState[si+4];}
-    else if(shape2){int si=c*2;v+=1.5f*nsState[si]-0.5f*nsState[si+1];}
-    float d=0f;
-    if(dither){rng=xorshift(rng);float u1=((rng&0xffff)/65536f)-0.5f;rng=xorshift(rng);float u2=((rng&0xffff)/65536f)-0.5f;d=u1+u2;}
-    int q=Math.round(v+d);if(q>8388607)q=8388607;else if(q<-8388608)q=-8388608;
-    if(shape5){int si=c*5;nsState[si+4]=nsState[si+3];nsState[si+3]=nsState[si+2];nsState[si+2]=nsState[si+1];nsState[si+1]=nsState[si];nsState[si]=clampErr(v-q);}
-    else if(shape2){int si=c*2;nsState[si+1]=nsState[si];nsState[si]=clampErr(v-q);}
+    double v=(unity?(double)src[offset+i]:(double)src[offset+i]*(double)scale)*8388608.0;
+    if(dither){
+     rng=xorshift(rng);double u1=((rng&0xffff)/65536.0)-0.5;
+     rng=xorshift(rng);double u2=((rng&0xffff)/65536.0)-0.5;
+     v+=(u1+u2);
+    }
+    long r=Math.round(v);int q=r>8388607L?8388607:r<-8388608L?-8388608:(int)r;
     dst[o++]=(byte)q;dst[o++]=(byte)(q>>>8);dst[o++]=(byte)(q>>>16);
    }
   }else if(encoding==AudioFormat.ENCODING_PCM_32BIT){
    for(int i=0;i<count;i++){
-    double v=(double)(unity?src[offset+i]:src[offset+i]*scale)*2147483648.0;
+    double v=(unity?(double)src[offset+i]:(double)src[offset+i]*(double)scale)*2147483648.0;
     if(dither){rng=xorshift(rng);double u1=((rng&0xffff)/65536.0)-0.5;rng=xorshift(rng);double u2=((rng&0xffff)/65536.0)-0.5;v+=(u1+u2)*256.0;}
     long r=Math.round(v);int q=r>2147483647L?2147483647:r<-2147483648L?-2147483648:(int)r;
     dst[o++]=(byte)q;dst[o++]=(byte)(q>>>8);dst[o++]=(byte)(q>>>16);dst[o++]=(byte)(q>>>24);
@@ -894,7 +897,7 @@ final class HiResPlayer implements AudioPlayer {
        float scale=uacGain*focusGain*sleepGain;
        boolean needDither=callDsp || r128On || inRate!=outSampleRate || scale<0.9999f || rampPos<rampTotal || (outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16);
        if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
-       packedLen=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,scale,needDither,rngHolder,nsState,byteBuf);
+       packedLen=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,scale,needDither,rngHolder,nsState,byteBuf,outSampleRate);
        packedOff=0;packedBps=packedLen/chunk;
       }
       int frameBytes=packedBps*outCh;
@@ -943,7 +946,7 @@ final class HiResPlayer implements AudioPlayer {
         }
         boolean needDither=callDsp || r128On || inRate!=outSampleRate || swScale<0.9999f || (outEnc==AudioFormat.ENCODING_PCM_16BIT && (!lossless16 || (!usbBitPerfect && focusGain<0.9999f) || rampPos<rampTotal));
         if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
-        packedLen=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,swScale,needDither,rngHolder,nsState,byteBuf);
+        packedLen=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,swScale,needDither,rngHolder,nsState,byteBuf,outSampleRate);
         packedOff=0;packedBps=packedLen/chunk;
        }
        int frameBytes=packedBps*outCh;

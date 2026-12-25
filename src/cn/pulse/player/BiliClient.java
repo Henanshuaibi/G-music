@@ -8,8 +8,14 @@ public final class BiliClient {
  public static final String CHROME_UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
  private static volatile String cachedCookie="";
  private static volatile long cookieTimestamp=0L;
+ private static volatile String cachedWbiMixin="";
+ private static volatile long wbiTimestamp=0L;
  private static volatile String userSessdata="";
  private static volatile boolean sessLoaded=false;
+ private static final int[] WBI_MIXIN_TAB={
+  46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,
+  37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52
+ };
 
  public static final class Result {public final ArrayList<PlayerService.Track> parts=new ArrayList<>();public final ArrayList<String> backupUrls=new ArrayList<>();public int selected;public String media,mime="video/mp4",pic="";public int expectedMs,bitrateKbps;}
 
@@ -283,7 +289,7 @@ public final class BiliClient {
   }
   if(!found)throw new IOException("视频分集已失效");result.selected=wantedCid==null?page:0;
   PlayerService.Track selected=result.parts.get(result.selected);String cid=selected.url.substring(selected.url.indexOf("?cid=")+5);result.expectedMs=selected.expectedMs;
-  JSONObject media=request("https://api.bilibili.com/x/player/playurl?bvid="+bv+"&cid="+cid+"&qn=127&fnval=4048&fourk=1");
+  JSONObject media=requestPlayUrl(bv,cid);
   if(media.optInt("is_preview",0)!=0)throw new IOException("该视频仅提供试看，请选择公开视频");
   if(result.expectedMs>0 && media.optLong("timelength")>0 && media.optLong("timelength")+5000<result.expectedMs)throw new IOException("音源时长与分集不符，已停止加载，请换一个结果");
   JSONObject dash=media.optJSONObject("dash");
@@ -298,5 +304,107 @@ public final class BiliClient {
   }
   JSONArray direct=media.optJSONArray("durl");if(result.media==null && direct!=null && direct.length()==1){String u=direct.getJSONObject(0).optString("url");if(u.startsWith("https://"))result.media=u;}
   if(result.media==null)throw new IOException("该视频没有可播放的公开音频，请换一个结果");return result;
+ }
+
+ static String extractWbiKey(String url){
+  if(url==null)return "";
+  int slash=url.lastIndexOf('/');
+  String s=slash>=0?url.substring(slash+1):url;
+  int dot=s.indexOf('.');
+  return dot>=0?s.substring(0,dot):s;
+ }
+ static String deriveWbiMixinKey(String imgKey,String subKey){
+  String raw=(imgKey==null?"":imgKey)+(subKey==null?"":subKey);
+  if(raw.length()<32)return "";
+  StringBuilder sb=new StringBuilder(32);
+  for(int i=0;i<32;i++){
+   int idx=WBI_MIXIN_TAB[i];
+   if(idx<raw.length())sb.append(raw.charAt(idx));
+  }
+  return sb.toString();
+ }
+ private static String wbiEncode(String s){
+  if(s==null)return "";
+  byte[] bytes=s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+  StringBuilder out=new StringBuilder(bytes.length);
+  for(byte b:bytes){
+   int c=b&0xff;
+   if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'||c=='~'){
+    out.append((char)c);
+   }else{
+    out.append('%');
+    out.append("0123456789ABCDEF".charAt((c>>>4)&0xf));
+    out.append("0123456789ABCDEF".charAt(c&0xf));
+   }
+  }
+  return out.toString();
+ }
+ private static String md5Hex(String s){
+  try{
+   byte[] d=java.security.MessageDigest.getInstance("MD5").digest(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+   StringBuilder sb=new StringBuilder(32);
+   for(byte b:d)sb.append(String.format(Locale.ROOT,"%02x",b&255));
+   return sb.toString();
+  }catch(Exception e){return "";}
+ }
+ static String signWbiQuery(Map<String,String> params,String mixinKey,long wtsSec){
+  TreeMap<String,String> sorted=new TreeMap<>();
+  if(params!=null){
+   for(Map.Entry<String,String> e:params.entrySet()){
+    if(e.getKey()==null || e.getValue()==null)continue;
+    sorted.put(e.getKey(),e.getValue().replaceAll("[!'()*]",""));
+   }
+  }
+  sorted.put("wts",Long.toString(wtsSec));
+  StringBuilder q=new StringBuilder();
+  for(Map.Entry<String,String> e:sorted.entrySet()){
+   if(q.length()>0)q.append('&');
+   q.append(wbiEncode(e.getKey())).append('=').append(wbiEncode(e.getValue()));
+  }
+  String query=q.toString();
+  if(mixinKey==null || mixinKey.isEmpty())return query;
+  String rid=md5Hex(query+mixinKey);
+  return rid.isEmpty()?query:(query+"&w_rid="+rid);
+ }
+ private static synchronized String ensureWbiMixinKey(boolean forceRefresh){
+  long now=System.currentTimeMillis();
+  if(!forceRefresh && !cachedWbiMixin.isEmpty() && now-wbiTimestamp<1800000L)return cachedWbiMixin;
+  HttpURLConnection c=null;
+  try{
+   String cookie=composeCookie(ensureCookie(false),userSessdata);
+   c=(HttpURLConnection)new URL("https://api.bilibili.com/x/web-interface/nav").openConnection();
+   c.setConnectTimeout(5000);c.setReadTimeout(5000);
+   c.setRequestProperty("User-Agent",CHROME_UA);
+   c.setRequestProperty("Referer","https://www.bilibili.com/");
+   if(!cookie.isEmpty())c.setRequestProperty("Cookie",cookie);
+   if(c.getResponseCode()==200){
+    StringBuilder sb=new StringBuilder();
+    try(BufferedReader r=new BufferedReader(new InputStreamReader(c.getInputStream(),"UTF-8"))){String l;while((l=r.readLine())!=null)sb.append(l);}
+    JSONObject data=new JSONObject(sb.toString()).optJSONObject("data");
+    JSONObject wbi=data==null?null:data.optJSONObject("wbi_img");
+    if(wbi!=null){
+     String mk=deriveWbiMixinKey(extractWbiKey(wbi.optString("img_url","")),extractWbiKey(wbi.optString("sub_url","")));
+     if(mk.length()==32){cachedWbiMixin=mk;wbiTimestamp=now;}
+    }
+   }
+  }catch(Exception ignored){}finally{if(c!=null)c.disconnect();}
+  return cachedWbiMixin;
+ }
+ private static JSONObject requestPlayUrl(String bv,String cid)throws Exception{
+  String mixin=ensureWbiMixinKey(false);
+  if(mixin.length()==32){
+   Map<String,String> params=new HashMap<>();
+   params.put("bvid",bv);params.put("cid",cid);
+   params.put("qn","127");params.put("fnval","4048");params.put("fnver","0");params.put("fourk","1");
+   try{
+    return request("https://api.bilibili.com/x/player/wbi/playurl?"+signWbiQuery(params,mixin,System.currentTimeMillis()/1000L));
+   }catch(Exception first){
+    String fresh=ensureWbiMixinKey(true);
+    if(fresh.length()==32 && !fresh.equals(mixin)){
+     try{return request("https://api.bilibili.com/x/player/wbi/playurl?"+signWbiQuery(params,fresh,System.currentTimeMillis()/1000L));}catch(Exception ignored){}
+    }
+   }
+  }
+  return request("https://api.bilibili.com/x/player/playurl?bvid="+bv+"&cid="+cid+"&qn=127&fnval=4048&fnver=0&fourk=1");
  }
 }

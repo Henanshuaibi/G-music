@@ -16,9 +16,9 @@ final class SoundConsoleUi {
   if(HiFiDsp.isAbBypass())return "当前已瞬时切到 100% Bit-Perfect 纯原声，再点一次切回当前调音";
   switch(mm){
    case 0:return "零算术纯原声直通，不做任何染色，保留录音原始风貌";
-   case 1:return "黑背景 · 三段母带微细节 · 全息脱塞 · 弹性低音炮，适合绝大多数歌";
+   case 1:return "黑背景 · 轻度微细节 · 自然脱塞 · 温润弹性，兼顾乐感与层次";
    case 2:return "模拟森海 HD 800S 开放式大耳的超大横向声场与通透空气感";
-   case 3:return "耳机专属 1024 阶旗舰声底校准 + 刀刻级鼓点拨弦瞬态揭纱";
+   case 3:return "零压缩 · 零相位涂抹 · 64-bit 1024 阶参考校准，还原饱满自然的旗舰纯解析";
    case 4:return "真双耳 HRTF 录音棚近场音箱外化，把声音从脑门正中推到面前";
    case 5:return "万人体育场前排 Live 震撼声场 + 澎湃虚拟低音炮，听现场起鸡皮疙瘩";
    case 6:return "甲类单端电子管胆味 + 深夜小音量补偿，温润厚实久听不累";
@@ -445,7 +445,7 @@ final class SoundConsoleUi {
   for(Button b:new Button[]{osBtn,fltBtn,cacheBtn,bgBtn}){box.addView(b,new LinearLayout.LayoutParams(-1,act.dp(42)){{setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(4));}});}
 
   String[] pTitles={
-   "EBU R128 跨曲自动响度统一（不同歌曲音量齐平，纯直通自动旁路）",
+   "EBU R128 跨曲响度统一（默认关保满幅气势；开启后拉平各曲音量）",
    "USB 硬件音量直控（DAC 芯片级衰减，保持满幅位深）",
    "超精细音量键（0.5 dB/格 · 100 级，高敏入耳塞防跳响）",
    "智能跳过曲首 / 曲尾长静音（盲听零冷场）",
@@ -492,7 +492,7 @@ final class SoundConsoleUi {
   ScrollView scroll=new ScrollView(act);
   LinearLayout box=new LinearLayout(act);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(act.dp(16),act.dp(8),act.dp(16),act.dp(8));
   scroll.addView(box);
-  TextView guide=act.text("填入你自己的 B站 Cookie 中的 SESSDATA（有大会员的账号可解锁 B站 24bit/96kHz 真 Hi-Res 无损 FLAC 音轨）。\n凭证仅通过系统 Keystore 加密保存在本机，绝不上传或备份；更新后会自动清理旧的低码率离线缓存。",12,0xffd4d4dc);
+  TextView guide=act.text("填入你自己的 B站 Cookie 中的 SESSDATA：\n• 普通免费账号：稳拿免费最高档 30280 高码率 AAC（避免游客被限流成 64k/132k）；\n• 大会员账号：额外解锁 24bit/96kHz 真 Hi-Res 无损 FLAC。\n凭证仅通过系统 Keystore 加密保存在本机，绝不上传或备份；更新后会自动清理旧的低码率离线缓存。",12,0xffd4d4dc);
   guide.setGravity(Gravity.LEFT);guide.setLineSpacing(0,1.25f);
   guide.setBackground(UiStyle.roundedStrokeBg(act,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,10));
   guide.setPadding(act.dp(10),act.dp(8),act.dp(10),act.dp(8));
