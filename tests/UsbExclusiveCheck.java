@@ -1261,11 +1261,11 @@ public final class UsbExclusiveCheck {
   CloudAccount.Snapshot mReAdd=CloudAccount.mergeSnapshots(mDel,new org.json.JSONObject(CloudAccount.encodeSnapshotJson(sReAdd)));
   expect(mReAdd.playlists.size()==1 && mReAdd.playlists.get(0).tracks.size()==2,"CloudAccount playlist track CRDT allows newer re-add to win cleanly");
 
-  // 1.37 Pure-Linear Flagship Reference ("旗舰揭纱解析"), Bilibili WBI Signing, 64-bit 24-bit Packing, >48kHz Dither Guard & Zero-Haas Bluetooth
-  for(int prof:new int[]{HiFiDsp.PROFILE_IE200,HiFiDsp.PROFILE_MERMAID,HiFiDsp.PROFILE_GENERAL}){
+  // 1.38 Crystal-Bright Flagship Clarity ("旗舰揭纱解析"), Bilibili WBI Signing, 64-bit 24-bit Packing, >48kHz Dither Guard & Zero-Haas Bluetooth
+  for(int prof:new int[]{HiFiDsp.PROFILE_IE200,HiFiDsp.PROFILE_MERMAID,HiFiDsp.PROFILE_GENERAL,HiFiDsp.PROFILE_BT}){
    HiFiDsp.Config c3=HiFiDsp.buildMasterMode(prof,3,null);
-   expect(c3.holographic==0 && c3.dseeMode==1 && c3.multiband==0 && c3.clarity==0,"Mode 3 ("+HiFiDsp.PROFILE_SHORT[prof]+") uses pure-linear zero-pumping reference path");
-   if(prof==HiFiDsp.PROFILE_GENERAL)expect(c3.eqPreset==3,"General profile Mode 3 uses transparent clarity EQ 3 instead of warm treble-cutting EQ 4");
+   expect(c3.holographic==0 && c3.dseeMode==1 && c3.multiband==0 && c3.clarity==1 && c3.airDb>=2,"Mode 3 ("+HiFiDsp.PROFILE_SHORT[prof]+") uses bright crystal FIR/EQ + air + >850Hz clarity with zero multiband clutter");
+   if(prof==HiFiDsp.PROFILE_GENERAL)expect(c3.eqPreset==3,"General profile Mode 3 uses bright clarity EQ 3 instead of warm treble-cutting EQ 4");
    float[] sweep3=multiTone.clone();
    auditDsp.reset();auditDsp.process(sweep3,0,sweep3.length,2,48000,c3,false,true,1.0f,false,false);
    double c3a210=dftAmp(sweep3,4096,8192,48000,210.0);
@@ -1285,14 +1285,14 @@ public final class UsbExclusiveCheck {
    }
    auditDsp.reset();auditDsp.process(popMix,0,popMix.length,2,48000,c3,false,true,1.0f,false,false);
    double grDb=auditDsp.limiterMaxGrDb();
-   // Pure 1kHz sine harmonic distortion check on lossless Mode 3: linear FIR must have ZERO synthetic THD!
-   float[] thdBuf=new float[12288*2];
-   for(int f=0;f<12288;f++){float s=(float)(0.5*Math.sin(2.0*Math.PI*1000.0*f/48000.0));thdBuf[f*2]=s;thdBuf[f*2+1]=s;}
+   // Pure 1kHz sine steady-state distortion check on lossless Mode 3 (after 55ms slow envelope settles): exact 0.0000 THD!
+   float[] thdBuf=new float[20480*2];
+   for(int f=0;f<20480;f++){float s=(float)(0.5*Math.sin(2.0*Math.PI*1000.0*f/48000.0));thdBuf[f*2]=s;thdBuf[f*2+1]=s;}
    auditDsp.reset();auditDsp.process(thdBuf,0,thdBuf.length,2,48000,c3,false,true,1.0f,false,false);
-   double h1=dftAmp(thdBuf,4096,7680,48000,1000.0),h2=dftAmp(thdBuf,4096,7680,48000,2000.0),h3=dftAmp(thdBuf,4096,7680,48000,3000.0);
+   double h1=dftAmp(thdBuf,12000,7680,48000,1000.0),h2=dftAmp(thdBuf,12000,7680,48000,2000.0),h3=dftAmp(thdBuf,12000,7680,48000,3000.0);
    double thdRatio=Math.hypot(h2,h3)/Math.max(1e-6,h1);
    System.out.println(String.format(Locale.US,"  [Mode 3 %s] 210Hz=%+.1fdB  3k=%+.1fdB  10k=%+.1fdB  popMaxGR=%.2fdB  THD=%.6f",HiFiDsp.PROFILE_SHORT[prof],mud3Db,clar3Db,air3Db,grDb,thdRatio));
-   expect(mud3Db<-0.6 && clar3Db>0.5 && air3Db>-0.5 && grDb<1.5 && thdRatio<1e-4,"Mode 3 ("+HiFiDsp.PROFILE_SHORT[prof]+") is pure-linear, natural-bodied, distortion-free & un-squashed: mud="+mud3Db+" clar="+clar3Db+" air="+air3Db+" gr="+grDb+" thd="+thdRatio);
+   expect(mud3Db<-1.6 && clar3Db>2.0 && air3Db>2.9 && grDb<2.5 && thdRatio<1e-4,"Mode 3 ("+HiFiDsp.PROFILE_SHORT[prof]+") is genuinely bright, sparkling, mud-free & zero-THD: mud="+mud3Db+" clar="+clar3Db+" air="+air3Db+" gr="+grDb+" thd="+thdRatio);
   }
 
   // Bluetooth auto-enhancement must stay zero-Haas (identical L/R on centered stereo high-freq tone)

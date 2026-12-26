@@ -1,5 +1,12 @@
 # G music 更新日志
 
+## 1.38（晶透亮丽解析调音 · 告别白开水）
+
+- **全耳机档位「旗舰揭纱解析」与主流大师模式亮透重调**（[Convolver.java](src/cn/pulse/player/Convolver.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[MasteringEngine.java](src/cn/pulse/player/MasteringEngine.java)）：
+  1. 重调 **IE 200 / TRN 美人鱼** 1024 阶旗舰 FIR：彻底填平 IE 200 原厂 4.5–5.5kHz 偏暗凹陷（`+3.4 dB`），将 9.5–16kHz 极高频光泽抬至 `+2.8 ~ +4.8 dB`（仅窄切 `7.65kHz` 齿音峰）；TRN 美人鱼同步拉亮 3–4.5kHz 与 10.5–16.5kHz 空气感，不再发暗发平；同步提亮通用与蓝牙通透 EQ、`万元金砖重制`、`HD800S`、`女毒清甜` 与 `ACG 燃曲`；
+  2. 将「瞬态揭纱」改造为**纯高频晶透起音（`>850 Hz`）**，`<850 Hz` 低频与中低频 100% 零介入绝不发闷，只让拨弦、钢琴颗粒、人声气口与镲片泛音鲜活立现；
+  3. 强化非会员 B 站有损高频重建（DSEE 2.0 衔接点下探至 `9.8 kHz`、提升有损驱动），把 AAC 10–16kHz 被切暗的泛音真正补亮（无损依然自动旁路）；版本号升至 `TUNING_VER = 138`，覆盖安装后自动刷新旧版内置大师模式。
+
 ## 1.37（B 站 WBI 高码率拉流、R128 默认释放动态与纯线性旗舰参考声）
 
 - **B 站 WBI 官方签名拉流与无会员高码率优化**（[BiliClient.java](src/cn/pulse/player/BiliClient.java)、[PlaylistImporter.java](src/cn/pulse/player/PlaylistImporter.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)）：

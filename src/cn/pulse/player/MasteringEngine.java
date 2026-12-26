@@ -182,10 +182,10 @@ public final class MasteringEngine {
   holoAirAlpha=1.0-Math.exp(-2.0*Math.PI*Math.min(6500.0,fs*0.38)/fs);
 
   // DSEE 2.0 dual-octave spectral reconstructor + 14.5kHz real-time cutoff detector + zero-comb stereo air all-pass
-  dCar1Hp.butterworthHp(fs,5200.0);dCar1Lp.butterworthLp(fs,9600.0);
+  dCar1Hp.butterworthHp(fs,4800.0);dCar1Lp.butterworthLp(fs,9600.0);
   dCar2Hp.butterworthHp(fs,4200.0);dCar2Lp.butterworthLp(fs,7200.0);
-  dOct2Hp.butterworthHp(fs,11500.0);
-  dOct3Hp.butterworthHp(fs,13500.0);
+  dOct2Hp.butterworthHp(fs,9800.0);
+  dOct3Hp.butterworthHp(fs,13000.0);
   dRefAirHp.butterworthHp(fs,11500.0);
   dRefUltraHp.butterworthHp(fs,15500.0);dRefUltraHp2.butterworthHp(fs,15500.0);
   dAirApL.setFreq(fs,10500.0);
@@ -338,7 +338,7 @@ public final class MasteringEngine {
  public void processDsee(double[] lBuf,double[] rBuf,int frames,int mode,boolean sourceLossless){
   if(mode<=0 || frames<=0 || rate<40000)return;
   if(mode==1 && sourceLossless)return; // smart mode bypasses true lossless FLAC/WAV
-  final double drive=sourceLossless?0.13:(mode==2?0.34:0.32);
+  final double drive=sourceLossless?0.16:(mode==2?0.46:0.42);
   double cutoff=dLossyCutoff;
   for(int i=0;i<frames;i++){
    double l=lBuf[i],r=rBuf[i];

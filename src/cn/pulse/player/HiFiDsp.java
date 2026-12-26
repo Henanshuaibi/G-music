@@ -241,31 +241,33 @@ public final class HiFiDsp {
   if(mode==0){
    return new Config(0,0,0,0,0,false,0,0,bal,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100);
   }else if(mode==1){
-   // 万元金砖母带重制：耳机物理校准 + 紧致自然低频 + 轻度微细节（零瞬态泵浦）+ 智能有损补空气 + 2x微胆味
-   return new Config(iemEq,0,0,1,1,false,0,1,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_DMPZ1,0,0,true,1,1,1,90);
+   // 万元金砖母带重制：耳机物理校准 + 紧致低潜 + 晶透高频光泽 + >850Hz 颗粒瞬态 + 轻度微细节 + 2x微胆味
+   return new Config(iemEq,0,0,1,2,false,0,1,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_DMPZ1,1,0,true,1,1,1,92);
   }else if(mode==2){
-   // 森海 HD 800S 开放大耳幻境：先校平耳机齿音峰，再叠开放厅堂 2x2 广角声场与通透极高频空气感（零瞬态泵浦）
-   return new Config(iemEq,0,iemEq==1?-2:-1,0,1,false,0,0,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_HD800S,0,0,true,0,1,1,90);
+   // 森海 HD 800S 开放大耳幻境：先校平耳机齿音峰，再叠开放厅堂 2x2 广角声场与通透明亮空气感
+   return new Config(iemEq,0,iemEq==1?-2:-1,0,2,false,0,0,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_HD800S,1,0,true,0,1,1,92);
   }else if(mode==3){
-   // 旗舰揭纱高解析（纯线性发烧参考）：零多段相位旋转 · 零4ms瞬态泵浦 · 零相位涂抹 · 单路 1024 阶参考 FIR + 有损智能空气重建
+   // 旗舰揭纱高解析（晶透亮丽版）：1024 阶亮透参考 FIR + 11.5kHz 晶亮空气 + >850Hz 零浊颗粒瞬态 + 零多段压缩发杂
    int conv=prof==PROFILE_IE200?Convolver.PRESET_IE200_FLAGSHIP:(prof==PROFILE_MERMAID?Convolver.PRESET_MERMAID_FLAGSHIP:Convolver.PRESET_OFF);
    int eq=conv==0?(prof==PROFILE_BT?6:3):0;
-   return new Config(eq,0,0,0,0,false,0,0,bal,0,true,true,night,peq,conv,0,0,true,0,0,1,100);
+   int voc=conv==0?1:0;
+   int air=conv==0?3:2;
+   return new Config(eq,0,0,voc,air,false,0,0,bal,0,true,true,night,peq,conv,1,0,true,0,0,1,100);
   }else if(mode==4){
    // 录音棚近场音箱外化：耳机校准 + 真 2x2 HRTF（零压缩、零瞬态泵浦，精准平衡监听）
    return new Config(iemEq,0,iemEq==1?-1:0,1,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_STUDIO,0,0,true,0,0,1,100);
   }else if(mode==5){
    // 万人演唱会前排 Live：耳机校准 + 震撼大体育场 3D 声场 + 清晰 PA 人声 + 紧致现场低频
-   return new Config(iemEq,0,iemEq==1?0:1,1,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_LIVE_STADIUM,1,1,true,1,1,1,85);
+   return new Config(iemEq,0,iemEq==1?0:1,1,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_LIVE_STADIUM,1,1,true,1,1,1,85);
   }else if(mode==6){
    // 甲类胆机毒人声：耳机校准 + 2x零混叠单端三极管偶次谐波 + 润厚人声（零瞬态泵浦）
    return new Config(iemEq,0,iemEq==1?0:1,1,0,false,1,2,bal,iemEq>0?0:-2,true,true,night,peq,Convolver.PRESET_TUBE_CONSOLE,0,0,true,0,0,1,100);
   }else if(mode==7){
    // 维也纳金色大厅 3D：耳机校准 + 260ms 丝绒厅堂 2x2 交响声场（保留完整大动态）
-   return new Config(iemEq,0,iemEq==1?-1:0,0,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_HALL,0,0,true,0,1,1,82);
+   return new Config(iemEq,0,iemEq==1?-1:0,0,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_HALL,0,0,true,0,1,1,82);
   }else if(mode==8){
-   // 女毒清甜贴耳：耳机校准 + 512阶甜润人声浮雕 FIR + 精准斩齿音 + 轻度电子管水润光泽（零相位涂抹与泵浦）
-   return new Config(iemEq,0,iemEq==1?-2:-1,1,1,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_FEMALE_VOCAL,0,0,true,0,0,1,100);
+   // 女毒清甜贴耳：耳机校准 + 512阶甜润人声浮雕 FIR + 精准斩齿音 + 银铃晶亮泛音 + 轻度电子管水润光泽
+   return new Config(iemEq,0,iemEq==1?-2:-1,2,3,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_FEMALE_VOCAL,1,0,true,0,0,1,100);
   }else if(mode==9){
    // 黑胶模拟怀旧：耳机校准 + 2x2 盘带黑胶暖声底 + 浓郁 2x 零混叠偶次谐波（零瞬态泵浦）
    return new Config(iemEq,0,iemEq==1?0:1,1,-1,false,0,2,bal,iemEq>0?0:-1,true,false,night,peq,Convolver.PRESET_VINYL_MASTER,0,0,true,0,0,0,100);
@@ -276,8 +278,8 @@ public final class HiFiDsp {
    // 爵士深夜小酒馆：耳机校准 + 2x2 暖木早反射近场氛围 + 轻度零混叠胆味（保留自然微动态）
    return new Config(iemEq,0,iemEq==1?0:1,1,1,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_JAZZ_CLUB,0,0,true,0,0,1,84);
   }else{
-   // ACG 二次元高速燃曲：耳机校准 + 512阶密集编曲分层 FIR + 刀刻高速瞬态 + 零相位涂抹高分离
-   return new Config(iemEq,0,iemEq==1?0:1,1,2,false,0,0,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_ACG_ANISONG,2,1,true,1,0,1,100);
+   // ACG 二次元高速燃曲：耳机校准 + 512阶密集编曲分层 FIR + 刀刻高速瞬态 + 晶亮高频空气
+   return new Config(iemEq,0,iemEq==1?0:1,1,3,false,0,0,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_ACG_ANISONG,2,1,true,1,0,1,100);
   }
  }
 
@@ -339,11 +341,11 @@ public final class HiFiDsp {
   ed.apply();
   return true;
  }
- private static final int TUNING_VER=137;
+ private static final int TUNING_VER=138;
  private static String profilePrefix(int profile){return profile<=0?"":("p"+profile+"_");}
  private static Config defaultForProfile(int profile){
   if(profile==PROFILE_IE200 || profile==PROFILE_MERMAID)return buildMasterMode(profile,3,null);
-  if(profile==PROFILE_BT)return new Config(6,0,0,0,1,false,0,0,0,0,true,true,false,ParametricEq.EMPTY,0,0,0,true,0,0,1,100);
+  if(profile==PROFILE_BT)return new Config(6,0,0,0,2,false,0,0,0,0,true,true,false,ParametricEq.EMPTY,0,1,0,true,0,0,1,100);
   return new Config(0,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100);
  }
 
@@ -552,7 +554,7 @@ public final class HiFiDsp {
     lossyMudCut.peaking(rate,220.0,1.15,-1.8);
     lossyClarLift.peaking(rate,3200.0,1.15,1.1);
     subDcL=subDcR=subHp78L=subHp78R=subLp215L=subLp215R=0;
-    trSplitAlpha=1.0-Math.exp(-2.0*Math.PI*340.0/rate);
+    trSplitAlpha=1.0-Math.exp(-2.0*Math.PI*850.0/rate);
     trFastAlpha=1.0-Math.exp(-1.0/(rate*0.004));
     trSlowAlpha=1.0-Math.exp(-1.0/(rate*0.055));
     trLpL=trLpR=trFastEnv=trSlowEnv=0;
@@ -586,12 +588,12 @@ public final class HiFiDsp {
       bands[4].peaking(rate,8200,3.2,-2.2);
       basePreampDb=-2.0;break;
      case 3: // 摇滚 / 器乐通透
-      bands[0].lowShelf(rate,65,0.707,2.0);
-      bands[1].peaking(rate,240,1.3,-1.6);
-      bands[2].peaking(rate,2850,1.2,1.8);
-      bands[3].peaking(rate,5200,1.6,1.1);
-      bands[4].highShelf(rate,9500,0.707,1.3);
-      basePreampDb=-2.3;break;
+      bands[0].lowShelf(rate,65,0.707,1.8);
+      bands[1].peaking(rate,240,1.3,-2.0);
+      bands[2].peaking(rate,3000,1.2,2.4);
+      bands[3].peaking(rate,5200,1.5,2.2);
+      bands[4].highShelf(rate,8500,0.707,3.2);
+      basePreampDb=-2.6;break;
      case 4: // 温润流行人声
       bands[0].lowShelf(rate,85,0.707,1.4);
       bands[1].peaking(rate,280,1.3,-0.9);
@@ -608,11 +610,11 @@ public final class HiFiDsp {
       basePreampDb=-2.4;break;
      case 6: // 蓝牙耳机甜美特调
       bands[0].lowShelf(rate,58,0.707,1.3);
-      bands[1].peaking(rate,195,1.15,-1.5);
-      bands[2].peaking(rate,3150,1.25,1.2);
-      bands[3].peaking(rate,6800,2.6,-1.0);
-      bands[4].highShelf(rate,11200,0.707,2.0);
-      basePreampDb=-2.1;break;
+      bands[1].peaking(rate,195,1.15,-2.0);
+      bands[2].peaking(rate,3150,1.25,2.2);
+      bands[3].peaking(rate,6800,2.6,-0.8);
+      bands[4].highShelf(rate,8500,0.707,3.5);
+      basePreampDb=-2.4;break;
      case 7: // 森海 IE 200 封孔/换套发烧参考
       bands[0].peaking(rate,190,1.3,-1.2);
       bands[1].peaking(rate,1800,1.4,1.3);
@@ -825,7 +827,7 @@ public final class HiFiDsp {
    final double haasMix=eff.stage3d==2?0.18:(eff.stage3d==1?0.10:0.05);
    final double trim=eff.stage3d==2?0.90:(eff.stage3d==1?0.95:0.97);
    final double subMix=eff.subBass==2?0.44:0.26;
-   final double clarityStr=eff.clarity==2?0.78:0.46;
+   final double clarityStr=eff.clarity==2?0.82:0.48;
    final double balAtt=doBal?Math.pow(10.0,-Math.abs(eff.balanceSteps)*0.2/20.0):1.0;
    final boolean balRightAtt=eff.balanceSteps<0;
    final double targetRms=0.178;
@@ -840,7 +842,7 @@ public final class HiFiDsp {
     if(doNight)combinedCut*=effNightPreamp;
     if(doHolo)combinedCut*=(eff.holographic==2?0.94:0.97);
     if(doCf)combinedCut*=cfNorm;
-    if(combinedCut<0.999)makeupGain=Math.min(1.28,Math.pow(1.0/Math.max(0.45,combinedCut),0.65));
+    if(combinedCut<0.999)makeupGain=Math.min(1.34,Math.pow(1.0/Math.max(0.45,combinedCut),0.72));
    }
 
    if(useScratch && scratchL.length<frames){scratchL=new double[frames];scratchR=new double[frames];}
@@ -916,7 +918,7 @@ public final class HiFiDsp {
    if(doMultiband)mastering.processMultiband(scratchL,scratchR,frames,eff.multiband);
    if(doDsee)mastering.processDsee(scratchL,scratchR,frames,effDseeMode,sourceLossless);
    if(doClarity){
-    // Stereo-linked Symmetric Dual-Envelope Multiband Transient Designer (>340Hz crisp articulation, zero low-mid mud pumping)
+    // Stereo-linked Symmetric Dual-Envelope High-Frequency Transient Designer (>850Hz crystal pluck/shimmer, zero <850Hz mud pumping)
     for(int f=0;f<frames;f++){
      double l=scratchL[f],r=scratchR[f];
      trLpL+=trSplitAlpha*(l-trLpL);double mhL=l-trLpL;
@@ -924,11 +926,10 @@ public final class HiFiDsp {
      double a=0.5*(Math.abs(mhL)+Math.abs(mhR));
      trFastEnv+=trFastAlpha*(a-trFastEnv);
      trSlowEnv+=trSlowAlpha*(a-trSlowEnv);
-     double diff=Math.max(0.0,trFastEnv-trSlowEnv);
+     double diff=Math.max(0.0,trFastEnv-trSlowEnv*1.06);
      double boost=1.0+clarityStr*Math.tanh((diff/(trSlowEnv+0.012))*2.6);
-     double lowBoost=1.0+0.10*(boost-1.0);
-     scratchL[f]=trLpL*lowBoost+mhL*boost;
-     scratchR[f]=trLpR*lowBoost+mhR*boost;
+     scratchL[f]=trLpL+mhL*boost;
+     scratchR[f]=trLpR+mhR*boost;
     }
    }
    if(doHolo)mastering.processHolographic(scratchL,scratchR,frames,eff.holographic);

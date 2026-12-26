@@ -18,7 +18,7 @@ final class SoundConsoleUi {
    case 0:return "零算术纯原声直通，不做任何染色，保留录音原始风貌";
    case 1:return "黑背景 · 轻度微细节 · 自然脱塞 · 温润弹性，兼顾乐感与层次";
    case 2:return "模拟森海 HD 800S 开放式大耳的超大横向声场与通透空气感";
-   case 3:return "零压缩 · 零相位涂抹 · 64-bit 1024 阶参考校准，还原饱满自然的旗舰纯解析";
+   case 3:return "1024 阶晶透亮丽解析 + 11.5kHz 极高频光泽 + >850Hz 颗粒瞬态，通透明亮零浑浊";
    case 4:return "真双耳 HRTF 录音棚近场音箱外化，把声音从脑门正中推到面前";
    case 5:return "万人体育场前排 Live 震撼声场 + 澎湃虚拟低音炮，听现场起鸡皮疙瘩";
    case 6:return "甲类单端电子管胆味 + 深夜小音量补偿，温润厚实久听不累";
