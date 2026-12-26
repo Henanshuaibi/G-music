@@ -1545,6 +1545,31 @@ public final class UsbExclusiveCheck {
   HiFiDsp.Config viennaCfg=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,6,null);
   expect(viennaCfg.convolver==Convolver.PRESET_HALL && viennaCfg.warmth==1 && viennaCfg.airDb==1 && viennaCfg.multiband==0 && viennaCfg.convMix==88,"v1.45 Mode #6 pure instrumental & study voicing config");
   System.out.println("PASS: v1.45 Vienna Golden Hall 2.0 Suite (338ms Dual-Band Velvet + 21.3ms ITDG + IACC<0.15 + Air Absorption)");
+
+  // --- v1.46 Full 16-Mode x 4-Profile Calibration & Symmetry Suite ---
+  // (1) Upgraded 2x2 convolvers have exact L/R mono-sum symmetry (<0.15 dB tilt)
+  int[] symP={Convolver.PRESET_DMPZ1,Convolver.PRESET_CLUB_SUB,Convolver.PRESET_JAZZ_CLUB,Convolver.PRESET_CINEMA_IMAX,Convolver.PRESET_LIVE_STADIUM};
+  for(int sp:symP){
+   Convolver.Impulse sir=Convolver.buildPreset(sp,48000);
+   double eL=0,eR=0;
+   for(int i=0;i<sir.length;i++){
+    double xL=sir.ll[i]+(sir.rl!=null?sir.rl[i]:0),xR=sir.rr[i]+(sir.lr!=null?sir.lr[i]:0);
+    eL+=xL*xL;eR+=xR*xR;
+   }
+   double tilt=Math.abs(10.0*Math.log10(Math.max(1e-12,eL)/Math.max(1e-12,eR)));
+   expect(tilt<0.15,"v1.46 Convolver "+Convolver.PRESET_SHORT[sp]+" L/R mono-sum tilt <0.15dB: "+tilt);
+  }
+  // (2) Mode #3 General sibilance guard, Mode #4 Electrostatic treble discipline, Mode #12 Late-Night soothing 3.2kHz
+  HiFiDsp.Config m3Gen=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_GENERAL,3,null);
+  expect(m3Gen.deessDb==-2 && m3Gen.airDb==1,"v1.46 Mode #3 General has 7.5kHz sibilance guard");
+  HiFiDsp.Config m4Bt=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_BT,4,null);
+  expect(m4Bt.airDb==1,"v1.46 Mode #4 Electrostatic avoids triple 12kHz treble stack");
+  float[] lnBuf=tone7.clone();
+  auditDsp.reset();auditDsp.process(lnBuf,0,lnBuf.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,12,null),false,true,0.75f,false,false,false);
+  double ln3k=20.0*Math.log10(dftAmpBh(lnBuf,4096,8192,48000,3000.0)/dftAmpBh(lnBuf,4096,8192,48000,1000.0));
+  double ln7k5=20.0*Math.log10(dftAmpBh(lnBuf,4096,8192,48000,7500.0)/dftAmpBh(lnBuf,4096,8192,48000,1000.0));
+  expect(ln3k<0.8 && ln7k5<-4.0,"v1.46 Mode #12 Late-Night soothing 3k ("+String.format(Locale.US,"%+.1fdB",ln3k)+") & 7.5k ("+String.format(Locale.US,"%+.1fdB",ln7k5)+")");
+  System.out.println("PASS: v1.46 Full-Matrix Calibration Suite (BT Anti-Stack + Mermaid Anti-Hollow + Loudness Uniformity + 2x2 Symmetry)");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;

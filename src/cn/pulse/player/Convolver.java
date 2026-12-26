@@ -557,10 +557,10 @@ public final class Convolver {
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_TUBE_CONSOLE){
-   // Class-A Tube Console & Output Transformer voicing: clean 210Hz anti-mud, liquid forward vocals, gentle sparkle
+   // Class-A Tube Console & Output Transformer voicing: clean 215Hz anti-mud without hollowness, liquid forward vocals, gentle sparkle
    double[] h=buildMinPhaseTargetFir(rate,
     new double[]{25,52,105,215,580,1250,2550,4300,6800,9800,13200,17500},
-    new double[]{1.4,1.8,0.8,-1.8,0.6,2.0,1.2,-0.8,-1.2,1.2,1.6,0.2},BLOCK);
+    new double[]{1.4,1.8,0.8,-1.1,0.6,1.8,1.2,-0.8,-1.2,1.2,1.6,0.2},BLOCK);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_HD800S){
@@ -601,31 +601,35 @@ public final class Convolver {
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] voice=buildMinPhaseTargetFir(rate,
     new double[]{25,48,95,210,550,1350,2800,4500,6800,8200,11500,15500},
-    new double[]{1.8,1.5,0.2,-2.2,0.0,0.8,2.0,1.6,0.0,-0.6,3.6,4.0},512);
+    new double[]{1.8,1.5,0.2,-2.0,0.0,0.8,2.0,1.6,0.0,-0.6,3.4,3.8},512);
    for(int i=0;i<voice.length && i<len;i++){ll[i]+=voice[i]*0.94;rr[i]+=voice[i]*0.94;}
-   // Subtle analog console depth micro-space (6-32ms tight mastering room cue, ultra-clean >250Hz)
+   // Subtle analog console depth micro-space (symmetric independent prime offsets, zero L/R tilt!)
    double[] ms={6.8,13.4,21.9,31.5};
-   double[] amp={0.062,-0.045,0.030,-0.017};
-   double[] spL=new double[len],spR=new double[len],spX=new double[len];
+   double[] rOff={0.7,1.3,0.9,1.7};
+   double[] xOff={1.9,2.7,1.6,3.1};
+   double[] amp={0.058,-0.043,0.029,-0.017};
+   double[] spL=new double[len],spR=new double[len],spXL=new double[len],spXR=new double[len];
    for(int i=0;i<ms.length;i++){
     addTap(spL,(int)Math.round(rate*ms[i]/1000.0),amp[i],rate,0.22);
-    addTap(spR,(int)Math.round(rate*(ms[i]+0.7)/1000.0),amp[i],rate,0.22);
-    addTap(spX,(int)Math.round(rate*(ms[i]+1.9)/1000.0),amp[i]*0.50,rate,0.28);
+    addTap(spR,(int)Math.round(rate*(ms[i]+rOff[i])/1000.0),amp[i],rate,0.22);
+    addTap(spXL,(int)Math.round(rate*(ms[i]+xOff[i])/1000.0),amp[i]*0.48,rate,0.28);
+    addTap(spXR,(int)Math.round(rate*(ms[i]+xOff[i]+0.8)/1000.0),amp[i]*0.48,rate,0.28);
    }
    onePoleLowPass(spL,rate,6200.0);onePoleHighPass(spL,rate,250.0);
    onePoleLowPass(spR,rate,6200.0);onePoleHighPass(spR,rate,250.0);
-   onePoleLowPass(spX,rate,4200.0);onePoleHighPass(spX,rate,270.0);
-   for(int i=0;i<len;i++){ll[i]+=spL[i];rr[i]+=spR[i];lr[i]+=spX[i];rl[i]-=spX[i]*0.85;}
+   onePoleLowPass(spXL,rate,4200.0);onePoleHighPass(spXL,rate,270.0);
+   onePoleLowPass(spXR,rate,4200.0);onePoleHighPass(spXR,rate,270.0);
+   for(int i=0;i<len;i++){ll[i]+=spL[i];rr[i]+=spR[i];lr[i]+=spXR[i];rl[i]+=spXL[i];}
    normalizeStereo(ll,rr,lr,rl,rate);
    return new Impulse(ll,lr,rl,rr);
   }
   if(preset==PRESET_LIVE_STADIUM){
-   // Front-Row Live Stadium Concert: electric open PA vocals + full-bodied low-mid + comb-free diffused lateral arena space
+   // Front-Row Live Stadium Concert: electric open PA vocals + full-bodied low-mid + 4-channel independent velvet arena space
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*6,(int)Math.round(rate*0.28)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] pa=buildMinPhaseTargetFir(rate,
     new double[]{30,60,185,420,1450,3200,5200,7200,10500,14000,17000},
-    new double[]{2.4,2.0,-1.8,0.2,1.2,3.5,2.0,-0.6,4.2,4.4,3.6},256);
+    new double[]{2.4,2.0,-1.6,0.2,1.2,3.0,1.8,-0.8,3.6,3.8,3.2},512);
    for(int i=0;i<pa.length && i<len;i++){ll[i]+=pa[i]*0.96;rr[i]+=pa[i]*0.96;}
    double[] wetLL=new double[len],wetRR=new double[len],wetLR=new double[len],wetRL=new double[len];
    // Independent prime cross-ear delays + balanced direct-to-arena ratio keep front-row live vocals crisp & open!
@@ -639,29 +643,34 @@ public final class Convolver {
     int pXL=(int)Math.round(rate*(erMs[i]+erOffX[i])/1000.0);
     int pXR=(int)Math.round(rate*(erMs[i]+erOffX[i]+1.3)/1000.0);
     double xPol=((i&1)==0?1.0:-1.0)*erAmp[i]*0.75;
-    addTap(wetLL,pL,erAmp[i],rate,0.26);
-    addTap(wetRR,pR,-erAmp[i],rate,0.26);
-    addTap(wetLR,pXL,xPol,rate,0.31);
-    addTap(wetRL,pXR,-xPol,rate,0.31);
+    addTap(wetLL,pL,erAmp[i],rate,0.28);
+    addTap(wetRR,pR,-erAmp[i],rate,0.28);
+    addTap(wetLR,pXL,xPol,rate,0.34);
+    addTap(wetRL,pXR,-xPol,rate,0.34);
    }
    int startTail=(int)Math.round(rate*0.038);
-   int step=Math.max(8,rate/1600);
+   int step=Math.max(7,rate/2800);
+   int fadeSamples=Math.max(1,rate/20);
    long seed=0x7a3d91b5c4e21f09L;
-   for(int i=startTail;i<len-16;i+=step){
-    seed+=0x9e3779b97f4a7c15L;long r=mix64(seed);
-    int idx=i+(int)((r>>>40)&0x7fff)%step;if(idx>=len)break;
-    double tSec=(double)(idx-startTail)/rate;
-    double env=0.028*Math.exp(-tSec*10.8)*(1.0-Math.exp(-tSec*32.0));
-    double fade=(idx>len-rate/20)?((double)(len-idx)/(rate/20.0)):1.0;
-    wetLL[idx]+=((r&1)==0?1.0:-1.0)*env*fade;
-    wetRR[idx]+=(((r>>>1)&1)==0?1.0:-1.0)*env*fade;
-    wetLR[idx]+=(((r>>>2)&1)==0?1.0:-1.0)*env*fade*0.72;
-    wetRL[idx]+=(((r>>>3)&1)==0?1.0:-1.0)*env*fade*0.72;
+   for(int i=startTail;i<len-step;i+=step){
+    seed+=0x9e3779b97f4a7c15L;long r1=mix64(seed);
+    seed+=0x9e3779b97f4a7c15L;long r2=mix64(seed);
+    int idxLL=i+(int)((r1>>>48)&0x7fff)%step;
+    int idxRR=i+(int)((r1>>>32)&0x7fff)%step;
+    int idxLR=i+(int)((r2>>>48)&0x7fff)%step;
+    int idxRL=i+(int)((r2>>>32)&0x7fff)%step;
+    double tSec=(double)(i-startTail)/rate;
+    double env=0.024*Math.exp(-tSec*10.5)*(1.0-Math.exp(-tSec*32.0));
+    double fade=(i>len-fadeSamples)?(0.5*(1.0-Math.cos(Math.PI*(len-i)/(double)fadeSamples))):1.0;
+    if(idxLL<len)wetLL[idxLL]+=((r1&1)==0?1.0:-1.0)*env*fade;
+    if(idxRR<len)wetRR[idxRR]+=(((r1>>>1)&1)==0?1.0:-1.0)*env*fade;
+    if(idxLR<len)wetLR[idxLR]+=((r2&1)==0?1.0:-1.0)*env*fade*0.72;
+    if(idxRL<len)wetRL[idxRL]+=(((r2>>>1)&1)==0?1.0:-1.0)*env*fade*0.72;
    }
-   onePoleLowPass(wetLL,rate,4800.0);onePoleHighPass(wetLL,rate,260.0);
-   onePoleLowPass(wetRR,rate,4800.0);onePoleHighPass(wetRR,rate,260.0);
-   onePoleLowPass(wetLR,rate,3800.0);onePoleHighPass(wetLR,rate,280.0);
-   onePoleLowPass(wetRL,rate,3800.0);onePoleHighPass(wetRL,rate,280.0);
+   onePoleLowPass(wetLL,rate,4600.0);onePoleHighPass(wetLL,rate,240.0);
+   onePoleLowPass(wetRR,rate,4600.0);onePoleHighPass(wetRR,rate,240.0);
+   onePoleLowPass(wetLR,rate,3700.0);onePoleHighPass(wetLR,rate,260.0);
+   onePoleLowPass(wetRL,rate,3700.0);onePoleHighPass(wetRL,rate,260.0);
    for(int i=0;i<len;i++){ll[i]+=wetLL[i];rr[i]+=wetRR[i];lr[i]+=wetLR[i];rl[i]+=wetRL[i];}
    normalizeStereo(ll,rr,lr,rl,rate);
    return new Impulse(ll,lr,rl,rr);
@@ -670,7 +679,7 @@ public final class Convolver {
    // Intimate Sweet Female Vocal FIR: clean chest mud (195Hz), velvety breath/throat bloom (1.8-3.4kHz), gentle sibilance guard (7.3kHz without double-carving IEM EQ), silver air (10-16.8kHz)
    double[] h=buildMinPhaseTargetFir(rate,
     new double[]{28,65,195,340,900,1750,2850,4100,6200,7300,9800,13200,16800},
-    new double[]{0.6,0.2,-2.2,-1.0,1.2,2.4,3.0,1.6,-0.8,-1.8,2.8,4.0,3.2},512);
+    new double[]{0.6,0.2,-1.8,-0.8,1.2,2.4,2.8,1.6,-0.8,-1.8,2.6,3.8,3.2},512);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_VINYL_MASTER){
@@ -679,17 +688,17 @@ public final class Convolver {
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] vinyl=buildMinPhaseTargetFir(rate,
     new double[]{25,52,92,215,550,1300,2700,4800,7600,11500,15000,18500},
-    new double[]{0.8,1.8,2.2,-1.6,0.6,1.8,1.0,-0.8,-1.6,-1.2,-3.4,-5.8},512);
+    new double[]{0.8,1.8,2.2,-1.4,0.6,1.8,1.0,-0.8,-1.6,-1.2,-3.4,-5.8},512);
    for(int i=0;i<vinyl.length && i<len;i++){ll[i]+=vinyl[i]*0.90;rr[i]+=vinyl[i]*0.90;}
    // Subtle vintage cartridge crosstalk & warm wood-room micro-space (4-26ms)
    int itd=Math.max(1,(int)Math.round(rate*0.00018));
    double[] cross=new double[Math.min(len,itd+160)];cross[itd]=0.18;onePoleLowPass(cross,rate,1800.0);
    for(int i=0;i<cross.length && i<len;i++){lr[i]+=cross[i];rl[i]+=cross[i];}
-   double[] ms={7.5,14.8,23.2,32.6};double[] amp={0.075,-0.055,0.038,-0.022};
+   double[] ms={7.5,14.8,23.2,32.6};double[] rOff={1.1,1.7,0.9,1.9};double[] amp={0.072,-0.052,0.036,-0.022};
    double[] wL=new double[len],wR=new double[len];
    for(int i=0;i<ms.length;i++){
     addTap(wL,(int)Math.round(rate*ms[i]/1000.0),amp[i],rate,0.30);
-    addTap(wR,(int)Math.round(rate*(ms[i]+1.1)/1000.0),amp[i],rate,0.30);
+    addTap(wR,(int)Math.round(rate*(ms[i]+rOff[i])/1000.0),amp[i],rate,0.30);
    }
    onePoleLowPass(wL,rate,3000.0);onePoleHighPass(wL,rate,210.0);
    onePoleLowPass(wR,rate,3000.0);onePoleHighPass(wR,rate,210.0);
@@ -698,65 +707,79 @@ public final class Convolver {
    return new Impulse(ll,lr,rl,rr);
   }
   if(preset==PRESET_CLUB_SUB){
-   // Tight Berlin Club Subwoofer 2x2: seismic clean 35-65Hz sub-bass impact, controlled 210Hz anti-mud scoop, crisp hi-hat snap & clear vocals
+   // Tight Berlin Club Subwoofer 2x2: seismic clean 35-65Hz sub-bass impact, disciplined 210Hz de-mud (no triple-carve hollowness!), symmetric lateral club punch
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*2,(int)Math.round(rate*0.072)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] sub=buildMinPhaseTargetFir(rate,
     new double[]{24,42,68,125,210,420,1300,3200,6800,11500,16000},
-    new double[]{4.0,4.5,2.2,-1.0,-3.0,-0.4,1.2,2.0,-0.8,2.8,2.8},512);
+    new double[]{3.6,4.0,2.0,-0.4,-1.6,-0.2,1.2,1.8,-0.8,2.4,2.4},512);
    for(int i=0;i<sub.length && i<len;i++){ll[i]+=sub[i]*0.90;rr[i]+=sub[i]*0.90;}
-   double[] ms={9.2,17.4,28.5,41.2,56.0};double[] amp={0.13,-0.10,0.078,-0.052,0.032};
-   double[] cL=new double[len],cR=new double[len],cX=new double[len];
+   double[] ms={9.2,17.4,28.5,41.2,56.0};
+   double[] rOff={1.3,2.3,1.7,2.9,1.9};
+   double[] xOff={2.9,4.3,2.3,5.1,3.7};
+   double[] amp={0.115,-0.090,0.068,-0.046,0.028};
+   double[] cL=new double[len],cR=new double[len],cXL=new double[len],cXR=new double[len];
    for(int i=0;i<ms.length;i++){
     addTap(cL,(int)Math.round(rate*ms[i]/1000.0),amp[i],rate,0.30);
-    addTap(cR,(int)Math.round(rate*(ms[i]+1.3)/1000.0),amp[i],rate,0.30);
-    addTap(cX,(int)Math.round(rate*(ms[i]+2.9)/1000.0),amp[i]*0.62,rate,0.35);
+    addTap(cR,(int)Math.round(rate*(ms[i]+rOff[i])/1000.0),amp[i],rate,0.30);
+    double xA=((i&1)==0?1.0:-1.0)*amp[i]*0.58;
+    addTap(cXL,(int)Math.round(rate*(ms[i]+xOff[i])/1000.0),xA,rate,0.35);
+    addTap(cXR,(int)Math.round(rate*(ms[i]+xOff[i]+1.1)/1000.0),xA,rate,0.35);
    }
    onePoleLowPass(cL,rate,5400.0);onePoleHighPass(cL,rate,280.0); // keep sub-bass 100% dry & tight!
    onePoleLowPass(cR,rate,5400.0);onePoleHighPass(cR,rate,280.0);
-   onePoleLowPass(cX,rate,4200.0);onePoleHighPass(cX,rate,320.0);
-   for(int i=0;i<len;i++){ll[i]+=cL[i];rr[i]+=cR[i];lr[i]+=cX[i];rl[i]-=cX[i]*0.90;}
+   onePoleLowPass(cXL,rate,4200.0);onePoleHighPass(cXL,rate,320.0);
+   onePoleLowPass(cXR,rate,4200.0);onePoleHighPass(cXR,rate,320.0);
+   for(int i=0;i<len;i++){ll[i]+=cL[i];rr[i]+=cR[i];lr[i]+=cXR[i];rl[i]+=cXL[i];}
    normalizeStereo(ll,rr,lr,rl,rate);
    return new Impulse(ll,lr,rl,rr);
   }
   if(preset==PRESET_JAZZ_CLUB){
-   // Intimate Late-Night Wood Jazz Lounge 2x2: uncolored direct vocal clarity, clean 210Hz anti-mud, prime-spaced cozy wood ambience
+   // Intimate Late-Night Wood Jazz Lounge 2x2: soothing non-glare bedtime voicing (-0.5dB @ 3.2k, warm cello/vocal wood), comb-free prime reflections & 4-ch velvet tail
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*3,(int)Math.round(rate*0.145)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] wood=buildMinPhaseTargetFir(rate,
-    new double[]{28,58,125,215,850,1750,3200,5800,8000,12000,16500},
-    new double[]{0.6,0.8,-0.6,-2.4,1.2,2.0,1.4,-1.0,-1.4,1.6,0.8},256);
+    new double[]{28,58,125,215,650,1500,3200,5800,8000,12000,16500},
+    new double[]{0.8,1.0,0.8,-1.1,0.8,1.4,-0.5,-1.4,-1.8,0.6,0.2},512);
    for(int i=0;i<wood.length && i<len;i++){ll[i]+=wood[i]*0.89;rr[i]+=wood[i]*0.89;}
    int itd=Math.max(1,(int)Math.round(rate*0.00024));
-   double[] cross=new double[Math.min(len,itd+200)];cross[itd]=0.15;onePoleLowPass(cross,rate,1450.0);
+   double[] cross=new double[Math.min(len,itd+200)];cross[itd]=0.15;onePoleLowPass(cross,rate,1400.0);
    for(int i=0;i<cross.length && i<len;i++){lr[i]+=cross[i];rl[i]+=cross[i];}
    double[] wetL=new double[len],wetR=new double[len],wetXL=new double[len],wetXR=new double[len];
-   double[] erMs={13.1,21.7,31.3,43.9,57.1,73.3,89.7};
-   double[] erAmp={0.082,-0.070,0.058,-0.048,0.038,-0.028,0.020};
+   double[] erMs={13.7,21.3,31.9,44.3,58.1,74.7,91.3};
+   double[] erOffR={1.9,3.1,1.3,2.9,3.7,2.3,1.7};
+   double[] erOffX={3.7,5.3,2.9,6.7,4.1,7.1,4.7};
+   double[] erAmp={0.072,0.060,-0.050,0.042,-0.034,-0.025,0.018};
    for(int i=0;i<erMs.length;i++){
     addTap(wetL,(int)Math.round(rate*erMs[i]/1000.0),erAmp[i],rate,0.38);
-    addTap(wetR,(int)Math.round(rate*(erMs[i]+1.9)/1000.0),-erAmp[i],rate,0.38);
-    addTap(wetXL,(int)Math.round(rate*(erMs[i]+3.7)/1000.0),erAmp[i]*0.68,rate,0.42);
-    addTap(wetXR,(int)Math.round(rate*(erMs[i]+4.3)/1000.0),-erAmp[i]*0.68,rate,0.42);
+    addTap(wetR,(int)Math.round(rate*(erMs[i]+erOffR[i])/1000.0),-erAmp[i],rate,0.38);
+    double xA=((i&1)==0?1.0:-1.0)*erAmp[i]*0.64;
+    addTap(wetXL,(int)Math.round(rate*(erMs[i]+erOffX[i])/1000.0),xA,rate,0.42);
+    addTap(wetXR,(int)Math.round(rate*(erMs[i]+erOffX[i]+1.1)/1000.0),-xA,rate,0.42);
    }
    int startTail=(int)Math.round(rate*0.028);
-   int step=Math.max(8,rate/1900);
+   int step=Math.max(6,rate/3000);
+   int fadeSamples=Math.max(1,rate/30);
    long seed=0x2d9b7e114c6a3f05L;
-   for(int i=startTail;i<len-16;i+=step){
-    seed+=0x9e3779b97f4a7c15L;long r=mix64(seed);
-    int idx=i+(int)((r>>>40)&0x7fff)%step;if(idx>=len)break;
-    double tSec=(double)(idx-startTail)/rate;
-    double env=0.042*Math.exp(-tSec*22.0)*(1.0-Math.exp(-tSec*55.0));
-    double fade=(idx>len-rate/30)?((double)(len-idx)/(rate/30.0)):1.0;
-    wetL[idx]+=((r&1)==0?1.0:-1.0)*env*fade;
-    wetR[idx]+=(((r>>>1)&1)==0?1.0:-1.0)*env*fade;
-    wetXL[idx]+=(((r>>>2)&1)==0?1.0:-1.0)*env*fade*0.58;
-    wetXR[idx]+=(((r>>>3)&1)==0?1.0:-1.0)*env*fade*0.58;
+   for(int i=startTail;i<len-step;i+=step){
+    seed+=0x9e3779b97f4a7c15L;long r1=mix64(seed);
+    seed+=0x9e3779b97f4a7c15L;long r2=mix64(seed);
+    int idxL=i+(int)((r1>>>48)&0x7fff)%step;
+    int idxR=i+(int)((r1>>>32)&0x7fff)%step;
+    int idxXL=i+(int)((r2>>>48)&0x7fff)%step;
+    int idxXR=i+(int)((r2>>>32)&0x7fff)%step;
+    double tSec=(double)(i-startTail)/rate;
+    double env=0.036*Math.exp(-tSec*21.0)*(1.0-Math.exp(-tSec*52.0));
+    double fade=(i>len-fadeSamples)?(0.5*(1.0-Math.cos(Math.PI*(len-i)/(double)fadeSamples))):1.0;
+    if(idxL<len)wetL[idxL]+=((r1&1)==0?1.0:-1.0)*env*fade;
+    if(idxR<len)wetR[idxR]+=(((r1>>>1)&1)==0?1.0:-1.0)*env*fade;
+    if(idxXL<len)wetXL[idxXL]+=((r2&1)==0?1.0:-1.0)*env*fade*0.58;
+    if(idxXR<len)wetXR[idxXR]+=(((r2>>>1)&1)==0?1.0:-1.0)*env*fade*0.58;
    }
-   onePoleLowPass(wetL,rate,4000.0);onePoleHighPass(wetL,rate,250.0);
-   onePoleLowPass(wetR,rate,4000.0);onePoleHighPass(wetR,rate,250.0);
-   onePoleLowPass(wetXL,rate,3400.0);onePoleHighPass(wetXL,rate,270.0);
-   onePoleLowPass(wetXR,rate,3400.0);onePoleHighPass(wetXR,rate,270.0);
+   onePoleLowPass(wetL,rate,3600.0);onePoleHighPass(wetL,rate,185.0);
+   onePoleLowPass(wetR,rate,3600.0);onePoleHighPass(wetR,rate,185.0);
+   onePoleLowPass(wetXL,rate,3000.0);onePoleHighPass(wetXL,rate,210.0);
+   onePoleLowPass(wetXR,rate,3000.0);onePoleHighPass(wetXR,rate,210.0);
    for(int i=0;i<len;i++){ll[i]+=wetL[i];rr[i]+=wetR[i];lr[i]+=wetXR[i];rl[i]+=wetXL[i];}
    normalizeStereo(ll,rr,lr,rl,rate);
    return new Impulse(ll,lr,rl,rr);
@@ -765,49 +788,52 @@ public final class Convolver {
    // High-Speed ACG / J-Rock / Anisong FIR: agile tight kick (60Hz), clean 225Hz, forward vocal & guitar (2-4.4kHz), gentle 7.4kHz guard, sparkling synth air (10-17kHz)
    double[] h=buildMinPhaseTargetFir(rate,
     new double[]{28,58,120,225,520,1450,2800,4400,6400,7400,10200,13500,17000},
-    new double[]{1.2,1.8,0.0,-2.0,-0.4,1.6,2.6,1.8,-0.6,-1.6,3.0,3.8,3.4},512);
+    new double[]{1.2,1.8,0.2,-1.6,-0.2,1.5,2.4,1.8,-0.6,-1.6,2.8,3.6,3.2},512);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_ELECTROSTATIC){
    // STAX Electrostatic / Planar Ultra-Air FIR: feather-light agile bass, clean 205Hz, razor-clean 3-5.2kHz transparency, ethereal 10-18kHz air shimmer
    double[] h=buildMinPhaseTargetFir(rate,
     new double[]{25,55,115,205,550,1500,3200,5200,7550,9800,13200,17500},
-    new double[]{-0.8,-1.2,-1.8,-2.4,-0.2,0.8,2.4,2.4,-1.5,4.0,4.8,4.8},512);
+    new double[]{-0.6,-0.8,-1.4,-2.0,-0.2,0.8,2.2,2.2,-1.5,3.6,4.4,4.4},512);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_MALE_VOCAL){
    // Rich Baritone / Male Vocal FIR: deep magnetic 128Hz chest resonance, clean 265Hz de-mud, textured 1.1-2.2kHz throat presence, crisp air sheen
    double[] h=buildMinPhaseTargetFir(rate,
     new double[]{28,62,128,265,520,1150,2200,3800,6200,7500,11000,15500},
-    new double[]{0.8,1.5,2.2,-1.8,0.6,2.2,1.8,1.0,-0.4,-0.4,4.2,3.8},512);
+    new double[]{0.8,1.5,2.2,-1.4,0.6,2.0,1.8,1.0,-0.4,-0.6,3.8,3.4},512);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_ACOUSTIC_LIVE){
    // Unplugged Studio Condenser Acoustic FIR: zero reverb, crystal-clean 195Hz carve, natural wooden guitar/cello body, hyper-detailed pluck & piano overtone sheen
    double[] h=buildMinPhaseTargetFir(rate,
     new double[]{28,60,195,520,1350,2850,4900,7500,10600,14200,17500},
-    new double[]{0.4,0.2,-2.2,0.8,1.2,2.4,2.6,-1.2,3.4,4.2,3.4},512);
+    new double[]{0.4,0.2,-1.8,0.8,1.2,2.2,2.4,-1.2,3.2,4.0,3.2},512);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_CINEMA_IMAX){
-   // IMAX Panoramic 3D Cinema 2x2: thunderous clean 24-50Hz LFE sub, balanced 195Hz low-mid body, crystal center dialogue (2.9kHz), wide lateral surround rays (>280Hz)
+   // IMAX Panoramic 3D Cinema 2x2: thunderous clean 24-50Hz LFE sub, balanced 195Hz low-mid body, crystal center dialogue (2.9kHz), comb-free prime lateral surround rays
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*4,(int)Math.round(rate*0.165)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] cin=buildMinPhaseTargetFir(rate,
     new double[]{24,42,72,195,480,1500,2900,5600,7700,11200,16000},
-    new double[]{4.8,5.4,1.8,-0.8,0.0,1.2,2.4,0.4,-0.4,4.2,3.6},512);
+    new double[]{4.4,4.8,1.6,-0.8,0.0,1.2,2.2,0.4,-0.6,3.8,3.2},512);
    for(int i=0;i<cin.length && i<len;i++){ll[i]+=cin[i]*0.88;rr[i]+=cin[i]*0.88;}
    int itd=Math.max(1,(int)Math.round(rate*0.00028));
    double[] c0=new double[Math.min(len,itd+180)];c0[itd]=0.14;onePoleLowPass(c0,rate,1400.0);onePoleHighPass(c0,rate,260.0);
    for(int i=0;i<c0.length && i<len;i++){lr[i]+=c0[i];rl[i]+=c0[i];}
    double[] surMs={14.3,23.9,36.1,51.7,69.3,88.1};
-   double[] surAmp={0.11,-0.092,0.075,-0.058,0.042,-0.028};
+   double[] surOffR={2.1,3.7,1.7,4.3,2.9,3.1};
+   double[] surOffX={4.1,6.7,3.1,5.9,7.3,4.7};
+   double[] surAmp={0.105,0.088,-0.072,0.056,-0.040,-0.026};
    double[] sL=new double[len],sR=new double[len],sXL=new double[len],sXR=new double[len];
    for(int i=0;i<surMs.length;i++){
     addTap(sL,(int)Math.round(rate*surMs[i]/1000.0),surAmp[i],rate,0.34);
-    addTap(sR,(int)Math.round(rate*(surMs[i]+2.1)/1000.0),-surAmp[i],rate,0.34);
-    addTap(sXL,(int)Math.round(rate*(surMs[i]+4.1)/1000.0),surAmp[i]*0.78,rate,0.40);
-    addTap(sXR,(int)Math.round(rate*(surMs[i]+4.7)/1000.0),-surAmp[i]*0.78,rate,0.40);
+    addTap(sR,(int)Math.round(rate*(surMs[i]+surOffR[i])/1000.0),-surAmp[i],rate,0.34);
+    double xA=((i&1)==0?1.0:-1.0)*surAmp[i]*0.76;
+    addTap(sXL,(int)Math.round(rate*(surMs[i]+surOffX[i])/1000.0),xA,rate,0.40);
+    addTap(sXR,(int)Math.round(rate*(surMs[i]+surOffX[i]+1.3)/1000.0),-xA,rate,0.40);
    }
    onePoleLowPass(sL,rate,5600.0);onePoleHighPass(sL,rate,280.0);
    onePoleLowPass(sR,rate,5600.0);onePoleHighPass(sR,rate,280.0);

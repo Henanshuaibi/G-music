@@ -264,35 +264,36 @@ public final class HiFiDsp {
     int conv=prof==PROFILE_IE200?Convolver.PRESET_IE200_FLAGSHIP:(prof==PROFILE_MERMAID?Convolver.PRESET_MERMAID_FLAGSHIP:Convolver.PRESET_OFF);
     int eq=conv==0?(prof==PROFILE_BT?6:3):0;
     int voc=conv==0?1:0;
-    int air=conv==0?3:2;
-    return new Config(eq,0,0,voc,air,false,0,0,bal,0,true,true,night,peq,conv,1,0,true,0,0,1,100);
+    int air=conv==0?(prof==PROFILE_BT?2:1):2;
+    int deess=(conv==0 && prof==PROFILE_GENERAL)?-2:0;
+    return new Config(eq,0,0,voc,air,false,0,0,bal,deess,true,true,night,peq,conv,1,0,true,0,0,1,100);
    }
    case 4:
-    // 静电极透（STAX/平板级极速瞬态）：轻盈低频 + 极速 >850Hz 刀刻瞬态 + 飘逸极高频空气，清透零混响
-    return new Config(iemEq,0,iemEq==1?-2:-1,0,3,false,0,0,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_ELECTROSTATIC,2,0,true,0,1,1,100);
+    // 静电极透（STAX/平板级极速瞬态）：轻盈低频 + 极速 >850Hz 刀刻瞬态 + 飘逸极高频空气（防三重高频过刺）
+    return new Config(iemEq,0,iemEq==1?-1:-1,0,1,false,0,0,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_ELECTROSTATIC,2,0,true,0,1,1,100);
    // Row 2: Spatial Soundstage
    case 5:
     // 近场监听：真 2x2 HRTF 录音棚桌面音箱外化（零压缩、零瞬态泵浦，精准平衡监听）
     return new Config(iemEq,0,iemEq==1?-1:0,0,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_STUDIO,0,0,true,0,0,1,100);
    case 6:
-    // 维也纳厅：340ms 金色大厅双频空气吸收 2x2 丝绒声场 + 21.7ms 纯净钢琴起音 + 轻度零互调木质泛音（纯音乐/古典/学习久听零疲劳）
+    // 维也纳厅：340ms 金色大厅双频空气吸收 2x2 丝绒声场 + 21.3ms 纯净钢琴起音 + 轻度零互调木质泛音（纯音乐/古典/学习久听零疲劳）
     return new Config(iemEq,0,0,0,1,false,0,1,bal,0,true,true,night,peq,Convolver.PRESET_HALL,0,0,true,0,1,1,88);
    case 7:
     // 万人现场：前排高能 PA 亮透人声 + 震撼大体育场 3D 声场 + 紧致现场冲击力
-    return new Config(iemEq,0,iemEq==1?0:1,1,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_LIVE_STADIUM,1,1,true,1,1,1,86);
+    return new Config(iemEq,0,iemEq==1?0:1,1,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_LIVE_STADIUM,1,1,true,1,1,1,86);
    case 8:
     // 影院全景：IMAX 2x2 广域 3D 环绕 + 震撼 24-50Hz 极低频下潜 + 居中清晰对白
-    return new Config(iemEq,0,iemEq==1?0:1,1,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_CINEMA_IMAX,1,2,true,0,2,1,92);
+    return new Config(iemEq,0,iemEq==1?0:1,1,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_CINEMA_IMAX,1,2,true,0,2,1,92);
    // Row 3: Vocals & Acoustic
    case 9:
     // 女毒清甜：512 阶清胸闷甜润人声浮雕 FIR + 精准斩齿音 + 银铃晶亮泛音 + 轻度电子管水润
-    return new Config(iemEq,0,iemEq==1?-2:-1,2,3,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_FEMALE_VOCAL,1,0,true,0,0,1,100);
+    return new Config(iemEq,0,iemEq==1?-1:-1,2,2,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_FEMALE_VOCAL,1,0,true,0,0,1,100);
    case 10:
     // 男声磁性：128Hz 胸腔醇厚共鸣 + 265Hz 去闷 + 温润喉韵质感 + 轻度甲类胆味
-    return new Config(iemEq,0,iemEq==1?0:1,2,2,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_MALE_VOCAL,0,0,true,0,0,1,100);
+    return new Config(iemEq,0,iemEq==1?0:1,2,1,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_MALE_VOCAL,0,0,true,0,0,1,100);
    case 11:
     // 原声器乐：零混响录音室话筒 512 阶 FIR + 极速拨弦钢琴颗粒瞬态 + 晶亮泛音
-    return new Config(iemEq,0,iemEq==1?-1:0,0,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_ACOUSTIC_LIVE,2,0,true,0,0,1,100);
+    return new Config(iemEq,0,iemEq==1?-1:0,0,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_ACOUSTIC_LIVE,2,0,true,0,0,1,100);
    case 12:
     // 深夜柔听：强制开启 ISO 226 低音量等响补偿 + 暖木 2x2 近场微空间 + 柔和高频防刺耳，睡前听零疲劳
     return new Config(iemEq,0,iemEq==1?0:1,1,-1,false,0,1,bal,-2,true,false,true,peq,Convolver.PRESET_JAZZ_CLUB,0,0,true,0,0,0,78);
@@ -305,11 +306,11 @@ public final class HiFiDsp {
     return new Config(iemEq,0,iemEq==1?0:1,1,-2,false,0,2,bal,iemEq>0?0:-1,true,false,night,peq,Convolver.PRESET_VINYL_MASTER,0,0,true,0,0,0,100);
    case 15:
     // 电音炮王：2x2 柏林超低潜箱体 + 紧致 210Hz 去糊 + 澎湃虚拟低音炮 + 刀刻鼓点瞬态
-    return new Config(iemEq,0,iemEq==1?1:2,1,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_CLUB_SUB,2,2,true,1,1,1,100);
+    return new Config(iemEq,0,iemEq==1?1:2,1,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_CLUB_SUB,2,2,true,1,1,1,100);
    case 16:
    default:
     // ACG燃曲：512 阶高速密集编曲分层 FIR + 刀刻双踩瞬态 + 晶亮高频空气防刺耳
-    return new Config(iemEq,0,iemEq==1?0:1,1,3,false,0,0,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_ACG_ANISONG,2,1,true,1,0,1,100);
+    return new Config(iemEq,0,iemEq==1?0:1,1,2,false,0,0,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_ACG_ANISONG,2,1,true,1,0,1,100);
   }
  }
 
@@ -376,7 +377,7 @@ public final class HiFiDsp {
   ed.apply();
   return true;
  }
- private static final int TUNING_VER=143;
+ private static final int TUNING_VER=146;
  private static String profilePrefix(int profile){return profile<=0?"":("p"+profile+"_");}
  private static Config defaultForProfile(int profile){
   if(profile==PROFILE_IE200 || profile==PROFILE_MERMAID)return buildMasterMode(profile,3,null);
@@ -627,13 +628,13 @@ public final class HiFiDsp {
       bands[3].peaking(rate,7650,4.2,-3.2);
       bands[4].highShelf(rate,13500,0.707,2.0);
       basePreampDb=-2.4;break;
-     case 2: // TRN 美人鱼 圈铁均衡顺滑（窄控动铁峰 + 12.5kHz 通透空气补偿）
-      bands[0].peaking(rate,170,1.2,-1.4);
-      bands[1].peaking(rate,1350,1.1,1.4);
-      bands[2].peaking(rate,5650,3.4,-1.8);
+     case 2: // TRN 美人鱼 圈铁均衡顺滑（窄控 170Hz 动圈浑浊防 220Hz 双重空心 + 窄控动铁峰 + 12.5kHz 通透空气）
+      bands[0].peaking(rate,170,1.65,-0.8);
+      bands[1].peaking(rate,1350,1.15,0.9);
+      bands[2].peaking(rate,5650,3.6,-1.5);
       bands[3].peaking(rate,8200,3.6,-1.6);
-      bands[4].highShelf(rate,12500,0.707,2.2);
-      basePreampDb=-2.2;break;
+      bands[4].highShelf(rate,12500,0.707,2.0);
+      basePreampDb=-1.8;break;
      case 3: // 摇滚 / 器乐通透
       bands[0].lowShelf(rate,65,0.707,1.8);
       bands[1].peaking(rate,240,1.3,-2.0);
@@ -655,13 +656,13 @@ public final class HiFiDsp {
       bands[3].peaking(rate,7600,3.4,-3.5);
       bands[4].highShelf(rate,12500,0.707,1.8);
       basePreampDb=-2.4;break;
-     case 6: // 蓝牙耳机甜美特调
-      bands[0].lowShelf(rate,58,0.707,1.3);
-      bands[1].peaking(rate,195,1.15,-2.0);
-      bands[2].peaking(rate,3150,1.25,2.2);
-      bands[3].peaking(rate,6800,2.6,-0.8);
-      bands[4].highShelf(rate,8500,0.707,3.5);
-      basePreampDb=-2.4;break;
+     case 6: // 蓝牙耳机甜美特调（克制编解码去闷与空气补偿，与 16 种模式叠加不炸刺不空心）
+      bands[0].lowShelf(rate,58,0.707,0.9);
+      bands[1].peaking(rate,195,1.45,-0.8);
+      bands[2].peaking(rate,3150,1.35,0.6);
+      bands[3].peaking(rate,6800,2.6,-0.9);
+      bands[4].highShelf(rate,11200,0.707,1.4);
+      basePreampDb=-1.4;break;
      case 7: // 森海 IE 200 封孔/换套发烧参考
       bands[0].peaking(rate,190,1.3,-1.2);
       bands[1].peaking(rate,1800,1.4,1.3);
@@ -739,7 +740,7 @@ public final class HiFiDsp {
   private static int configHash(Config c,boolean btAuto){
    if(c==null)return btAuto?1:0;
    int h=c.eqPreset*31+c.convolver*131+c.multiband*17+c.holographic*19+c.clarity*23+c.subBass*29+c.dseeMode*37+c.warmth*41+c.stage3d*43+c.crossfeed*47+c.convMix*53;
-   h=h*31+(c.bassDb+7)+(c.vocalDb+7)*13+(c.airDb+7)*17+(c.deessDb+7)*19+(c.loudnessMakeup?101:0)+(btAuto?211:0);
+   h=h*31+(c.bassDb+7)+(c.vocalDb+7)*13+(c.airDb+7)*17+(c.deessDb+7)*19+(c.balanceSteps+12)*23+(c.loudnessMakeup?101:0)+(c.nightLoudness?137:0)+(c.loudnessNorm?173:0)+(btAuto?211:0);
    return h^(c.peq==null?0:c.peq.signature.hashCode());
   }
   private void applyZeroClickFade(float[] buf,int offset,int frames,int channels){
@@ -887,7 +888,7 @@ public final class HiFiDsp {
    final double targetRms=0.178;
    final double earSafeRms=0.145; // -16.8 dBFS downward-only comfortable ceiling (never boosts quiet tracks/noise floor!)
 
-   // Compute gentle loudness-matched makeup gain without slamming hot pop masters into brickwall limiting
+   // Compute gentle loudness-matched makeup gain without slamming hot pop masters or jumping +6dB on SubBass/Cinema modes
    double makeupGain=1.0;
    if(doMakeup){
     double combinedCut=1.0;
@@ -898,6 +899,8 @@ public final class HiFiDsp {
     if(doHolo)combinedCut*=(eff.holographic==2?0.94:0.97);
     if(doCf)combinedCut*=cfNorm;
     if(combinedCut<0.999)makeupGain=Math.min(1.34,Math.pow(1.0/Math.max(0.45,combinedCut),0.72));
+    if(doSub)makeupGain*=(eff.subBass==2?0.88:0.94);
+    if(eff.holographic==2)makeupGain*=0.95;
    }
 
    if(useScratch && scratchL.length<frames){scratchL=new double[frames];scratchR=new double[frames];}
