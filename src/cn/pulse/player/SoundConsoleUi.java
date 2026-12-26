@@ -16,18 +16,22 @@ final class SoundConsoleUi {
   if(HiFiDsp.isAbBypass())return "当前已瞬时切到 100% Bit-Perfect 纯原声，再点一次切回当前调音";
   switch(mm){
    case 0:return "零算术纯原声直通，不做任何染色，保留录音原始风貌";
-   case 1:return "黑背景 · 轻度微细节 · 自然脱塞 · 温润弹性，兼顾乐感与层次";
-   case 2:return "模拟森海 HD 800S 开放式大耳的超大横向声场与通透空气感";
-   case 3:return "1024 阶晶透亮丽解析 + 11.5kHz 极高频光泽 + >850Hz 颗粒瞬态，通透明亮零浑浊";
-   case 4:return "真双耳 HRTF 录音棚近场音箱外化，把声音从脑门正中推到面前";
-   case 5:return "万人体育场前排 Live 震撼声场 + 澎湃虚拟低音炮，听现场起鸡皮疙瘩";
-   case 6:return "甲类单端电子管胆味 + 深夜小音量补偿，温润厚实久听不累";
-   case 7:return "维也纳金色大厅 260ms 丝绒交响声场，钢琴/纯音乐/古典/影视原声神器";
-   case 8:return "清胸闷 · 丝绒喉韵贴耳 · 精准斩齿音 + 银铃水润泛音，女声与日系清唱绝配";
-   case 9:return "模拟黑胶唱头与盘带机温暖低频 + 浓郁偶次谐波，老歌/民谣/港台胶片感拉满";
-   case 10:return "挖掉 210Hz 桶音不糊人声 + 极深潜低音炮 + 刀刻鼓点，EDM/说唱/摇滚爽感爆棚";
-   case 11:return "暖木小酒馆近场早反射 + 温柔胆味 + 深夜小音量补偿，晚上关灯听爵士/R&B 超沉浸";
-   case 12:return "高速双踩不拖泥带水 + 密集编曲拎人声 + 护耳防刺，B站动漫 OP/ED 与 J-Rock 专属";
+   case 1:return "【旗舰】万元金砖黑背景 · 丝绒人声密度 · 轻度微细节与晶透光泽，杂食耐听";
+   case 2:return "【旗舰】模拟森海 HD 800S 开放大耳超宽横向脱塞声场与通透空气感";
+   case 3:return "【旗舰】1024 阶晶透亮丽解析 + 11.5kHz 极高频光泽 + >850Hz 颗粒瞬态，通透零浑浊";
+   case 4:return "【旗舰】STAX 静电级轻盈低频 + 极速瞬态 + 飘逸极高频空气，清透如水";
+   case 5:return "【声场】真 2×2 双耳 HRTF 录音棚近场音箱外化，把声音从脑中推到面前";
+   case 6:return "【声场】维也纳金色大厅 260ms 清澈丝绒交响声场，古典/钢琴/大编制神器";
+   case 7:return "【声场】万人体育场前排 PA 高能爆发 + 清晰亮透人声与紧致现场冲击力";
+   case 8:return "【声场】IMAX 影院全景 3D 广域环绕 + 震撼极低频下潜 + 居中清晰对白，OST/电影绝配";
+   case 9:return "【人声】清胸闷 · 丝绒喉韵贴耳 · 精准斩齿音 + 银铃水润泛音，女声与日系清唱绝配";
+   case 10:return "【人声】128Hz 醇厚胸腔共鸣 + 260Hz 去浑浊 + 温润喉韵，男声/粤语/民谣磁性拉满";
+   case 11:return "【原声】零混响录音室话筒声底 + 极速拨弦颗粒，不插电木吉他/钢琴/弦乐纤毫毕现";
+   case 12:return "【护耳】自动开启 ISO 226 深夜小音量补偿 + 暖木微空间 + 柔化齿音，睡前听零疲劳";
+   case 13:return "【模拟】甲类单端电子管浓郁偶次谐波与润泽光泽，不闷高频、醇厚顺滑";
+   case 14:return "【模拟】复古黑胶唱头与盘带机温暖低频 + 14kHz 自然柔滑滚降，老歌胶片感拉满";
+   case 15:return "【律动】深挖 210Hz 桶音不糊人声 + 柏林夜店重低音炮 + 刀刻鼓点，EDM/说唱炸裂";
+   case 16:return "【律动】高速双踩不拖泥带水 + 密集编曲拎人声 + 护耳防刺，动漫 OP/ED 与 J-Rock 专属";
    default:return dc.isBitPerfectBypass()?"零算术纯原声直通":("当前自定义组合："+dc.shortTag());
   }
  }
@@ -74,10 +78,11 @@ final class SoundConsoleUi {
    profBtns[p]=pb;act.addButton(profRow,pb);
   }
 
-  TextView masterTitle=act.text("2. 一键选听感（十二大师声学矩阵，自动叠加当前耳机校准）",12,0xffaaaaaa);
+  TextView masterTitle=act.text("2. 一键选听感（十六大师 4×4 声学矩阵，自动叠加当前耳机校准）",12,0xffaaaaaa);
   masterTitle.setGravity(Gravity.LEFT);masterTitle.setPadding(act.dp(6),act.dp(2),act.dp(6),act.dp(4));box.addView(masterTitle);
   int masterCount=HiFiDsp.MASTER_MODE_NAMES.length-1;
-  int rowCount=(masterCount+2)/3;
+  int cols=4;
+  int rowCount=(masterCount+cols-1)/cols;
   LinearLayout[] masterRows=new LinearLayout[rowCount];
   for(int r=0;r<rowCount;r++){
    masterRows[r]=new LinearLayout(act);
@@ -92,9 +97,14 @@ final class SoundConsoleUi {
     refreshUi[0].run();act.refresh();
     act.toast("已切为「"+HiFiDsp.MASTER_MODE_NAMES[mIdx]+"」· 实时生效");
    });
-   mb.setTextSize(11.5f);
+   mb.setTextSize(11f);
+   mb.setSingleLine(true);
+   mb.setEllipsize(android.text.TextUtils.TruncateAt.END);
+   mb.setPadding(act.dp(4),0,act.dp(4),0);
    modeBtns[m]=mb;
-   act.addButton(masterRows[(m-1)/3],mb);
+   LinearLayout.LayoutParams cellLp=new LinearLayout.LayoutParams(0,act.dp(42),1f);
+   cellLp.setMargins(act.dp(3),act.dp(3),act.dp(3),act.dp(3));
+   masterRows[(m-1)/cols].addView(mb,cellLp);
   }
 
   TextView modeDesc=act.text("",12,0xffa1a1aa);modeDesc.setGravity(Gravity.LEFT);modeDesc.setLineSpacing(0,1.2f);

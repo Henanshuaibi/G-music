@@ -1099,9 +1099,9 @@ public final class UsbExclusiveCheck {
    expect(AudioDiskCache.getFromDir(cacheTestDir,"bili:BV2222222222?cid=2")==null && AudioDiskCache.getFromDir(cacheTestDir,"bili:BV1111111111?cid=1")!=null && AudioDiskCache.getFromDir(cacheTestDir,"auto:ne:333")!=null,"LRU evicts oldest track B while retaining recently played A & C");
   }finally{AudioDiskCache.clearDir(cacheTestDir);cacheTestDir.delete();}
 
-  // 1.20 Six New Master Sound Modes & Five New Physical 2x2 / Min-Phase FIR Acoustic Impulses
-  expect(HiFiDsp.MASTER_MODE_NAMES.length==13,"12 flagship Master Sound Modes + Pure Bit-Perfect Bypass");
-  expect(Convolver.PRESET_NAMES.length==15 && Convolver.PRESET_SHORT.length==15,"Convolver preset metadata arrays aligned");
+  // 1.40 16-Mode 4x4 Master Acoustic Matrix & 19 Physical 2x2 / Min-Phase FIR Acoustic Impulses
+  expect(HiFiDsp.MASTER_MODE_NAMES.length==17,"16 flagship Master Sound Modes (4x4) + Pure Bit-Perfect Bypass");
+  expect(Convolver.PRESET_NAMES.length==19 && Convolver.PRESET_SHORT.length==19,"Convolver preset metadata arrays aligned");
   Convolver.Impulse femImp=Convolver.buildPreset(Convolver.PRESET_FEMALE_VOCAL,48000);
   double f2k8=firMagAt(femImp.ll,48000,2850.0),f7k3=firMagAt(femImp.ll,48000,7300.0);
   expect(f2k8>f7k3*1.6,"Female Vocal FIR lifts 2.85kHz intimacy while carving 7.3kHz sibilance: "+f2k8+"/"+f7k3);
@@ -1113,22 +1113,30 @@ public final class UsbExclusiveCheck {
   double v95=firMagAt(vinImp.ll,48000,95.0),v18k=firMagAt(vinImp.ll,48000,18000.0);
   expect(vinImp!=null && vinImp.trueStereo && v95>v18k*1.8,"Vinyl Master 2x2 delivers warm 95Hz analog body with silky HF roll-off: "+v95+"/"+v18k);
   Convolver.Impulse jazzImp=Convolver.buildPreset(Convolver.PRESET_JAZZ_CLUB,48000);
-  expect(jazzImp!=null && jazzImp.trueStereo && jazzImp.length>=Convolver.BLOCK*3,"Jazz Lounge 2x2 warm wood room impulse builds cleanly");
+  expect(jazzImp!=null && jazzImp.trueStereo && jazzImp.length>=Convolver.BLOCK*3,"Night Soft / Wood Room 2x2 impulse builds cleanly");
   Convolver.Impulse acgImp=Convolver.buildPreset(Convolver.PRESET_ACG_ANISONG,48000);
   double a2k8=firMagAt(acgImp.ll,48000,2800.0),a7k4=firMagAt(acgImp.ll,48000,7400.0);
   expect(acgImp!=null && a2k8>a7k4*1.5,"ACG Anisong FIR keeps forward energetic vocals with fatigue-free 7.4kHz carve: "+a2k8+"/"+a7k4);
+  Convolver.Impulse estImp=Convolver.buildPreset(Convolver.PRESET_ELECTROSTATIC,48000);
+  expect(estImp!=null && firMagAt(estImp.ll,48000,13000.0)>firMagAt(estImp.ll,48000,205.0)*2.0,"Electrostatic FIR delivers ethereal 13kHz air over lean 205Hz");
+  Convolver.Impulse maleImp=Convolver.buildPreset(Convolver.PRESET_MALE_VOCAL,48000);
+  expect(maleImp!=null && firMagAt(maleImp.ll,48000,128.0)>firMagAt(maleImp.ll,48000,265.0)*1.4,"Male Vocal FIR lifts 128Hz chest while carving 265Hz mud");
+  Convolver.Impulse acuImp=Convolver.buildPreset(Convolver.PRESET_ACOUSTIC_LIVE,48000);
+  expect(acuImp!=null && firMagAt(acuImp.ll,48000,4900.0)>firMagAt(acuImp.ll,48000,195.0)*1.7,"Acoustic Live FIR highlights string pluck over clean 195Hz");
+  Convolver.Impulse cinImp=Convolver.buildPreset(Convolver.PRESET_CINEMA_IMAX,48000);
+  expect(cinImp!=null && cinImp.trueStereo && firMagAt(cinImp.ll,48000,42.0)>firMagAt(cinImp.ll,48000,195.0)*1.8,"Cinema IMAX 2x2 delivers seismic 42Hz LFE with clean 195Hz");
 
-  // Stress-test all 5 new presets on hot 0.95 full-scale master with full DSP stack: zero clipping guaranteed
-  for(int p:new int[]{Convolver.PRESET_FEMALE_VOCAL,Convolver.PRESET_VINYL_MASTER,Convolver.PRESET_CLUB_SUB,Convolver.PRESET_JAZZ_CLUB,Convolver.PRESET_ACG_ANISONG}){
-   HiFiDsp.Config c120=new HiFiDsp.Config(1,0,3,2,2,false,0,p==Convolver.PRESET_VINYL_MASTER?2:1,0,-1,true,true,false,ParametricEq.EMPTY,p,2,p==Convolver.PRESET_CLUB_SUB?2:1,true,2,1,2,100);
+  // Stress-test new presets on hot 0.95 full-scale master with full DSP stack: zero clipping guaranteed
+  for(int p:new int[]{Convolver.PRESET_FEMALE_VOCAL,Convolver.PRESET_VINYL_MASTER,Convolver.PRESET_CLUB_SUB,Convolver.PRESET_JAZZ_CLUB,Convolver.PRESET_ACG_ANISONG,Convolver.PRESET_ELECTROSTATIC,Convolver.PRESET_MALE_VOCAL,Convolver.PRESET_ACOUSTIC_LIVE,Convolver.PRESET_CINEMA_IMAX}){
+   HiFiDsp.Config c120=new HiFiDsp.Config(1,0,3,2,2,false,0,p==Convolver.PRESET_VINYL_MASTER?2:1,0,-1,true,true,false,ParametricEq.EMPTY,p,2,p==Convolver.PRESET_CLUB_SUB||p==Convolver.PRESET_CINEMA_IMAX?2:1,true,2,1,2,100);
    float[] sb=new float[4096*2];
    for(int f=0;f<4096;f++){float s=(float)(0.95*Math.sin(2.0*Math.PI*1000.0*f/48000.0));sb[f*2]=s;sb[f*2+1]=(float)(0.90*Math.cos(2.0*Math.PI*1000.0*f/48000.0));}
    v60Dsp.reset();v60Dsp.process(sb,0,sb.length,2,48000,c120,false,false,1.0f);
    double pk=0;for(float v:sb)pk=Math.max(pk,Math.abs(v));
-   expect(pk<0.9999 && pk>0.50,"v1.20 new preset #"+p+" stays completely clip-free & vibrant on 0.95 hot signal: max="+pk);
+   expect(pk<0.9999 && pk>0.50,"Preset #"+p+" stays completely clip-free & vibrant on 0.95 hot signal: max="+pk);
   }
 
-  // 1.30 5-Frequency Acoustic Anti-Mud Audit across ALL 12 Master Modes on IE 200 profile
+  // 1.40 5-Frequency Acoustic Anti-Mud Audit across ALL 16 Master Modes on IE 200 profile
   // Verifies NO mode stacks muddy 210Hz over 1kHz vocals or lets bass duck vocals into veil!
   double[] sweepFreqs={55.0,210.0,1000.0,3000.0,10000.0};
   float[] multiTone=new float[12288*2];
@@ -1155,7 +1163,7 @@ public final class UsbExclusiveCheck {
    if(a210>=a1k*1.08)auditErr.append("Mode ").append(mode).append(" mudDb=").append(String.format(Locale.US,"%.2f",mudDb)).append("; ");
    if(a1k<=0.10 || a1k>=0.28 || a3k<=0.09)auditErr.append("Mode ").append(mode).append(" combOrDuck 1k=").append(String.format(Locale.US,"%.3f",a1k)).append(" 3k=").append(String.format(Locale.US,"%.3f",a3k)).append("; ");
   }
-  expect(auditErr.length()==0,"All 12 Master Modes stay mud-free & clear on IE 200 sweep: "+auditErr);
+  expect(auditErr.length()==0,"All 16 Master Modes stay mud-free & clear on IE 200 sweep: "+auditErr);
 
   // 1.30 Low-Bitrate Lossy Rescue Filter (<=165kbps): cuts 220Hz mud & restores 14kHz DSEE air automatically
   HiFiDsp.Config plainWarm=new HiFiDsp.Config(0,0,0,0,0,false,0,1,0,0,true,false,false,ParametricEq.EMPTY,0,0,0,true,0,0,0,100);

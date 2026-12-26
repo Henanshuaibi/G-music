@@ -1,5 +1,15 @@
 # G music 更新日志
 
+## 1.40（十六大师 4×4 声学矩阵 · 去重升级）
+
+- **调音台升级为 4×4 十六大师声学矩阵**（[Convolver.java](src/cn/pulse/player/Convolver.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)）：
+  1. 界面从 3×4 升级为整齐对称的 **4×4 四行四列**，统一为精炼 4 字单行按钮，按四大声学维度清晰分区：
+     - **旗舰解析**：`金砖母带`、`HD800S`、`旗舰揭纱`、`静电极透`（新增 STAX 静电级轻盈低频与极速飘逸高频）
+     - **空间声场**：`近场监听`、`维也纳厅`（清 200Hz 混响浑浊并提亮弦乐）、`万人现场`（提亮前排 PA 消除此前发暗）、`影院全景`（新增 IMAX 2×2 环绕 + 深潜 LFE + 清晰对白）
+     - **人声原声**：`女毒清甜`、`男声磁性`（新增 128Hz 胸腔共鸣 + 265Hz 去闷）、`原声器乐`（新增零混响录音室不插电拨弦颗粒）、`深夜柔听`（新增强制 ISO 226 低音量补偿 + 暖木微空间护耳助眠）
+     - **模拟律动**：`甲类胆机`（清亮偶次谐波不闷高频）、`黑胶唱机`（纯复古 14kHz 滚降与胶片暖声）、`电音炮王`、`ACG燃曲`
+  2. 彻底拆解此前重叠的三套暖糊模式（`甲类胆机 / 黑胶 / 爵士酒馆`），版本升级至 `TUNING_VER = 140`，覆盖安装后自动把老用户原有 12 模式槽位平滑映射到对应新模式。
+
 ## 1.39（vivo 原子随身听 / 原子岛原生满血适配）
 
 - **vivo OriginOS 原子随身听与原子岛原生接入**（[AndroidManifest.xml](AndroidManifest.xml)、[VivoAtomicBridge.java](src/cn/pulse/player/VivoAtomicBridge.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[CoverArt.java](src/cn/pulse/player/CoverArt.java)）：
