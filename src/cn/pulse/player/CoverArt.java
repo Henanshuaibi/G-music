@@ -103,6 +103,25 @@ public final class CoverArt {
   return s.startsWith("https://")?s:"";
  }
 
+ public static String savedCoverUrl(Context c,String trackUrl){
+  if(trackUrl==null || trackUrl.isEmpty())return "";
+  if(c!=null){
+   SharedPreferences p=c.getSharedPreferences(URL_PREFS,0);
+   String saved=p.getString(trackUrl,"");
+   if(saved.isEmpty() && trackUrl.startsWith("bili:")){
+    String bv=trackUrl.substring(5).split("\\?",2)[0];
+    saved=p.getString("bili:"+bv,"");
+   }
+   String norm=normalizeImageUrl(saved);
+   if(!norm.isEmpty())return norm;
+  }
+  if(trackUrl.startsWith("yt:")){
+   String id=YtClient.extractVideoId(trackUrl);
+   if(id!=null && !id.isEmpty())return "https://i.ytimg.com/vi/"+id+"/hqdefault.jpg";
+  }
+  return "";
+ }
+
  /** Synchronous loader (call on background thread). Returns square bitmap + extracted accent color, or null. */
  public static Result load(Context context,PlayerService.Track track){
   if(context==null || track==null || track.url==null || track.url.isEmpty())return null;
@@ -157,6 +176,7 @@ public final class CoverArt {
    if(q.length()>=2 && !track.title.startsWith("B站视频") && !track.title.startsWith("YouTube 视频")){
     String nePic=fetchNeteaseCoverUrl(q);
     if(!nePic.isEmpty()){
+     rememberCoverUrl(context,url,nePic);
      byte[] bytes=downloadBytes(nePic,"https://music.163.com/",4500);
      if(bytes!=null)fetched=decodeAndCrop(bytes,false);
     }

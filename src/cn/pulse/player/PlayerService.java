@@ -2,15 +2,17 @@ package cn.pulse.player;
 import android.app.*;
 import android.content.*;
 import android.media.*;
+import android.media.browse.MediaBrowser;
 import android.media.session.*;
 import android.net.Uri;
 import android.os.*;
+import android.service.media.MediaBrowserService;
 import java.util.*;
 import java.io.*;
 import java.net.*;
 import java.util.concurrent.*;
 import org.json.*;
-public class PlayerService extends Service {
+public class PlayerService extends MediaBrowserService {
  public static class Track {
   public final String title,artist,url;public final int expectedMs;
   public Track(String t,String a,String u){this(t,a,u,0);}
@@ -41,17 +43,116 @@ public class PlayerService extends Service {
  private String activeResolveKey="";
  private final Runnable checkpoint=new Runnable(){public void run(){if(playing()){if(autoRecoverCount>0 && stablePlaySinceElapsed>0L && SystemClock.elapsedRealtime()-stablePlaySinceElapsed>=60000L)autoRecoverCount=0;syncPowerLocks();savePlayback();preProbeNext();main.postDelayed(this,5000);}}};
  public class LocalBinder extends Binder {public PlayerService get(){return PlayerService.this;}}
- public IBinder onBind(Intent i){return new LocalBinder();}
+ public IBinder onBind(Intent i){
+  if(i!=null){
+   String act=i.getAction();
+   if(SERVICE_INTERFACE.equals(act) || VivoAtomicBridge.VIVO_SUPPORT_SERVICE_ACTION.equals(act)){
+    return super.onBind(new Intent(SERVICE_INTERFACE));
+   }
+   if(act!=null)return null;
+  }
+  return new LocalBinder();
+ }
+ public BrowserRoot onGetRoot(String clientPackageName,int clientUid,Bundle rootHints){
+  return new BrowserRoot(VivoAtomicBridge.ROOT_ID,null);
+ }
+ public void onLoadChildren(String parentId,Result<List<MediaBrowser.MediaItem>> result){
+  if(VivoAtomicBridge.ROOT_ID.equals(parentId)){
+   result.sendResult(VivoAtomicBridge.buildRootItems());
+  }else if(VivoAtomicBridge.VIVO_CURRENT_LIST_ID.equals(parentId)){
+   result.sendResult(VivoAtomicBridge.buildTrackBrowseItems(this,tracks,VivoAtomicBridge.QUEUE_ITEM_PREFIX,VivoAtomicBridge.MAX_BROWSE_ITEMS));
+  }else if(VivoAtomicBridge.VIVO_FAVORITE_LIST_ID.equals(parentId)){
+   result.sendResult(VivoAtomicBridge.buildTrackBrowseItems(this,favorites==null?Collections.emptyList():favorites.list(),VivoAtomicBridge.FAV_ITEM_PREFIX,VivoAtomicBridge.MAX_BROWSE_ITEMS));
+  }else if(VivoAtomicBridge.VIVO_LOCAL_LIST_ID.equals(parentId)){
+   musicStores();
+   ArrayList<Track> locals=VivoAtomicBridge.collectLocalTracks(tracks,favorites==null?Collections.emptyList():favorites.list(),playlists==null?Collections.emptyList():playlists.list());
+   result.sendResult(VivoAtomicBridge.buildTrackBrowseItems(this,locals,VivoAtomicBridge.LOCAL_ITEM_PREFIX,VivoAtomicBridge.MAX_BROWSE_ITEMS));
+  }else{
+   result.sendResult(Collections.emptyList());
+  }
+ }
+ private void notifyBrowseChanged(String... parentIds){
+  if(audio==null || parentIds==null)return;
+  for(String id:parentIds){try{notifyChildrenChanged(id);}catch(Throwable ignored){}}
+ }
+ private void playFromExternalMediaId(String mediaId){
+  if(mediaId==null || mediaId.isEmpty())return;
+  int qIdx=VivoAtomicBridge.parseListIndex(mediaId,VivoAtomicBridge.QUEUE_ITEM_PREFIX);
+  if(qIdx>=0 && qIdx<tracks.size()){play(qIdx);return;}
+  int fIdx=VivoAtomicBridge.parseListIndex(mediaId,VivoAtomicBridge.FAV_ITEM_PREFIX);
+  if(fIdx>=0 && favorites!=null){
+   ArrayList<Track> favs=favorites.list();
+   if(fIdx<favs.size()){playPlaylist(favs,fIdx);return;}
+  }
+  int lIdx=VivoAtomicBridge.parseListIndex(mediaId,VivoAtomicBridge.LOCAL_ITEM_PREFIX);
+  if(lIdx>=0){
+   musicStores();
+   ArrayList<Track> locals=VivoAtomicBridge.collectLocalTracks(tracks,favorites==null?Collections.emptyList():favorites.list(),playlists==null?Collections.emptyList():playlists.list());
+   if(lIdx<locals.size()){playPlaylist(locals,lIdx);return;}
+  }
+  if(VivoAtomicBridge.VIVO_CURRENT_LIST_ID.equals(mediaId)){
+   if(current()!=null)resume();else if(!tracks.isEmpty())play(0);
+  }else if(VivoAtomicBridge.VIVO_FAVORITE_LIST_ID.equals(mediaId) && favorites!=null){
+   ArrayList<Track> favs=favorites.list();
+   if(!favs.isEmpty())playPlaylist(favs,0);
+  }else if(VivoAtomicBridge.VIVO_LOCAL_LIST_ID.equals(mediaId)){
+   musicStores();
+   ArrayList<Track> locals=VivoAtomicBridge.collectLocalTracks(tracks,favorites==null?Collections.emptyList():favorites.list(),playlists==null?Collections.emptyList():playlists.list());
+   if(!locals.isEmpty())playPlaylist(locals,0);
+  }
+ }
+ private void applyExternalRating(Rating rating){
+  Track track=current();
+  if(track==null || !canFavorite(track)){update();return;}
+  boolean want;
+  if(rating==null || !rating.isRated()){
+   want=!isFavorite(track);
+  }else if(rating.getRatingStyle()==Rating.RATING_HEART){
+   want=rating.hasHeart();
+  }else if(rating.getRatingStyle()==Rating.RATING_THUMB_UP_DOWN){
+   want=rating.isThumbUp();
+  }else{
+   want=!isFavorite(track);
+  }
+  if(want!=isFavorite(track))toggleFavorite(track);
+  else update();
+ }
  private final BroadcastReceiver noisy=new BroadcastReceiver(){public void onReceive(Context c,Intent i){if(uacOpening || (uacSession!=null && uacSession.healthy()))return;pauseWithReason("耳机/蓝牙断开广播");}};
  public void onCreate(){
   super.onCreate();Convolver.preloadCustomIr(this);BiliClient.loadUserSessdata(this);SharedPreferences favoritePrefs=getSharedPreferences("favorites",0);favorites=new FavoriteStore(new FavoriteStore.Storage(){public String read(){return favoritePrefs.getString("items","[]");}public void write(String data){favoritePrefs.edit().putString("items",data).apply();}});playbackMode=getSharedPreferences("playback",0).getInt("mode",0);removedFromQueue.addAll(favoritePrefs.getStringSet("removedFromQueue",Collections.emptySet()));audio=(AudioManager)getSystemService(AUDIO_SERVICE);
   musicStores();restoreQueue();
   focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setOnAudioFocusChangeListener(this::audioFocusChanged,main).build();
   ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(new NotificationChannel("music","音乐播放",NotificationManager.IMPORTANCE_LOW));
-  session=new MediaSession(this,"G music");session.setCallback(new MediaSession.Callback(){
-   public void onCustomAction(String action,Bundle extras){if("favorite".equals(action))notificationFavorite(extras==null?null:extras.getString("source"));else if("playback_mode".equals(action))cyclePlaybackMode();}
-   public void onPlay(){resume();} public void onPause(){pauseWithReason("锁屏/耳机媒体暂停键");} public void onSkipToNext(){next(1);} public void onSkipToPrevious(){next(-1);} public void onSeekTo(long p){seek((int)p);} public void onStop(){pauseWithReason("系统媒体中心停止指令");if(foreground){stopForeground(false);foreground=false;}}
-  });session.setActive(true);
+  session=new MediaSession(this,"G music");
+  session.setRatingType(Rating.RATING_HEART);
+  session.setSessionActivity(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));
+  session.setCallback(new MediaSession.Callback(){
+   public void onCustomAction(String action,Bundle extras){
+    if("favorite".equals(action))notificationFavorite(extras==null?null:extras.getString("source"));
+    else if("playback_mode".equals(action))cyclePlaybackMode();
+    else if(VivoAtomicBridge.ACTION_COMPAT_SET_REPEAT_MODE.equals(action) && extras!=null){
+     setPlaybackMode(VivoAtomicBridge.mapCompatRepeatMode(extras.getInt(VivoAtomicBridge.ARG_COMPAT_REPEAT_MODE,-1),playbackMode));
+    }else if(VivoAtomicBridge.ACTION_COMPAT_SET_SHUFFLE_MODE.equals(action) && extras!=null){
+     setPlaybackMode(VivoAtomicBridge.mapCompatShuffleMode(extras.getInt(VivoAtomicBridge.ARG_COMPAT_SHUFFLE_MODE,-1),playbackMode));
+    }else if(VivoAtomicBridge.ACTION_COMPAT_SET_RATING.equals(action) && extras!=null){
+     Object raw=extras.getParcelable(VivoAtomicBridge.ARG_COMPAT_RATING);
+     applyExternalRating(raw instanceof Rating?(Rating)raw:null);
+    }
+   }
+   public void onSetRating(Rating rating){applyExternalRating(rating);}
+   public void onPrepare(){if(current()==null && !tracks.isEmpty())play(0);}
+   public void onPrepareFromMediaId(String mediaId,Bundle extras){playFromExternalMediaId(mediaId);}
+   public void onPlayFromMediaId(String mediaId,Bundle extras){playFromExternalMediaId(mediaId);}
+   public void onSkipToQueueItem(long id){if(id>=0 && id<tracks.size())play((int)id);}
+   public void onPlay(){resume();}
+   public void onPause(){pauseWithReason("锁屏/耳机媒体暂停键");}
+   public void onSkipToNext(){next(1);}
+   public void onSkipToPrevious(){next(-1);}
+   public void onSeekTo(long p){seek((int)p);}
+   public void onStop(){pauseWithReason("系统媒体中心停止指令");if(foreground){stopForeground(false);foreground=false;}}
+  });
+  session.setActive(true);
+  setSessionToken(session.getSessionToken());
   IntentFilter f=new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
   if(Build.VERSION.SDK_INT>=33)registerReceiver(noisy,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(noisy,f);
   IntentFilter uf=new IntentFilter(UsbDacDriver.ACTION_USB_PERMISSION);
@@ -69,7 +170,30 @@ public class PlayerService extends Service {
   floatingLyrics=new FloatingLyrics.Controller(this,main);
   update();
  }
- public int onStartCommand(Intent i,int flags,int id){if(i!=null){String a=i.getAction();if("toggle".equals(a))toggle();else if("next".equals(a))next(1);else if("prev".equals(a))next(-1);else if("favorite".equals(a))notificationFavorite(i.getStringExtra("source"));else if("playback_mode".equals(a))cyclePlaybackMode();}if(playWhenReady || foreground)ensureForeground();return START_STICKY;}
+ public int onStartCommand(Intent i,int flags,int id){
+  if(i!=null){
+   String a=i.getAction();
+   if("toggle".equals(a))toggle();
+   else if("next".equals(a))next(1);
+   else if("prev".equals(a))next(-1);
+   else if("favorite".equals(a))notificationFavorite(i.getStringExtra("source"));
+   else if("playback_mode".equals(a))cyclePlaybackMode();
+   else if(Intent.ACTION_MEDIA_BUTTON.equals(a)){
+    android.view.KeyEvent ke=i.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+    if(ke!=null && ke.getAction()==android.view.KeyEvent.ACTION_DOWN && ke.getRepeatCount()==0){
+     int kc=ke.getKeyCode();
+     if(kc==android.view.KeyEvent.KEYCODE_MEDIA_PLAY)resume();
+     else if(kc==android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)pauseWithReason("硬件媒体暂停键");
+     else if(kc==android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || kc==android.view.KeyEvent.KEYCODE_HEADSETHOOK)toggle();
+     else if(kc==android.view.KeyEvent.KEYCODE_MEDIA_NEXT)next(1);
+     else if(kc==android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)next(-1);
+     else if(kc==android.view.KeyEvent.KEYCODE_MEDIA_STOP)pauseWithReason("硬件媒体停止键");
+    }
+   }
+  }
+  if(playWhenReady || foreground)ensureForeground();
+  return START_STICKY;
+ }
  public Track current(){return index>=0 && index<tracks.size()?tracks.get(index):null;}
  public boolean playing(){try{return ready && player!=null && player.playing();}catch(IllegalStateException e){return false;}}
  public boolean playRequested(){return playWhenReady;}
@@ -1056,7 +1180,7 @@ public class PlayerService extends Service {
  // Queue order and bookmark share one transaction so duplicate occurrences restore exactly.
  private SharedPreferences.Editor bookmark(SharedPreferences.Editor edit){Track t=current();return edit.putInt("queueIndex",t==null?-1:index).putString("queueSource",t==null?"":t.url).putInt("queuePosition",t==null?0:position()).putInt("queueDuration",t==null?0:duration());}
  public void savePlayback(){sampleListening();bookmark(getSharedPreferences("MainActivity",0).edit()).apply();}
- private void persistQueue(){try{JSONArray a=new JSONArray();for(Track t:tracks)a.put(new JSONObject().put("title",t.title).put("artist",t.artist).put("url",t.url).put("duration",t.expectedMs));bookmark(getSharedPreferences("MainActivity",0).edit().putString("queue",a.toString())).apply();}catch(Exception ignored){}}
+ private void persistQueue(){try{JSONArray a=new JSONArray();for(Track t:tracks)a.put(new JSONObject().put("title",t.title).put("artist",t.artist).put("url",t.url).put("duration",t.expectedMs));bookmark(getSharedPreferences("MainActivity",0).edit().putString("queue",a.toString())).apply();}catch(Exception ignored){}notifyBrowseChanged(VivoAtomicBridge.VIVO_CURRENT_LIST_ID,VivoAtomicBridge.VIVO_LOCAL_LIST_ID);}
  void restoreQueue(){
   SharedPreferences prefs=getSharedPreferences("MainActivity",0);ArrayList<Track> restored=new ArrayList<>();
   try{JSONArray a=new JSONArray(prefs.getString("queue","[]"));for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);restored.add(new Track(o.getString("title"),o.getString("artist"),o.getString("url"),Math.max(0,o.optInt("duration"))));}}catch(Exception e){return;}
@@ -1134,6 +1258,7 @@ public class PlayerService extends Service {
       String summary=finalSnap.favoritesOldestFirst.size()+" 首喜欢 · "+finalSnap.playlists.size()+" 个歌单";
       CloudAccount.saveSyncState(this,finalSnap.favOps,finalSnap.playlistDeleted,finalSnap.playlistTrackOps,System.currentTimeMillis(),summary);
       lastAutoSyncElapsed=SystemClock.elapsedRealtime();
+      notifyBrowseChanged(VivoAtomicBridge.VIVO_FAVORITE_LIST_ID,VivoAtomicBridge.VIVO_LOCAL_LIST_ID);
       update();
       if(cb!=null)cb.done(true,(res.createdNew?"已创建加密云账号并上传：":"双向同步完成：")+summary);
      }catch(Exception ex){
@@ -1151,6 +1276,7 @@ public class PlayerService extends Service {
   if(!canFavorite(track))return false;
   boolean added=favorites.toggle(track);
   if(audio!=null){CloudAccount.recordFavoriteOp(this,track.url,added,System.currentTimeMillis());scheduleCloudSync();}
+  notifyBrowseChanged(VivoAtomicBridge.VIVO_FAVORITE_LIST_ID,VivoAtomicBridge.VIVO_LOCAL_LIST_ID);
   update();return added;
  }
  public int addFavoritesBatch(List<Track> list){
@@ -1161,6 +1287,7 @@ public class PlayerService extends Service {
   int added=favorites.merge(eligible);
   if(added>0){
    if(audio!=null){CloudAccount.recordFavoriteOpsBatch(this,eligible,System.currentTimeMillis());scheduleCloudSync();}
+   notifyBrowseChanged(VivoAtomicBridge.VIVO_FAVORITE_LIST_ID,VivoAtomicBridge.VIVO_LOCAL_LIST_ID);
    update();
   }
   return added;
@@ -1359,7 +1486,16 @@ public class PlayerService extends Service {
   try{if(netWifiLock!=null && netWifiLock.isHeld())netWifiLock.release();}catch(RuntimeException ignored){}
   releaseUacKeepAlive();
  }
- private String lastMetaKey="";
+ private String lastMetaKey="",lastVivoLrcSig="",lastQueueSig="";
+ private long lastVivoLrcPushElapsed=0L;
+ private String queueSignature(){
+  int n=tracks.size();
+  if(n==0)return "0";
+  String first=tracks.get(0).url;
+  String last=tracks.get(n-1).url;
+  String cur=(index>=0 && index<n)?tracks.get(index).url:"";
+  return n+"|"+index+"|"+first+"|"+cur+"|"+last;
+ }
  void update(){
   syncPowerLocks();
   sampleListening();
@@ -1368,22 +1504,92 @@ public class PlayerService extends Service {
   if(floatingLyrics!=null)floatingLyrics.sync();
   if(session==null)return;
   Track t=current();
+  String qSig=queueSignature();
+  if(!qSig.equals(lastQueueSig)){
+   lastQueueSig=qSig;
+   try{
+    session.setQueueTitle("当前播放");
+    session.setQueue(VivoAtomicBridge.buildSessionQueue(this,tracks,index,VivoAtomicBridge.MAX_QUEUE_ITEMS));
+   }catch(Throwable ignored){}
+  }
   if(t!=null){
+   String title=VivoAtomicBridge.nonBlank(t.title,"G music");
+   String artist=VivoAtomicBridge.nonBlank(t.artist,"G music");
    CoverArt.Result cov=currentCover;
    boolean showArt=cov!=null && cov.square!=null && !cov.square.isRecycled() && CoverArt.Settings.load(this).notificationArt;
+   String artUri=CoverArt.savedCoverUrl(this,t.url);
+   boolean liked=isFavorite(t);
    int dur=duration();
-   String metaKey=t.url+"|"+t.title+"|"+t.artist+"|"+dur+"|"+(showArt?System.identityHashCode(cov.square):0);
+   LrcLyrics lrcObj=t.url.equals(lyricsTrackUrl)?currentLyrics:LrcLyrics.EMPTY;
+   String plainLrc=VivoAtomicBridge.formatPlainLrc(lrcObj,currentLyricShiftMs);
+   String metaKey=t.url+"|"+title+"|"+artist+"|"+dur+"|"+liked+"|"+artUri+"|"+(showArt?System.identityHashCode(cov.square):0)+"|"+plainLrc.hashCode()+"|"+plainLrc.length();
    if(!metaKey.equals(lastMetaKey)){
     lastMetaKey=metaKey;
-    MediaMetadata.Builder mb=new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,t.title).putString(MediaMetadata.METADATA_KEY_ARTIST,t.artist).putLong(MediaMetadata.METADATA_KEY_DURATION,dur);
-    if(showArt)mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,cov.square);
-    session.setMetadata(mb.build());
+    Rating heart=Rating.newHeartRating(liked);
+    MediaMetadata.Builder mb=new MediaMetadata.Builder()
+     .putString(MediaMetadata.METADATA_KEY_MEDIA_ID,t.url)
+     .putString(MediaMetadata.METADATA_KEY_TITLE,title)
+     .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE,title)
+     .putString(MediaMetadata.METADATA_KEY_ARTIST,artist)
+     .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,artist)
+     .putString(MediaMetadata.METADATA_KEY_ALBUM,artist)
+     .putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION,artist)
+     .putLong(MediaMetadata.METADATA_KEY_DURATION,Math.max(0,dur))
+     .putRating(MediaMetadata.METADATA_KEY_RATING,heart)
+     .putRating(MediaMetadata.METADATA_KEY_USER_RATING,heart)
+     .putLong(VivoAtomicBridge.VIVO_SUPPORT_EVENT_KEY,VivoAtomicBridge.VIVO_SUPPORT_EVENT_ALL)
+     .putString(VivoAtomicBridge.LYRIC_INFO_KEY,VivoAtomicBridge.buildLyricInfoJson(title,artist,plainLrc,t.url));
+    if(showArt){
+     mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,cov.square);
+    }
+    if(!artUri.isEmpty()){
+     mb.putString(MediaMetadata.METADATA_KEY_ART_URI,artUri);
+     mb.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI,artUri);
+    }
+    if(!plainLrc.isEmpty()){
+     mb.putString(VivoAtomicBridge.ANDROID_LYRIC_KEY,plainLrc);
+     mb.putString(VivoAtomicBridge.UCAR_LYRICS_WHOLE_KEY,plainLrc);
+     mb.putLong(VivoAtomicBridge.UCAR_LYRICS_STATUS_KEY,0L);
+     mb.putString(VivoAtomicBridge.UCAR_TITLE_KEY,title);
+     mb.putString(VivoAtomicBridge.UCAR_ARTIST_KEY,artist);
+    }
+    try{
+     session.setMetadata(mb.build());
+    }catch(RuntimeException e){
+     if(showArt){
+      mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,null);
+      try{session.setMetadata(mb.build());}catch(RuntimeException ignored){}
+     }
+    }
+   }
+   if(!plainLrc.isEmpty()){
+    String lrcSig=t.url+"|"+plainLrc.length()+"|"+plainLrc.hashCode();
+    long nowElapsed=SystemClock.elapsedRealtime();
+    if(!lrcSig.equals(lastVivoLrcSig) || nowElapsed-lastVivoLrcPushElapsed>=VivoAtomicBridge.VIVO_LRC_HEARTBEAT_MS){
+     Bundle vivoEx=VivoAtomicBridge.buildVivoLrcExtras(plainLrc,t.url);
+     if(vivoEx!=null){
+      try{session.setExtras(vivoEx);}catch(Throwable ignored){}
+      lastVivoLrcSig=lrcSig;
+      lastVivoLrcPushElapsed=nowElapsed;
+     }
+    }
+   }else{
+    lastVivoLrcSig="";
    }
   }else{
-   lastMetaKey="";
+   lastMetaKey="";lastVivoLrcSig="";
   }
-  PlaybackState.Builder state=new PlaybackState.Builder().setActions(PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE|PlaybackState.ACTION_SKIP_TO_NEXT|PlaybackState.ACTION_SKIP_TO_PREVIOUS|PlaybackState.ACTION_SEEK_TO).setState(playWhenReady && (loading || seeking)?PlaybackState.STATE_BUFFERING:playing()?PlaybackState.STATE_PLAYING:PlaybackState.STATE_PAUSED,position(),playing()?1:0);
-  PlaybackControls.addCustomActions(state,canFavorite(t)?t.url:null,isFavorite(t),playbackMode);session.setPlaybackState(state.build());
+  long actions=PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE
+   |PlaybackState.ACTION_STOP|PlaybackState.ACTION_SKIP_TO_NEXT|PlaybackState.ACTION_SKIP_TO_PREVIOUS
+   |PlaybackState.ACTION_SEEK_TO|PlaybackState.ACTION_PLAY_FROM_MEDIA_ID
+   |PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM|PlaybackState.ACTION_SET_RATING;
+  int pbState=playWhenReady && (loading || seeking)?PlaybackState.STATE_BUFFERING:playing()?PlaybackState.STATE_PLAYING:PlaybackState.STATE_PAUSED;
+  PlaybackState.Builder state=new PlaybackState.Builder()
+   .setActions(actions)
+   .setState(pbState,position(),playing()?1f:0f,SystemClock.elapsedRealtime())
+   .setActiveQueueItemId(index>=0 && index<tracks.size()?index:MediaSession.QueueItem.UNKNOWN_ID);
+  PlaybackControls.addCustomActions(state,canFavorite(t)?t.url:null,isFavorite(t),playbackMode);
+  session.setPlaybackState(state.build());
   if(foreground)((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(1,notification());
  }
  public void onTaskRemoved(Intent root){savePlayback();super.onTaskRemoved(root);}

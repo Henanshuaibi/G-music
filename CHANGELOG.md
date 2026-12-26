@@ -1,5 +1,12 @@
 # G music 更新日志
 
+## 1.39（vivo 原子随身听 / 原子岛原生满血适配）
+
+- **vivo OriginOS 原子随身听与原子岛原生接入**（[AndroidManifest.xml](AndroidManifest.xml)、[VivoAtomicBridge.java](src/cn/pulse/player/VivoAtomicBridge.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[CoverArt.java](src/cn/pulse/player/CoverArt.java)）：
+  1. 将 `PlayerService` 升级为标准 `MediaBrowserService` 并声明 `com.vivo.musicwidgetmix.support.service`、`android.media.browse.MediaBrowserService`、`android.intent.action.MEDIA_BUTTON` 与 `android:appCategory="audio"`，安装后可在系统「原子随身听 → 设置 → 其他音源」中发现并勾选 G music，同步支持锁屏随身听、原子岛音乐卡片与车载/蓝牙媒体浏览；
+  2. 完整写入 `vivomusicmix.media.metadata.support_event = 4095` 全能力位、HTTPS 封面地址 + 位图、`Rating.RATING_HEART` 红心双向同步、`SET_REPEAT_MODE` / `SET_SHUFFLE_MODE` 播放模式切换与平滑进度拖动；
+  3. 同步下发整段带时间轴（含个人微调偏移）LRC 歌词及 vivo `lrc_change` 协议字段，并补齐「当前播放 / 我喜欢的音乐 / 本地音乐」（`vivomusicmix_*_list`）三大歌单目录与非空歌手副标题，点击任意歌曲即可直接切播。
+
 ## 1.38（晶透亮丽解析调音 · 告别白开水）
 
 - **全耳机档位「旗舰揭纱解析」与主流大师模式亮透重调**（[Convolver.java](src/cn/pulse/player/Convolver.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[MasteringEngine.java](src/cn/pulse/player/MasteringEngine.java)）：
