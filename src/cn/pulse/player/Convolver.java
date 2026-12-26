@@ -35,7 +35,7 @@ public final class Convolver {
  public static final String[] PRESET_NAMES={
   "关闭（原生无卷积）",
   "录音棚近场音箱外化（真 HRTF 推离颅外 · 面前听音箱）",
-  "维也纳级 3D 音乐厅（清澈丝绒交响声场 · 大动态神器）",
+  "维也纳金色大厅 3D（340ms 双频空气吸收丝绒声场 · 纯音乐/钢琴神器）",
   "IE 200 → 旗舰 IE 900 声底变形（1024阶最小相位 FIR）",
   "TRN 美人鱼 → 旗舰高解析声底变形（1024阶最小相位 FIR）",
   "甲类胆机 + 模拟母带台声底（厚润丝滑 · 强人声氛围）",
@@ -459,55 +459,86 @@ public final class Convolver {
    return new Impulse(ll,lr,rl,rr);
   }
   if(preset==PRESET_HALL){
-   // Vienna Concert Hall 3D: crystal-clean direct orchestra + wide lateral early reflections + silky velvet air-absorbed tail
-   int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*4,(int)Math.round(rate*0.26)));
+   // Vienna Musikverein Golden Hall 2.0 (Pure Instrumental & Study Focus):
+   // - 512-tap PCHIP direct orchestra voicing: rich cello/piano spruce body (135Hz), gentle 230Hz clean-up, calm non-glare 3.2kHz, silky 4.8kHz strings & delicate air
+   // - Authentic ~21.3ms shoebox ITDG + non-uniform prime lateral reflections (zero periodic comb coloration on piano!)
+   // - 340ms 4-channel independent Velvet-Plus dual-band tail: faster air-absorbed shimmer + silky spruce-wood lower-mid bloom (~+8 dB audiophile D/R)
+   int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*4,(int)Math.round(rate*0.338)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] dir=buildMinPhaseTargetFir(rate,
-    new double[]{28,60,195,480,1400,3200,6800,11500,16500},
-    new double[]{0.8,0.4,-2.4,0.2,0.8,1.6,-0.8,2.6,2.8},256);
-   for(int i=0;i<dir.length && i<len;i++){ll[i]+=dir[i]*0.86;rr[i]+=dir[i]*0.86;}
-   // Subtle cross-ear staging (high-passed >240Hz to keep lower-mid hall body crystal clear)
-   int itd=Math.max(1,(int)Math.round(rate*0.00027));
-   double[] c0=new double[Math.min(len,itd+200)];c0[itd]=0.18;onePoleLowPass(c0,rate,1600.0);onePoleHighPass(c0,rate,240.0);
-   for(int i=0;i<c0.length;i++){lr[i]+=c0[i];rl[i]+=c0[i];}
-   // Lateral early reflections with independent prime cross-ear offsets (crisp direct orchestra + lush zero-coloration 3D hall space)
-   double[] wetLL=new double[len],wetRR=new double[len],wetLR=new double[len],wetRL=new double[len];
-   double[] erMs={14.3,22.9,31.7,41.9,52.3,63.1};
-   double[] erOffR={1.9,2.7,1.3,3.1,2.3,1.7};
-   double[] erOffX={3.1,5.7,2.3,4.9,6.7,3.7};
-   double[] erAmp={0.072,-0.062,0.054,-0.044,0.036,-0.028};
+    new double[]{28,60,135,230,520,1400,3200,4800,7400,11500,16500},
+    new double[]{1.8,2.0,2.4,-0.5,0.2,0.3,0.4,1.4,-1.3,3.4,3.6},512);
+   for(int i=0;i<dir.length && i<len;i++){ll[i]+=dir[i]*0.88;rr[i]+=dir[i]*0.88;}
+   // Natural 10th-row orchestra front-projection HRTF cue (clean head-shadow LP without 210Hz phase dip!)
+   int itd=Math.max(1,(int)Math.round(rate*0.00028));
+   double[] c0=new double[Math.min(len,itd+240)];c0[itd]=0.15;
+   onePoleLowPass(c0,rate,1250.0);
+   for(int i=0;i<c0.length && i<len;i++){lr[i]+=c0[i];rl[i]+=c0[i];}
+   // Authentic 21.3ms Musikverein shoebox ITDG + 7 non-uniform micro-diffused gilded-wall & balcony lateral reflections
+   double[] erLL=new double[len],erRR=new double[len],erLR=new double[len],erRL=new double[len];
+   double[] erMs={21.3,27.1,34.9,47.3,58.7,71.9,86.3};
+   double[] erOffR={2.3,1.7,3.7,2.1,4.3,2.9,3.1};
+   double[] erOffX={3.1,5.9,2.3,6.7,4.1,7.3,5.3};
+   double[] erAmp={0.068,0.058,-0.050,0.042,-0.034,-0.026,0.020};
+   double[] erPolR={-1.0,1.0,-1.0,-1.0,1.0,-1.0,1.0};
+   double[] erPolX={1.0,-1.0,-1.0,1.0,-1.0,1.0,-1.0};
    for(int i=0;i<erMs.length;i++){
     int pL=(int)Math.round(rate*erMs[i]/1000.0);
     int pR=(int)Math.round(rate*(erMs[i]+erOffR[i])/1000.0);
-    if(pL<len)wetLL[pL]+=erAmp[i];
-    if(pR<len)wetRR[pR]-=erAmp[i];
+    addTap(erLL,pL,erAmp[i],rate,0.38);
+    addTap(erRR,pR,erAmp[i]*erPolR[i],rate,0.38);
     int pXL=(int)Math.round(rate*(erMs[i]+erOffX[i])/1000.0);
-    int pXR=(int)Math.round(rate*(erMs[i]+erOffX[i]+1.1)/1000.0);
-    double xPol=((i&1)==0?1.0:-1.0)*erAmp[i]*0.64;
-    if(pXL<len)wetLR[pXL]+=xPol;
-    if(pXR<len)wetRL[pXR]-=xPol;
+    int pXR=(int)Math.round(rate*(erMs[i]+erOffX[i]+1.4)/1000.0);
+    double xA=erAmp[i]*erPolX[i]*0.66;
+    addTap(erLR,pXL,xA,rate,0.48);
+    addTap(erRL,pXR,-xA,rate,0.48);
    }
-   int startTail=(int)Math.round(rate*0.032);
-   int step=Math.max(8,rate/1800);
+   onePoleLowPass(erLL,rate,5600.0);onePoleHighPass(erLL,rate,155.0);
+   onePoleLowPass(erRR,rate,5600.0);onePoleHighPass(erRR,rate,155.0);
+   onePoleLowPass(erLR,rate,4400.0);onePoleHighPass(erLR,rate,175.0);
+   onePoleLowPass(erRL,rate,4400.0);onePoleHighPass(erRL,rate,175.0);
+   // 340ms 4-channel independent Velvet-Plus dual-band tail (~3800 imp/s per channel, near-zero IACC, physical air absorption!)
+   double[] wLL=new double[len],wRR=new double[len],wLR=new double[len],wRL=new double[len];
+   double[] aLL=new double[len],aRR=new double[len],aLR=new double[len],aRL=new double[len];
+   int startTail=(int)Math.round(rate*0.042);
+   int step=Math.max(6,rate/3800);
+   int fadeSamples=Math.max(1,rate*45/1000);
    long seed=0x51a7c0de9e3779b9L;
-   for(int i=startTail;i<len-16;i+=step){
-    seed+=0x9e3779b97f4a7c15L;long r=mix64(seed);
-    int jit=(int)((r>>>40)&0x7fff)%step;
-    int idx=i+jit;if(idx>=len)break;
-    double tSec=(double)(idx-startTail)/rate;
-    double env=0.038*Math.exp(-tSec*14.5)*(1.0-Math.exp(-tSec*45.0));
-    double fade=(idx>len-rate/25)?((double)(len-idx)/(rate/25.0)):1.0;
-    double s1=((r&1)==0?1.0:-1.0)*env*fade;
-    double s2=(((r>>>1)&1)==0?1.0:-1.0)*env*fade;
-    double s3=(((r>>>2)&1)==0?1.0:-1.0)*env*fade*0.65;
-    double s4=(((r>>>3)&1)==0?1.0:-1.0)*env*fade*0.65;
-    wetLL[idx]+=s1;wetRR[idx]+=s2;wetLR[idx]+=s3;wetRL[idx]+=s4;
+   for(int i=startTail;i<len-step;i+=step){
+    seed+=0x9e3779b97f4a7c15L;long r1=mix64(seed);
+    seed+=0x9e3779b97f4a7c15L;long r2=mix64(seed);
+    int idxLL=i+(int)((r1>>>48)&0x7fff)%step;
+    int idxRR=i+(int)((r1>>>32)&0x7fff)%step;
+    int idxLR=i+(int)((r2>>>48)&0x7fff)%step;
+    int idxRL=i+(int)((r2>>>32)&0x7fff)%step;
+    double tSec=(double)(i-startTail)/rate;
+    double swell=1.0-Math.exp(-tSec*36.0);
+    double fade=(i>len-fadeSamples)?(0.5*(1.0-Math.cos(Math.PI*(len-i)/(double)fadeSamples))):1.0;
+    double envWarm=0.056*Math.exp(-tSec*8.4)*swell*fade;
+    double envAir=0.039*Math.exp(-tSec*18.5)*swell*fade;
+    double p1=((r1&1)==0?1.0:-1.0),p2=(((r1>>>1)&1)==0?1.0:-1.0);
+    double p3=((r2&1)==0?1.0:-1.0),p4=(((r2>>>1)&1)==0?1.0:-1.0);
+    if(idxLL<len){wLL[idxLL]+=p1*envWarm;aLL[idxLL]+=p1*envAir;}
+    if(idxRR<len){wRR[idxRR]+=p2*envWarm;aRR[idxRR]+=p2*envAir;}
+    if(idxLR<len){wLR[idxLR]+=p3*envWarm*0.68;aLR[idxLR]+=p3*envAir*0.60;}
+    if(idxRL<len){wRL[idxRL]+=p4*envWarm*0.68;aRL[idxRL]+=p4*envAir*0.60;}
    }
-   onePoleLowPass(wetLL,rate,4600.0);onePoleHighPass(wetLL,rate,240.0);
-   onePoleLowPass(wetRR,rate,4600.0);onePoleHighPass(wetRR,rate,240.0);
-   onePoleLowPass(wetLR,rate,3900.0);onePoleHighPass(wetLR,rate,260.0);
-   onePoleLowPass(wetRL,rate,3900.0);onePoleHighPass(wetRL,rate,260.0);
-   for(int i=0;i<len;i++){ll[i]+=wetLL[i];rr[i]+=wetRR[i];lr[i]+=wetLR[i];rl[i]+=wetRL[i];}
+   // Warm spruce-wood golden body layer (125Hz-2.5kHz, authentic Musikverein Bass Ratio floor) decays smoothly to 338ms
+   onePoleLowPass(wLL,rate,2500.0);onePoleHighPass(wLL,rate,125.0);
+   onePoleLowPass(wRR,rate,2500.0);onePoleHighPass(wRR,rate,125.0);
+   onePoleLowPass(wLR,rate,2100.0);onePoleHighPass(wLR,rate,155.0);
+   onePoleLowPass(wRL,rate,2100.0);onePoleHighPass(wRL,rate,155.0);
+   // Air-absorbed upper string shimmer layer (680Hz-5.2kHz) melts smoothly so fast piano arpeggios never smear
+   onePoleLowPass(aLL,rate,5200.0);onePoleHighPass(aLL,rate,680.0);
+   onePoleLowPass(aRR,rate,5200.0);onePoleHighPass(aRR,rate,680.0);
+   onePoleLowPass(aLR,rate,4300.0);onePoleHighPass(aLR,rate,750.0);
+   onePoleLowPass(aRL,rate,4300.0);onePoleHighPass(aRL,rate,750.0);
+   for(int i=0;i<len;i++){
+    ll[i]+=erLL[i]+wLL[i]+aLL[i];
+    rr[i]+=erRR[i]+wRR[i]+aRR[i];
+    lr[i]+=erLR[i]+wLR[i]+aLR[i];
+    rl[i]+=erRL[i]+wRL[i]+aRL[i];
+   }
    normalizeStereo(ll,rr,lr,rl,rate);
    return new Impulse(ll,lr,rl,rr);
   }

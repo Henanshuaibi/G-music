@@ -275,8 +275,8 @@ public final class HiFiDsp {
     // 近场监听：真 2x2 HRTF 录音棚桌面音箱外化（零压缩、零瞬态泵浦，精准平衡监听）
     return new Config(iemEq,0,iemEq==1?-1:0,0,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_STUDIO,0,0,true,0,0,1,100);
    case 6:
-    // 维也纳厅：260ms 清澈丝绒交响厅堂 2x2 声场（清 200Hz 混响浑浊，保留大动态）
-    return new Config(iemEq,0,iemEq==1?-1:0,0,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_HALL,0,0,true,0,1,1,84);
+    // 维也纳厅：340ms 金色大厅双频空气吸收 2x2 丝绒声场 + 21.7ms 纯净钢琴起音 + 轻度零互调木质泛音（纯音乐/古典/学习久听零疲劳）
+    return new Config(iemEq,0,0,0,1,false,0,1,bal,0,true,true,night,peq,Convolver.PRESET_HALL,0,0,true,0,1,1,88);
    case 7:
     // 万人现场：前排高能 PA 亮透人声 + 震撼大体育场 3D 声场 + 紧致现场冲击力
     return new Config(iemEq,0,iemEq==1?0:1,1,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_LIVE_STADIUM,1,1,true,1,1,1,86);

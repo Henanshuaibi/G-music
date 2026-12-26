@@ -1511,6 +1511,40 @@ public final class UsbExclusiveCheck {
   }finally{HiFiDsp.setAbBypass(false);}
   for(int i=0;i<abOrig.length;i++)expect(Float.floatToRawIntBits(abCopy[i])==Float.floatToRawIntBits(abOrig[i]),"v1.44 A/B bypass remains 100% bit-identical even with Ear-Care on");
   System.out.println("PASS: v1.44 Ear-Care Suite (Safe Cap + Tracker + 3.4k/7.2k Relief + Anti-Blast + -2.5dBTP Shield + Auto Crossfeed)");
+
+  // --- v1.45 Vienna Golden Hall 2.0 (Pure Instrumental & Study Focus) ---
+  Convolver.Impulse hallIr=Convolver.buildPreset(Convolver.PRESET_HALL,48000);
+  convCheck.ensurePreset(Convolver.PRESET_HALL,48000);
+  expect(hallIr!=null && hallIr.trueStereo && hallIr.length>=15360 && convCheck.latencyFrames()==Convolver.BLOCK,"v1.45 Vienna Hall 2.0 full 338ms 2x2 impulse without extra latency");
+  int hDirEnd=(int)(48000*0.011),hGapS=(int)(48000*0.012),hGapE=(int)(48000*0.020),hWetS=(int)(48000*0.020);
+  double hEDir=0,hEGap=0,hEWet=0;
+  for(int i=0;i<hDirEnd;i++)hEDir+=hallIr.ll[i]*hallIr.ll[i]+hallIr.rr[i]*hallIr.rr[i]+hallIr.lr[i]*hallIr.lr[i]+hallIr.rl[i]*hallIr.rl[i];
+  for(int i=hGapS;i<hGapE;i++)hEGap+=hallIr.ll[i]*hallIr.ll[i]+hallIr.rr[i]*hallIr.rr[i]+hallIr.lr[i]*hallIr.lr[i]+hallIr.rl[i]*hallIr.rl[i];
+  for(int i=hWetS;i<hallIr.length;i++)hEWet+=hallIr.ll[i]*hallIr.ll[i]+hallIr.rr[i]*hallIr.rr[i]+hallIr.lr[i]*hallIr.lr[i]+hallIr.rl[i]*hallIr.rl[i];
+  double hGapDb=10.0*Math.log10(Math.max(1e-12,hEGap/hEDir));
+  double hDrDb=10.0*Math.log10(Math.max(1e-12,hEDir/hEWet));
+  expect(hGapDb<-30.0 && hDrDb>=6.0 && hDrDb<=10.5,"v1.45 Vienna Hall ITDG gap ("+String.format(Locale.US,"%.1fdB",hGapDb)+") & audiophile D/R ("+String.format(Locale.US,"%+.2fdB",hDrDb)+")");
+  int hT0=(int)(48000*0.055),hT1=Math.min(hallIr.length,(int)(48000*0.330));
+  double hDot=0,hNL=0,hNR=0;
+  for(int i=hT0;i<hT1;i++){hDot+=hallIr.ll[i]*hallIr.rr[i];hNL+=hallIr.ll[i]*hallIr.ll[i];hNR+=hallIr.rr[i]*hallIr.rr[i];}
+  double hIacc=Math.abs(hDot/Math.sqrt(Math.max(1e-15,hNL*hNR)));
+  expect(hIacc<0.15,"v1.45 Vienna Hall 4-channel independent velvet tail |IACC|<0.15: "+hIacc);
+  // Dual-band physical air absorption: high-frequency band decays faster than warm spruce-wood midband
+  int hES=(int)(48000*0.045),hEE=(int)(48000*0.115),hLS=(int)(48000*0.175),hLE=Math.min(hallIr.length,(int)(48000*0.315));
+  double hEarlyHf=0,hEarlyMid=0,hLateHf=0,hLateMid=0;
+  for(int b=0;b<16;b++){
+   double fHf=2600.0+2900.0*b/15.0,fMid=250.0+1250.0*b/15.0;
+   double re1=0,im1=0,re2=0,im2=0,re3=0,im3=0,re4=0,im4=0;
+   double wHf=2.0*Math.PI*fHf/48000.0,wMid=2.0*Math.PI*fMid/48000.0;
+   for(int i=hES;i<hEE;i++){double s=hallIr.ll[i];int k=i-hES;re1+=s*Math.cos(wHf*k);im1-=s*Math.sin(wHf*k);re2+=s*Math.cos(wMid*k);im2-=s*Math.sin(wMid*k);}
+   for(int i=hLS;i<hLE;i++){double s=hallIr.ll[i];int k=i-hLS;re3+=s*Math.cos(wHf*k);im3-=s*Math.sin(wHf*k);re4+=s*Math.cos(wMid*k);im4-=s*Math.sin(wMid*k);}
+   hEarlyHf+=re1*re1+im1*im1;hEarlyMid+=re2*re2+im2*im2;hLateHf+=re3*re3+im3*im3;hLateMid+=re4*re4+im4*im4;
+  }
+  double hAirAbsDb=10.0*Math.log10(Math.max(1e-12,(hEarlyHf/Math.max(1e-12,hEarlyMid))/Math.max(1e-12,hLateHf/Math.max(1e-12,hLateMid))));
+  expect(hAirAbsDb>=3.0,"v1.45 Vienna Hall physical air absorption >=3dB: "+String.format(Locale.US,"%.1fdB",hAirAbsDb));
+  HiFiDsp.Config viennaCfg=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,6,null);
+  expect(viennaCfg.convolver==Convolver.PRESET_HALL && viennaCfg.warmth==1 && viennaCfg.airDb==1 && viennaCfg.multiband==0 && viennaCfg.convMix==88,"v1.45 Mode #6 pure instrumental & study voicing config");
+  System.out.println("PASS: v1.45 Vienna Golden Hall 2.0 Suite (338ms Dual-Band Velvet + 21.3ms ITDG + IACC<0.15 + Air Absorption)");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;
