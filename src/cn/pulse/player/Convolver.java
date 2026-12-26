@@ -257,13 +257,17 @@ public final class Convolver {
   return 0.0;
  }
 
- /** Builds a 1024-tap spectral-factored minimum-phase FIR filter matching an arbitrary target dB curve. */
+ /** Builds a 1024-tap spectral-factored minimum-phase FIR filter matching an arbitrary target dB curve via PCHIP monotone cubic spline. */
  public static double[] buildMinPhaseTargetFir(int fs,double[] freqHz,double[] gainDb,int taps){
   int n=FFT_N,half=n/2;
+  int mLen=freqHz.length;
+  double[] lx=new double[mLen],slopes=new double[mLen];
+  for(int i=0;i<mLen;i++)lx[i]=Math.log(Math.max(1.0,freqHz[i]));
+  computePchipSlopes(lx,gainDb,slopes);
   double[] re=new double[n],im=new double[n];
   for(int k=0;k<=half;k++){
    double f=(double)k*fs/n;
-   double db=interpLogDb(f,freqHz,gainDb);
+   double db=evalPchipLogDb(f,freqHz,lx,gainDb,slopes);
    double mag=Math.pow(10.0,db/20.0);
    double lm=Math.log(Math.max(mag,1e-4));
    re[k]=lm;
@@ -304,15 +308,50 @@ public final class Convolver {
   return h;
  }
 
- private static double interpLogDb(double f,double[] fq,double[] db){
+ /** Fritsch-Carlson Monotone Cubic Hermite (PCHIP) tangents: C1 analog smoothness with strictly zero ringing/overshoot. */
+ private static void computePchipSlopes(double[] x,double[] y,double[] m){
+  int n=x.length;
+  if(n<2){if(n==1)m[0]=0.0;return;}
+  double[] h=new double[n-1],d=new double[n-1];
+  for(int i=0;i<n-1;i++){
+   h[i]=Math.max(1e-9,x[i+1]-x[i]);
+   d[i]=(y[i+1]-y[i])/h[i];
+  }
+  if(n==2){m[0]=d[0];m[1]=d[0];return;}
+  for(int i=1;i<n-1;i++){
+   if(d[i-1]*d[i]<=0.0){
+    m[i]=0.0;
+   }else{
+    double w1=2.0*h[i]+h[i-1],w2=h[i]+2.0*h[i-1];
+    m[i]=(w1+w2)/(w1/d[i-1]+w2/d[i]);
+   }
+  }
+  double m0=((2.0*h[0]+h[1])*d[0]-h[0]*d[1])/(h[0]+h[1]);
+  if(m0*d[0]<=0.0)m0=0.0;
+  else if(d[0]*d[1]<=0.0 && Math.abs(m0)>Math.abs(3.0*d[0]))m0=3.0*d[0];
+  m[0]=m0;
+  int last=n-1;
+  double mn=((2.0*h[last-1]+h[last-2])*d[last-1]-h[last-1]*d[last-2])/(h[last-1]+h[last-2]);
+  if(mn*d[last-1]<=0.0)mn=0.0;
+  else if(d[last-1]*d[last-2]<=0.0 && Math.abs(mn)>Math.abs(3.0*d[last-1]))mn=3.0*d[last-1];
+  m[last]=mn;
+ }
+
+ private static double evalPchipLogDb(double f,double[] fq,double[] lx,double[] db,double[] m){
   if(f<=fq[0])return db[0];
   int last=fq.length-1;
   if(f>=fq[last])return db[last];
+  double lf=Math.log(f);
   for(int i=0;i<last;i++){
    if(f>=fq[i] && f<=fq[i+1]){
-    double lf=Math.log(f),l0=Math.log(fq[i]),l1=Math.log(fq[i+1]);
-    double t=(lf-l0)/Math.max(1e-9,l1-l0);
-    return db[i]+(db[i+1]-db[i])*t;
+    double h=Math.max(1e-9,lx[i+1]-lx[i]);
+    double t=(lf-lx[i])/h;
+    double t2=t*t,t3=t2*t;
+    double h00=2.0*t3-3.0*t2+1.0;
+    double h10=t3-2.0*t2+t;
+    double h01=-2.0*t3+3.0*t2;
+    double h11=t3-t2;
+    return h00*db[i]+h10*h*m[i]+h01*db[i+1]+h11*h*m[i+1];
    }
   }
   return 0.0;
@@ -431,17 +470,22 @@ public final class Convolver {
    int itd=Math.max(1,(int)Math.round(rate*0.00027));
    double[] c0=new double[Math.min(len,itd+200)];c0[itd]=0.18;onePoleLowPass(c0,rate,1600.0);onePoleHighPass(c0,rate,240.0);
    for(int i=0;i<c0.length;i++){lr[i]+=c0[i];rl[i]+=c0[i];}
-   // Lateral early reflections + deterministic velvet diffused tail
+   // Lateral early reflections with independent prime cross-ear offsets (crisp direct orchestra + lush zero-coloration 3D hall space)
    double[] wetLL=new double[len],wetRR=new double[len],wetLR=new double[len],wetRL=new double[len];
-   double[] erMs={14.1,22.3,31.7,41.2,51.9,62.7};
-   double[] erAmp={0.11,-0.095,0.082,-0.068,0.054,-0.042};
+   double[] erMs={14.3,22.9,31.7,41.9,52.3,63.1};
+   double[] erOffR={1.9,2.7,1.3,3.1,2.3,1.7};
+   double[] erOffX={3.1,5.7,2.3,4.9,6.7,3.7};
+   double[] erAmp={0.072,-0.062,0.054,-0.044,0.036,-0.028};
    for(int i=0;i<erMs.length;i++){
     int pL=(int)Math.round(rate*erMs[i]/1000.0);
-    int pR=(int)Math.round(rate*(erMs[i]+1.7)/1000.0);
+    int pR=(int)Math.round(rate*(erMs[i]+erOffR[i])/1000.0);
     if(pL<len)wetLL[pL]+=erAmp[i];
     if(pR<len)wetRR[pR]-=erAmp[i];
-    int pX=(int)Math.round(rate*(erMs[i]+3.4)/1000.0);
-    if(pX<len){wetLR[pX]+=erAmp[i]*0.68;wetRL[pX]-=erAmp[i]*0.68;}
+    int pXL=(int)Math.round(rate*(erMs[i]+erOffX[i])/1000.0);
+    int pXR=(int)Math.round(rate*(erMs[i]+erOffX[i]+1.1)/1000.0);
+    double xPol=((i&1)==0?1.0:-1.0)*erAmp[i]*0.64;
+    if(pXL<len)wetLR[pXL]+=xPol;
+    if(pXR<len)wetRL[pXR]-=xPol;
    }
    int startTail=(int)Math.round(rate*0.032);
    int step=Math.max(8,rate/1800);
@@ -451,7 +495,7 @@ public final class Convolver {
     int jit=(int)((r>>>40)&0x7fff)%step;
     int idx=i+jit;if(idx>=len)break;
     double tSec=(double)(idx-startTail)/rate;
-    double env=0.055*Math.exp(-tSec*14.5)*(1.0-Math.exp(-tSec*45.0));
+    double env=0.038*Math.exp(-tSec*14.5)*(1.0-Math.exp(-tSec*45.0));
     double fade=(idx>len-rate/25)?((double)(len-idx)/(rate/25.0)):1.0;
     double s1=((r&1)==0?1.0:-1.0)*env*fade;
     double s2=(((r>>>1)&1)==0?1.0:-1.0)*env*fade;
@@ -545,25 +589,29 @@ public final class Convolver {
    return new Impulse(ll,lr,rl,rr);
   }
   if(preset==PRESET_LIVE_STADIUM){
-   // Front-Row Live Stadium Concert: punchy crisp PA clarity + full-bodied low-mid + non-comb diffused lateral arena space
+   // Front-Row Live Stadium Concert: electric open PA vocals + full-bodied low-mid + comb-free diffused lateral arena space
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*6,(int)Math.round(rate*0.28)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] pa=buildMinPhaseTargetFir(rate,
     new double[]{30,60,185,420,1450,3200,5200,7200,10500,14000,17000},
-    new double[]{2.6,2.2,-0.6,0.4,1.4,3.4,2.0,-0.2,4.6,4.6,3.8},256);
-   for(int i=0;i<pa.length && i<len;i++){ll[i]+=pa[i]*0.94;rr[i]+=pa[i]*0.94;}
+    new double[]{2.4,2.0,-1.8,0.2,1.2,3.5,2.0,-0.6,4.2,4.4,3.6},256);
+   for(int i=0;i<pa.length && i<len;i++){ll[i]+=pa[i]*0.96;rr[i]+=pa[i]*0.96;}
    double[] wetLL=new double[len],wetRR=new double[len],wetLR=new double[len],wetRL=new double[len];
-   // Prime-spaced diffused early arena rays (gentle spread + opposite cross polarity -> zero 3kHz comb cancellation!)
+   // Independent prime cross-ear delays + balanced direct-to-arena ratio keep front-row live vocals crisp & open!
    double[] erMs={17.3,29.1,43.7,61.3,79.9,97.1};
-   double[] erAmp={0.055,-0.046,0.040,-0.033,0.026,-0.020};
+   double[] erOffR={2.3,3.7,1.9,4.1,2.9,3.1};
+   double[] erOffX={3.7,6.1,2.9,5.3,7.3,4.3};
+   double[] erAmp={0.036,-0.030,0.025,-0.020,0.016,-0.012};
    for(int i=0;i<erMs.length;i++){
     int pL=(int)Math.round(rate*erMs[i]/1000.0);
-    int pR=(int)Math.round(rate*(erMs[i]+2.7)/1000.0);
-    int pX=(int)Math.round(rate*(erMs[i]+5.3)/1000.0);
-    addTap(wetLL,pL,erAmp[i],rate,0.34);
-    addTap(wetRR,pR,-erAmp[i],rate,0.34);
-    addTap(wetLR,pX,erAmp[i]*0.82,rate,0.40);
-    addTap(wetRL,pX,-erAmp[i]*0.82,rate,0.40);
+    int pR=(int)Math.round(rate*(erMs[i]+erOffR[i])/1000.0);
+    int pXL=(int)Math.round(rate*(erMs[i]+erOffX[i])/1000.0);
+    int pXR=(int)Math.round(rate*(erMs[i]+erOffX[i]+1.3)/1000.0);
+    double xPol=((i&1)==0?1.0:-1.0)*erAmp[i]*0.75;
+    addTap(wetLL,pL,erAmp[i],rate,0.26);
+    addTap(wetRR,pR,-erAmp[i],rate,0.26);
+    addTap(wetLR,pXL,xPol,rate,0.31);
+    addTap(wetRL,pXR,-xPol,rate,0.31);
    }
    int startTail=(int)Math.round(rate*0.038);
    int step=Math.max(8,rate/1600);
@@ -572,7 +620,7 @@ public final class Convolver {
     seed+=0x9e3779b97f4a7c15L;long r=mix64(seed);
     int idx=i+(int)((r>>>40)&0x7fff)%step;if(idx>=len)break;
     double tSec=(double)(idx-startTail)/rate;
-    double env=0.048*Math.exp(-tSec*10.8)*(1.0-Math.exp(-tSec*32.0));
+    double env=0.028*Math.exp(-tSec*10.8)*(1.0-Math.exp(-tSec*32.0));
     double fade=(idx>len-rate/20)?((double)(len-idx)/(rate/20.0)):1.0;
     wetLL[idx]+=((r&1)==0?1.0:-1.0)*env*fade;
     wetRR[idx]+=(((r>>>1)&1)==0?1.0:-1.0)*env*fade;

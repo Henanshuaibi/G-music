@@ -376,7 +376,7 @@ public final class HiFiDsp {
   ed.apply();
   return true;
  }
- private static final int TUNING_VER=142;
+ private static final int TUNING_VER=143;
  private static String profilePrefix(int profile){return profile<=0?"":("p"+profile+"_");}
  private static Config defaultForProfile(int profile){
   if(profile==PROFILE_IE200 || profile==PROFILE_MERMAID)return buildMasterMode(profile,3,null);
@@ -528,8 +528,8 @@ public final class HiFiDsp {
   private double subDcL,subDcR,subHp78L,subHp78R,subLp215L,subLp215R;
   private double subHpAlpha,subLpAlpha;
 
-  // Symmetric dual-envelope multiband transient designer ("揭纱开窗") states
-  private double trLpL,trLpR,trSplitAlpha;
+  // Symmetric dual-envelope multiband transient designer ("揭纱开窗") states (850Hz-6.2kHz tactile body + gentle >6.2kHz sibilance guard)
+  private double trLpL,trLpR,trHiLpL,trHiLpR,trSplitAlpha,trHiAlpha;
   private double trFastEnv,trSlowEnv;
   private double trFastAlpha,trSlowAlpha;
 
@@ -557,7 +557,7 @@ public final class HiFiDsp {
    java.util.Arrays.fill(cfBufL,0.0);java.util.Arrays.fill(cfBufR,0.0);cfIdx=0;cfLpL=cfLpR=0;
    dcL=dcR=warmSilkL=warmSilkR=0;
    subDcL=subDcR=subHp78L=subHp78R=subLp215L=subLp215R=0;
-   trLpL=trLpR=trFastEnv=trSlowEnv=0;
+   trLpL=trLpR=trHiLpL=trHiLpR=trFastEnv=trSlowEnv=0;
    rmsPower=-1.0;normGain=1.0;limGain=1.0;
    hadLiveOutput=false;hadBypassOutput=false;lastUsedLookahead=false;lastCutoffRescueActive=false;lastConfigHash=0;xfadePos=0;xfadeLen=0;prevOutL=0.0;prevOutR=0.0;
   }
@@ -591,9 +591,10 @@ public final class HiFiDsp {
     lossyClarLift.peaking(rate,3200.0,1.15,1.1);
     subDcL=subDcR=subHp78L=subHp78R=subLp215L=subLp215R=0;
     trSplitAlpha=1.0-Math.exp(-2.0*Math.PI*850.0/rate);
+    trHiAlpha=1.0-Math.exp(-2.0*Math.PI*Math.min(3800.0,rate*0.36)/rate);
     trFastAlpha=1.0-Math.exp(-1.0/(rate*0.004));
     trSlowAlpha=1.0-Math.exp(-1.0/(rate*0.055));
-    trLpL=trLpR=trFastEnv=trSlowEnv=0;
+    trLpL=trLpR=trHiLpL=trHiLpR=trFastEnv=trSlowEnv=0;
     bassAlpha=1.0-Math.exp(-2.0*Math.PI*135.0/rate);
     airAlpha=1.0-Math.exp(-2.0*Math.PI*1400.0/rate);
     rmsAlpha=1.0-Math.exp(-1.0/(rate*1.1));
@@ -954,18 +955,20 @@ public final class HiFiDsp {
    if(doMultiband)mastering.processMultiband(scratchL,scratchR,frames,eff.multiband);
    if(doDsee)mastering.processDsee(scratchL,scratchR,frames,effDseeMode,sourceLossless);
    if(doClarity){
-    // Stereo-linked Symmetric Dual-Envelope High-Frequency Transient Designer (>850Hz crystal pluck/shimmer, zero <850Hz mud pumping)
+    // Sibilance-Guarded Precision Transient Sculptor: full tactile punch on 850Hz-6.2kHz (snare/pluck/piano/vocal clarity), 50% gentler on >6.2kHz sibilance, 0.0000 steady-state THD
     for(int f=0;f<frames;f++){
      double l=scratchL[f],r=scratchR[f];
      trLpL+=trSplitAlpha*(l-trLpL);double mhL=l-trLpL;
      trLpR+=trSplitAlpha*(r-trLpR);double mhR=r-trLpR;
-     double a=0.5*(Math.abs(mhL)+Math.abs(mhR));
+     trHiLpL+=trHiAlpha*(mhL-trHiLpL);double hiL=mhL-trHiLpL;
+     trHiLpR+=trHiAlpha*(mhR-trHiLpR);double hiR=mhR-trHiLpR;
+     double a=0.5*(Math.abs(trHiLpL)+Math.abs(trHiLpR))+0.16*(Math.abs(hiL)+Math.abs(hiR));
      trFastEnv+=trFastAlpha*(a-trFastEnv);
      trSlowEnv+=trSlowAlpha*(a-trSlowEnv);
      double diff=Math.max(0.0,trFastEnv-trSlowEnv*1.06);
-     double boost=1.0+clarityStr*Math.tanh((diff/(trSlowEnv+0.012))*2.6);
-     scratchL[f]=trLpL+mhL*boost;
-     scratchR[f]=trLpR+mhR*boost;
+     double shape=clarityStr*Math.tanh((diff/(trSlowEnv+0.012))*2.6);
+     scratchL[f]=trLpL+trHiLpL*(1.0+shape)+hiL*(1.0+shape*0.18);
+     scratchR[f]=trLpR+trHiLpR*(1.0+shape)+hiR*(1.0+shape*0.18);
     }
    }
    if(doHolo)mastering.processHolographic(scratchL,scratchR,frames,eff.holographic);

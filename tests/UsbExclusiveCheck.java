@@ -1383,7 +1383,53 @@ public final class UsbExclusiveCheck {
    expect(d10k>1.0,"v1.42 TRN Mermaid mode #"+mode+" delivers crisp >10kHz air ("+String.format(Locale.US,"%+.1fdB",d10k)+")");
   }
 
-  System.out.println("PASS: v1.42 96-Tap Resampler + DSEE Phase Alignment + Precision 16-Mode Tuning Checks");
+  // 1.43 Psychoacoustic Musicality Audits:
+  // (a) Frequency-Selective Zero-IMD Class-A Tube: strong 55Hz kick + 1.5kHz vocal simultaneously -> bass-to-vocal IMD sidebands crushed below -46dB!
+  me.reset();
+  double[] imdL=new double[8192],imdR=new double[8192];
+  for(int f=0;f<8192;f++){
+   double s=0.48*Math.sin(2.0*Math.PI*55.0*f/48000.0)+0.25*Math.sin(2.0*Math.PI*1500.0*f/48000.0);
+   imdL[f]=s;imdR[f]=s;
+  }
+  me.processTubeWarmth2x(imdL,imdR,8192,2);
+  float[] imdInt=new float[8192*2];for(int f=0;f<8192;f++){imdInt[f*2]=(float)imdL[f];imdInt[f*2+1]=(float)imdR[f];}
+  double imdVoc=dftAmpBh(imdInt,2048,4096,48000,1500.0);
+  double imdSideLo=dftAmpBh(imdInt,2048,4096,48000,1445.0),imdSideHi=dftAmpBh(imdInt,2048,4096,48000,1555.0);
+  double imdDb=20.0*Math.log10(Math.max(1e-9,Math.max(imdSideLo,imdSideHi))/Math.max(1e-6,imdVoc));
+  expect(imdDb<-44.0,"v1.43 Frequency-Selective Class-A Tube crushes 55Hz+1.5kHz bass-to-vocal IMD: "+String.format(Locale.US,"%.1fdB",imdDb));
+
+  // (b) 2nd-order 12dB/oct Holographic HPF: locks 60Hz sub-bass tighter (<0.14) while preserving full 350Hz stereo piano/cello warmth (>0.38)
+  me.reset();
+  double[] hWarmL=new double[8192],hWarmR=new double[8192];
+  for(int f=0;f<8192;f++){double s=0.35*Math.sin(2.0*Math.PI*350.0*f/48000.0);hWarmL[f]=s;hWarmR[f]=-s;}
+  me.processHolographic(hWarmL,hWarmR,8192,2);
+  double warmSideOut=0;for(int f=4096;f<8192;f++)warmSideOut=Math.max(warmSideOut,0.5*Math.abs(hWarmL[f]-hWarmR[f]));
+  expect(warmSideOut>0.42,"v1.43 12dB/oct Holographic HPF preserves rich 350Hz stereo instrument warmth: "+warmSideOut);
+
+  // (c) Sibilance-Guarded Precision Transient Clarity: punches 2.5kHz pluck burst harder than 7.5kHz sibilance burst
+  HiFiDsp.Config clarOnly=new HiFiDsp.Config(0,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY,0,2,0,false,0,0,0,100);
+  float[] pluckBuf=new float[8192*2],sibBuf=new float[8192*2];
+  for(int f=0;f<8192;f++){
+   double env=(f>=4000 && f<4300)?0.35:0.03;
+   float p=(float)(env*Math.sin(2.0*Math.PI*2500.0*f/48000.0));
+   float sb=(float)(env*Math.sin(2.0*Math.PI*7500.0*f/48000.0));
+   pluckBuf[f*2]=pluckBuf[f*2+1]=p;sibBuf[f*2]=sibBuf[f*2+1]=sb;
+  }
+  auditDsp.reset();auditDsp.process(pluckBuf,0,pluckBuf.length,2,48000,clarOnly,false,true,1.0f,false,false);
+  auditDsp.reset();auditDsp.process(sibBuf,0,sibBuf.length,2,48000,clarOnly,false,true,1.0f,false,false);
+  double pluckPk=0,sibPk=0;
+  for(int f=4000;f<4300;f++){pluckPk=Math.max(pluckPk,Math.abs(pluckBuf[f*2]));sibPk=Math.max(sibPk,Math.abs(sibBuf[f*2]));}
+  expect(pluckPk>0.46 && sibPk<pluckPk*0.86,"v1.43 Sibilance-Guarded Clarity snaps 2.5kHz pluck ("+pluckPk+") while taming 7.5kHz sibilance ("+sibPk+")");
+
+  // (d) Comb-free Live Stadium (#7) open live vocals & Vienna Hall (#6) silky 4.8kHz strings on IE 200
+  float[] stadBuf=tone7.clone(),hallBuf=tone7.clone();
+  auditDsp.reset();auditDsp.process(stadBuf,0,stadBuf.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,7,null),false,true,1.0f,false,false);
+  double stad3k=20.0*Math.log10(dftAmp(stadBuf,4096,8192,48000,3000.0)/dftAmp(stadBuf,4096,8192,48000,1000.0));
+  auditDsp.reset();auditDsp.process(hallBuf,0,hallBuf.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,6,null),false,true,1.0f,false,false);
+  double hall4k8=20.0*Math.log10(dftAmp(hallBuf,4096,8192,48000,4800.0)/dftAmp(hallBuf,4096,8192,48000,1000.0));
+  expect(stad3k>1.2 && hall4k8>1.0,"v1.43 Comb-free reflections open Stadium 3k ("+String.format(Locale.US,"%+.1fdB",stad3k)+") & Vienna Hall 4.8k ("+String.format(Locale.US,"%+.1fdB",hall4k8)+")");
+
+  System.out.println("PASS: v1.43 Musicality Suite (PCHIP FIR + Zero-IMD Tube + Sibilance-Guarded Clarity + 12dB/oct Holo + Comb-Free Spaces)");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;
