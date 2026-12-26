@@ -815,3 +815,6 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeClose(JNIEnv *env
     pthread_mutex_destroy(&s->urb_lock);
     free(s);
 }
+
+#include "gmusic_dec.h"
+

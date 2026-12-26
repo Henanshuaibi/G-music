@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.pulse.player" android:versionCode="146" android:versionName="1.46">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.pulse.player" android:versionCode="150" android:versionName="1.50">
 <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
 <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
 <uses-permission android:name="android.permission.INTERNET"/>
@@ -9,7 +9,7 @@
 <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
-<application android:label="G music" android:icon="@mipmap/icon" android:appCategory="audio" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
+<application android:label="G music" android:icon="@mipmap/icon" android:appCategory="audio" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="true" android:extractNativeLibs="true">
 <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.APP_MUSIC"/></intent-filter></activity>
 <activity android:name=".FocusActivity" android:exported="false" android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|keyboardHidden"/>
 <service android:name=".PlayerService" android:exported="true" android:foregroundServiceType="mediaPlayback"><intent-filter><action android:name="android.media.browse.MediaBrowserService"/><action android:name="com.vivo.musicwidgetmix.support.service"/><action android:name="android.intent.action.MEDIA_BUTTON"/></intent-filter></service>

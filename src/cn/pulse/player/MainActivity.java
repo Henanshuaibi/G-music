@@ -27,7 +27,7 @@ public class MainActivity extends Activity {
  private Runnable pendingBlurTask;
  private LinearLayout root;private FrameLayout screen;private PlayerService.Track pendingDownload;
  private AlertDialog themeInputDialog,importDialog;private ProgressDialog recommendationProgress;private java.util.concurrent.atomic.AtomicBoolean recommendationCanceled;
- private SongImportTask songImport;private ArrayList<String> pendingImport;private Runnable pendingIrRefresh;
+ private SongImportTask songImport;private ArrayList<String> pendingImport;private Runnable pendingIrRefresh,pendingAutoEqRefresh;
  private final ExecutorService imports=Executors.newSingleThreadExecutor();
  private LinearLayout batteryRow,sleepRow,earCareRow;
  private PulseView pulse;private TextView title,artist,state,time,lyricView,nextLyricView,batteryBanner,sleepBanner,earCareBanner;private Button order,toneBtn;private ImageButton play,like;private SlimProgressBar seek;private int lastUiAccent=0;
@@ -101,6 +101,13 @@ public class MainActivity extends Activity {
  void pickCustomIrFile(Runnable onDone){
   pendingIrRefresh=onDone;
   startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),12);
+ }
+ void pickAutoEqFile(Runnable onDone){
+  pendingAutoEqRefresh=onDone;
+  startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),13);
+ }
+ void openWebDavBrowser(){
+  WebDavBrowserUi.show(this,service,network,handler);
  }
  private static boolean isLightColor(int c){
   int r=(c>>16)&255,g=(c>>8)&255,b=c&255;
@@ -229,7 +236,7 @@ public class MainActivity extends Activity {
  private void moreMenu(){
   MoreMenuSheet.show(this,pulse!=null?pulse.accent:0xffeeeeee,
    new MoreMenuSheet.Section("声音与播放",
-    new MoreMenuSheet.Item("Hi-Fi 独占与音质","UAC 直驱 · 调音台 · 蓝牙增强",this::usbExclusiveDialog),
+    new MoreMenuSheet.Item("Hi-Fi 独占与音质","UAC/DoP 直驱 · 16路FDN · HRTF · 耳道校准",this::usbExclusiveDialog),
     new MoreMenuSheet.Item("定时停止播放","渐弱停播 · 自动断电小尾巴",this::sleepTimerDialog),
     new MoreMenuSheet.Item("音频分析与诊断","采样状态与暂停原因记录",this::analysisInfo)
    ),
@@ -241,11 +248,12 @@ public class MainActivity extends Activity {
     new MoreMenuSheet.Item("静态主题","配色与壁纸代码导入分享",this::extensions)
    ),
    new MoreMenuSheet.Section("曲库与云同步",
+    new MoreMenuSheet.Item("WebDAV / Alist 无损曲库","挂载 NAS / 网盘 · FLAC / DSD 直连播放",this::openWebDavBrowser),
     new MoreMenuSheet.Item("账号与云同步","手机/平板同步 · 传歌暗号",()->accountDialog(null)),
     new MoreMenuSheet.Item("导入其他软件歌单","网易云 · QQ · B站 · 文本批量",this::externalPlaylistDialog),
     new MoreMenuSheet.Item("猜你喜欢","双源私人电台与歌库重温",()->recommendations(0)),
-    new MoreMenuSheet.Item("导入本地歌曲","批量读取本机无损/音频",this::importSongs),
-    new MoreMenuSheet.Item("导入播放链接","YouTube / B站 / HTTPS 直链",this::linkDialog),
+    new MoreMenuSheet.Item("导入本地歌曲","批量读取本机无损 FLAC / WAV / DSD",this::importSongs),
+    new MoreMenuSheet.Item("导入播放链接","YouTube / B站 / HTTP(S) 直链",this::linkDialog),
     new MoreMenuSheet.Item("数据备份与恢复","JSON 导出与合并恢复",this::backupMenu)
    )
   );
@@ -917,10 +925,44 @@ public class MainActivity extends Activity {
  }
  private String clock(int ms){return String.format(Locale.ROOT,"%d:%02d",ms/60000,ms/1000%60);}
  void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
- private void importSongs(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("audio/*").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);startActivityForResult(i,1);}
- protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==12){if(result==RESULT_OK && data!=null && data.getData()!=null)importCustomIrUri(data.getData());return;}if(req==4 || req==5){if(result==RESULT_OK && data!=null && data.getData()!=null){if(req==4)exportBackup(data.getData());else importBackup(data.getData());}return;}if(req!=1 || result!=RESULT_OK || data==null)return;
+ private void importSongs(){
+  Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+  i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"audio/*","application/octet-stream","application/x-flac"});
+  startActivityForResult(i,1);
+ }
+ protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==12){if(result==RESULT_OK && data!=null && data.getData()!=null)importCustomIrUri(data.getData());return;}if(req==13){if(result==RESULT_OK && data!=null && data.getData()!=null)importAutoEqUri(data.getData());return;}if(req==4 || req==5){if(result==RESULT_OK && data!=null && data.getData()!=null){if(req==4)exportBackup(data.getData());else importBackup(data.getData());}return;}if(req!=1 || result!=RESULT_OK || data==null)return;
   ArrayList<String> sources=new ArrayList<>();if(data.getClipData()!=null){for(int i=0;i<data.getClipData().getItemCount();i++){Uri uri=data.getClipData().getItemAt(i).getUri();if(uri!=null)sources.add(uri.toString());}}else if(data.getData()!=null)sources.add(data.getData().toString());
   if(service==null){pendingImport=sources;toast("正在连接播放器，随后开始导入");}else startSongImport(sources);
+ }
+ private void importAutoEqUri(Uri uri){
+  imports.execute(()->{
+   String name="";
+   try(android.database.Cursor cur=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
+    if(cur!=null && cur.moveToFirst())name=cur.getString(0);
+   }catch(Exception ignored){}
+   if(name==null)name="";
+   int dot=name.lastIndexOf('.');
+   String label=dot>0?name.substring(0,dot):name;
+   try(InputStream in=getContentResolver().openInputStream(uri)){
+    if(in==null)throw new IOException("无法打开文件");
+    ByteArrayOutputStream bos=new ByteArrayOutputStream();
+    byte[] buf=new byte[4096];int n,total=0;
+    while((n=in.read(buf))>0){bos.write(buf,0,n);total+=n;if(total>131072)break;}
+    String raw=new String(bos.toByteArray(),"UTF-8");
+    ParametricEq parsed=ParametricEq.parseAutoEqText(raw,label.isEmpty()?"AutoEQ 文件":label);
+    if(parsed.isEmpty())throw new IllegalArgumentException("未在文件中找到有效 Filter 频段（支持 AutoEQ / Squiglink / EqualizerAPO .txt）");
+    ParametricEq.save(this,parsed);
+    handler.post(()->{
+     if(service!=null)service.refreshDsp();
+     if(pendingAutoEqRefresh!=null)pendingAutoEqRefresh.run();
+     refresh();
+     toast("已导入并实时应用 "+parsed.bands.size()+" 段 AutoEQ："+parsed.name);
+    });
+   }catch(Exception e){
+    String msg=e.getMessage()==null?"AutoEQ 文件读取失败":e.getMessage();
+    handler.post(()->toast("PEQ 导入失败："+msg));
+   }
+  });
  }
  private void importCustomIrUri(Uri uri){
   imports.execute(()->{

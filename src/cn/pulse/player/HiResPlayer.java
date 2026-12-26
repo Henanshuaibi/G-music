@@ -45,11 +45,12 @@ final class HiResPlayer implements AudioPlayer {
  private final Context app;private final Listener listener;
  private volatile UsbExclusive.Target usbTarget;private volatile UsbDacDriver.Session uacSession;
  private volatile UsbExclusive.SourceSpec preProbedSpec=UsbExclusive.SourceSpec.UNKNOWN;
- private volatile HiFiDsp.Config dspConfig;private final HiFiDsp.Processor dsp=new HiFiDsp.Processor();
+ private volatile HiFiDsp.Config dspConfig;private volatile HiFiDsp.AdvParams advParams;private final HiFiDsp.Processor dsp=new HiFiDsp.Processor();
  private final LoudnessEngine.Tracker r128=new LoudnessEngine.Tracker();
  private final PcmAnalyzer.LiveFeed liveAnalysis=new PcmAnalyzer.LiveFeed();
  private volatile long dspInteractiveUntilMs=0L;
  private volatile int lastSeenAbVer=0;
+ private volatile boolean dopActive=false;
  private final SpecCallback specCallback;
  private volatile GaplessCallback gaplessCallback;
  private volatile GaplessNext gaplessNext;
@@ -81,6 +82,7 @@ final class HiResPlayer implements AudioPlayer {
   this.uacGain=UsbExclusive.uacGain(UsbExclusive.uacVolume(this.app));
   this.listeningVolLevel=UsbExclusive.uacVolume(this.app)/100f;
   this.dspConfig=HiFiDsp.load(this.app);
+  this.advParams=UsbExclusive.loadAdvParams(this.app);
   AudioManager am=(AudioManager)this.app.getSystemService(Context.AUDIO_SERVICE);
   this.btOutputActive=UsbExclusive.hasBluetoothOutput(am) && UsbExclusive.btEnhance(this.app);
   this.speakerSafeActive=am!=null && !UsbExclusive.hasExternalOutput(am);
@@ -91,19 +93,26 @@ final class HiResPlayer implements AudioPlayer {
  void setUacGain(float g){this.uacGain=Math.max(0f,Math.min(1f,g));}
  void setListeningVolume(float level){this.listeningVolLevel=Math.max(0f,Math.min(1f,level));}
  void setAnalysisActive(boolean on){liveAnalysis.setActive(on);}
+ boolean isDopActive(){return dopActive;}
  boolean feedAnalysis(AudioReaction reaction,long now){
-  if(!prepared || released || fallback!=null || outSampleRate<=0)return false;
+  if(!prepared || released || fallback!=null || outSampleRate<=0 || dopActive)return false;
   UsbDacDriver.Session uac=uacSession;
   long played=uac!=null?Math.min(writtenFrames,uac.playedFrames()):(track!=null?playedFrames(track):0L);
   return liveAnalysis.feedFrame(played,outSampleRate,reaction,now);
  }
- String liveAnalysisStatus(){return liveAnalysis.status();}
+ String liveAnalysisStatus(){return dopActive?"DSD DoP 源码直通中":liveAnalysis.status();}
  boolean isNetworkStreamingActive(){HttpAudioSource hs=activeHttp;return hs!=null && !hs.isFullyCachedInRam();}
  static boolean configHasLimiter(boolean runDsp,HiFiDsp.Config cfg){
-  return runDsp && cfg!=null && (cfg.loudnessMakeup || cfg.multiband>0 || cfg.holographic>0 || cfg.convolver>0 || cfg.clarity>0 || cfg.subBass>0 || cfg.dseeMode>0);
+  return configHasLimiter(runDsp,cfg,HiFiDsp.AdvParams.DEFAULT);
+ }
+ static boolean configHasLimiter(boolean runDsp,HiFiDsp.Config cfg,HiFiDsp.AdvParams adv){
+  if(!runDsp)return false;
+  if(cfg!=null && (cfg.loudnessMakeup || cfg.multiband>0 || cfg.holographic>0 || cfg.convolver>0 || cfg.clarity>0 || cfg.subBass>0 || cfg.dseeMode>0))return true;
+  return adv!=null && adv.hasActiveProcess(cfg==null?0:cfg.convolver);
  }
  void setDspConfig(HiFiDsp.Config cfg){
   this.dspConfig=cfg;
+  this.advParams=UsbExclusive.loadAdvParams(this.app);
   this.meterMaxPeakDb=-96f;this.meterClipCount=0L;this.dsp.resetTelemetry();
   this.dspInteractiveUntilMs=SystemClock.elapsedRealtime()+15000L;
   synchronized(lock){lock.notifyAll();}
@@ -111,6 +120,7 @@ final class HiResPlayer implements AudioPlayer {
  boolean isUsingFallback(){return fallback!=null;}
  String telemetrySummary(){
   if(!prepared || released)return "";
+  if(dopActive)return "DSD DoP v1.1 源码直通 · 零数字修改";
   String pk=meterPeakDb<=-90f?"静音":String.format(Locale.US,"%.1f dBFS",meterPeakDb);
   HttpAudioSource hs=activeHttp;
   String srcTag;
@@ -134,6 +144,8 @@ final class HiResPlayer implements AudioPlayer {
    sb.append(String.format(Locale.US," · 整曲最高 %.1f dBFS",meterMaxPeakDb));
   }
   sb.append(" · ").append(meterClipCount).append(" 次削波");
+  long healed=dsp.healedClipCount();
+  if(healed>0 && !HiFiDsp.isAbBypass())sb.append(" · 已修复 ").append(healed).append(" 处削波");
   if(r128Applied){
    double db=r128.currentGainDb();
    if(Math.abs(db)>=0.35)sb.append(String.format(Locale.US," · R128 %+.1fdB",db));
@@ -674,18 +686,23 @@ final class HiResPlayer implements AudioPlayer {
   UsbDacDriver.Session uac=uacSession;
   try{
    Context ctx=sourceContext!=null?sourceContext:app;
-   if(uri.startsWith("content:"))extractor.setDataSource(ctx,Uri.parse(uri),headers);
-   else if(uri.startsWith("https://")){
+   HttpAudioSource hs=null;
+   if(uri.startsWith("https://") || uri.startsWith("http://")){
     HttpAudioSource warm=preWarmedHttp;
-    HttpAudioSource hs;
     if(warm!=null && uri.equals(preWarmedUrl) && !warm.isClosed()){preWarmedHttp=null;preWarmedUrl="";hs=warm;}
     else{if(warm!=null){preWarmedHttp=null;preWarmedUrl="";warm.close();}hs=new HttpAudioSource(uri,backupUrls,headers);}
     String cacheKey=(trackKey!=null && !trackKey.isEmpty())?trackKey:uri;
     hs.setDiskCacheSink(app,cacheKey);
     if(urlRefresher!=null)hs.setUrlRefresher(urlRefresher);
     http=hs;activeHttp=hs;
-    extractor.setDataSource(http);
-   }else if(uri.startsWith("/"))extractor.setDataSource(uri);
+   }
+   NativeLosslessDecoder nativeDec=NativeLosslessDecoder.tryOpen(ctx,uri,hs,UsbExclusive.nativeLosslessDecode(app));
+   if(nativeDec!=null){
+    if(runNativeLoop(nativeDec,uac))return;
+   }
+   if(uri.startsWith("content:"))extractor.setDataSource(ctx,Uri.parse(uri),headers);
+   else if(http!=null)extractor.setDataSource(http);
+   else if(uri.startsWith("/"))extractor.setDataSource(uri);
    else extractor.setDataSource(uri,headers);
    MediaFormat trackFormat=null;
    for(int i=0;i<extractor.getTrackCount();i++){MediaFormat f=extractor.getTrackFormat(i);String m=f.getString(MediaFormat.KEY_MIME);if(m!=null && m.startsWith("audio/")){extractor.selectTrack(i);trackFormat=f;break;}}
@@ -745,7 +762,7 @@ final class HiResPlayer implements AudioPlayer {
    }
 
    boolean lossless16=spec.lossless && spec.bitDepth==16;
-   String fltTag=fltMode==UsbExclusive.FILTER_MIN_PHASE?"最小相位 32-Tap":"线性相位 32-Tap";
+   String fltTag=fltMode==UsbExclusive.FILTER_MIN_PHASE?"最小相位 96-Tap":"线性相位 96-Tap";
    String osTag=inRate==outSampleRate?"零重采样":(outSampleRate%inRate==0?((outSampleRate/inRate)+"x 升频 · "+fltTag):(fltTag+" 重采样"));
    String note=useUac?(uac.profile.bitResolution+"bit 原生 USB 直驱 · "+osTag):(UsbExclusive.encodingName(outEnc)+(inRate!=outSampleRate?(" · "+osTag):"")+(outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16?" · 5阶噪形抖动":""));
    if(specCallback!=null){final UsbExclusive.SourceSpec s=spec;final String n=note;main.post(()->{if(!released)specCallback.onSpec(s,n);});}
@@ -771,8 +788,10 @@ final class HiResPlayer implements AudioPlayer {
    AudioManager sysAm=(AudioManager)app.getSystemService(Context.AUDIO_SERVICE);
    String initKey=(trackKey!=null && !trackKey.isEmpty())?trackKey:uri;
    HiFiDsp.Config initCfg=dspConfig;
-   boolean initRunDsp=!HiFiDsp.isAbBypass() && !(!useUac && speakerSafeActive) && ((initCfg!=null && !initCfg.isBitPerfectBypass()) || (!useUac && btOutputActive));
-   boolean initLim=configHasLimiter(initRunDsp,initCfg);
+   HiFiDsp.AdvParams initAdv=advParams;
+   boolean initAdvOn=initAdv!=null && initAdv.hasActiveProcess(initCfg==null?0:initCfg.convolver);
+   boolean initRunDsp=!HiFiDsp.isAbBypass() && !(!useUac && speakerSafeActive) && (initAdvOn || (initCfg!=null && !initCfg.isBitPerfectBypass()) || (!useUac && btOutputActive));
+   boolean initLim=configHasLimiter(initRunDsp,initCfg,initAdv);
    boolean lastHasLimiter=initLim;
    r128.beginTrack(initKey,LoudnessEngine.load(app,initKey),outSampleRate,initLim,false);
    prepared=true;
@@ -857,18 +876,19 @@ final class HiResPlayer implements AudioPlayer {
        }
       }else trailingSilentFrames=0L;
      }
-     HiFiDsp.Config cfg=dspConfig;boolean btAuto=!useUac && btOutputActive;
+     HiFiDsp.Config cfg=dspConfig;HiFiDsp.AdvParams adv=advParams;boolean btAuto=!useUac && btOutputActive;
      boolean abBypass=HiFiDsp.isAbBypass();
      boolean spkSafe=!useUac && speakerSafeActive;
      boolean forceBypass=abBypass || spkSafe;
      boolean earCareOn=!forceBypass && UsbExclusive.earCareEnabled(app);
+     boolean advOn=adv!=null && adv.hasActiveProcess(cfg==null?0:cfg.convolver);
      boolean lowBr=!spec.lossless && spec.bitrateKbps>0 && spec.bitrateKbps<=165;
-     boolean runDsp=!forceBypass && (earCareOn || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+     boolean runDsp=!forceBypass && (earCareOn || advOn || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
      boolean callDsp=runDsp || dsp.needsBypassProcess();
      lowBitrateActive=runDsp && lowBr;
-     boolean hasLimiter=earCareOn || configHasLimiter(runDsp,cfg);
+     boolean hasLimiter=earCareOn || configHasLimiter(runDsp,cfg,adv);
      if(hasLimiter!=lastHasLimiter){lastHasLimiter=hasLimiter;r128.refreshLimiterMode(hasLimiter);}
-     boolean r128On=UsbExclusive.loudnessMatch(app) && !abBypass && !(cfg!=null && cfg.isBitPerfectBypass() && !btAuto);
+     boolean r128On=UsbExclusive.loudnessMatch(app) && !abBypass && !(cfg!=null && cfg.isBitPerfectBypass() && !advOn && !btAuto);
      r128Applied=r128On;
      if(!useUac && (earCareOn || (cfg!=null && cfg.nightLoudness)) && sysAm!=null){
       long nowMs=SystemClock.elapsedRealtime();
@@ -890,7 +910,7 @@ final class HiResPlayer implements AudioPlayer {
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv);
         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
@@ -921,7 +941,7 @@ final class HiResPlayer implements AudioPlayer {
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv);
         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
@@ -940,7 +960,7 @@ final class HiResPlayer implements AudioPlayer {
         int wantDspEnd=floatOff+chunk;
         if(dspDone<wantDspEnd){
          r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn);
+         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv);
          else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
          sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
          if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
@@ -984,7 +1004,7 @@ final class HiResPlayer implements AudioPlayer {
        try{
         nxEx=new MediaExtractor();
         if(gNext.mediaUrl.startsWith("content:"))nxEx.setDataSource(ctx,Uri.parse(gNext.mediaUrl),gNext.headers);
-        else if(gNext.mediaUrl.startsWith("https://")){
+        else if(gNext.mediaUrl.startsWith("https://") || gNext.mediaUrl.startsWith("http://")){
          HttpAudioSource warm=gNext.httpSupplier!=null?gNext.httpSupplier.take(gNext.mediaUrl):null;
          HttpAudioSource nxHs=(warm!=null && !warm.isClosed())?warm:new HttpAudioSource(gNext.mediaUrl,gNext.backupUrls,gNext.headers);
          nxHs.setDiskCacheSink(app,gNext.trackUrl.isEmpty()?gNext.mediaUrl:gNext.trackUrl);
@@ -1035,9 +1055,10 @@ final class HiResPlayer implements AudioPlayer {
            inRate=nxRate;inChannels=nxCh;codecEnc=nxEnc;spec=nxSpec;lossless16=spec.lossless && spec.bitDepth==16;
            inputEnd=nxInEnd;outputEnd=nxOutEnd;rsFlushed=false;tailFlushed=false;drainDeadline=0L;drainTailUntilMs=0L;
            firstAudioSeen=false;skippedLeadFrames=0L;trailingSilentFrames=0L;rsState.reset();
-           HiFiDsp.Config cNow=dspConfig;
-           boolean runDspNow=!HiFiDsp.isAbBypass() && !(!useUac && speakerSafeActive) && ((cNow!=null && !cNow.isBitPerfectBypass()) || (!useUac && btOutputActive));
-           boolean limNow=configHasLimiter(runDspNow,cNow);
+           HiFiDsp.Config cNow=dspConfig;HiFiDsp.AdvParams aNow=advParams;
+           boolean aNowOn=aNow!=null && aNow.hasActiveProcess(cNow==null?0:cNow.convolver);
+           boolean runDspNow=!HiFiDsp.isAbBypass() && !(!useUac && speakerSafeActive) && (aNowOn || (cNow!=null && !cNow.isBitPerfectBypass()) || (!useUac && btOutputActive));
+           boolean limNow=configHasLimiter(runDspNow,cNow,aNow);
            lastHasLimiter=limNow;
            String nxKey=gNext.trackUrl.isEmpty()?gNext.mediaUrl:gNext.trackUrl;
            r128.beginTrack(nxKey,LoudnessEngine.load(app,nxKey),outSampleRate,limNow,true);
@@ -1061,10 +1082,12 @@ final class HiResPlayer implements AudioPlayer {
      }
      if(!tailFlushed){
       tailFlushed=true;
-      HiFiDsp.Config cfg=dspConfig;boolean btAuto=!useUac && btOutputActive;
+      HiFiDsp.Config cfg=dspConfig;HiFiDsp.AdvParams adv=advParams;boolean btAuto=!useUac && btOutputActive;
       boolean spkSafe=!useUac && speakerSafeActive;
-      boolean hasDsp=!HiFiDsp.isAbBypass() && !spkSafe && ((cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+      boolean fdnOn=!HiFiDsp.isAbBypass() && !spkSafe && adv!=null && HallFdnEngine.resolveEffectiveMode(adv.hallFdnMode,cfg==null?0:cfg.convolver)>0;
+      boolean hasDsp=!HiFiDsp.isAbBypass() && !spkSafe && (fdnOn || (adv!=null && adv.hasActiveProcess(cfg==null?0:cfg.convolver)) || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
       int tailFrames=hasDsp?Math.max(Convolver.BLOCK+384,dsp.latencyFrames()+128):0;
+      if(fdnOn)tailFrames=Math.max(tailFrames,Math.min(outSampleRate,outSampleRate*3/4));
       if(!useUac && btOutputActive)tailFrames=Math.max(tailFrames,Math.min(16384,Math.max(1024,outSampleRate/4)));
       if(tailFrames>0 && outCh>0){
        int need=tailFrames*outCh;
@@ -1169,6 +1192,7 @@ final class HiResPlayer implements AudioPlayer {
     }else main.post(()->{if(!released)listener.failed();});
    }
   }finally{
+   dopActive=false;
    r128.saveIfReady(app);
    if(uac!=null && !released)uac.setPlaying(false);
    if(builtTrack!=null){try{builtTrack.pause();}catch(Exception ignored){}try{builtTrack.flush();}catch(Exception ignored){}try{builtTrack.release();}catch(Exception ignored){}}
@@ -1176,6 +1200,377 @@ final class HiResPlayer implements AudioPlayer {
    try{extractor.release();}catch(Exception ignored){}
    if(http!=null)try{http.close();}catch(Exception ignored){}
    activeHttp=null;
+  }
+ }
+
+ private static int decodeNativeSamples(NativeLosslessDecoder dec,float[] dst,int outCh)throws java.io.IOException{
+  int maxF=Math.min(4096,dst.length/Math.max(2,outCh));
+  int frames=dec.readFloatPcm(dst,maxF);
+  if(frames<=0)return frames;
+  int inCh=dec.channels;
+  if(inCh==outCh)return frames*outCh;
+  if(inCh==1 && outCh==2){
+   for(int f=frames-1;f>=0;f--){float s=dst[f];dst[f*2]=s;dst[f*2+1]=s;}
+   return frames*2;
+  }
+  if(inCh==2 && outCh==1){
+   for(int f=0;f<frames;f++)dst[f]=0.5f*(dst[f*2]+dst[f*2+1]);
+   return frames;
+  }
+  return frames*inCh;
+ }
+
+ /**
+  * Native Bit-Exact Lossless Playback Loop (WAV 16/24/32-bit, pure-C RFC 9639 16/24-bit FLAC, DSD64/128 DoP v1.1 & 128-tap+BW4 PCM).
+  * Returns false before prepare if an unsupported non-DSD stream should fall back seamlessly to MediaCodec.
+  */
+ private boolean runNativeLoop(NativeLosslessDecoder dec,UsbDacDriver.Session uac)throws Exception{
+  AudioTrack builtTrack=null;
+  try{
+   final UsbExclusive.SourceSpec spec=dec.spec;
+   durationMs=dec.durationMs;
+   final boolean useUac=(uac!=null && uac.healthy());
+   HiFiDsp.Config initCfg=dspConfig;HiFiDsp.AdvParams initAdv=advParams;
+   boolean wantBitPerfect=!UsbExclusive.earCareEnabled(app) && (HiFiDsp.isAbBypass() || ((initCfg==null || initCfg.isBitPerfectBypass()) && (initAdv==null || !initAdv.hasActiveProcess(initCfg==null?0:initCfg.convolver))));
+   boolean dopHwVolOk=useUac && (uac.hardwareVolumeActive() || UsbExclusive.uacVolume(app)==100);
+   boolean dopEligible=dec.isDsd() && useUac && UsbExclusive.dsdDopEnabled(app) && wantBitPerfect && dopHwVolOk
+    && (uac.sampleRate==dec.dopCarrierRate())
+    && (uac.encoding==AudioFormat.ENCODING_PCM_24BIT_PACKED || uac.encoding==AudioFormat.ENCODING_PCM_32BIT);
+
+   // Path A: True DSD64/128 DoP v1.1 Bit-Exact Hardware Passthrough (0x05/0xFA markers, zero DSP/volume/resampling)
+   if(dopEligible){
+    dopActive=true;
+    outSampleRate=uac.sampleRate;
+    uac.setPlaying(false);uac.flush();
+    String dopNote=(dec.dsdBitRate>=5644800?"DSD128":"DSD64")+" DoP v1.1 硬件直通 · "+uac.profile.bitResolution+"bit 源码零改动";
+    if(specCallback!=null){final UsbExclusive.SourceSpec s=spec;final String n=dopNote;main.post(()->{if(!released)specCallback.onSpec(s,n);});}
+    int frameBytes=(uac.encoding==AudioFormat.ENCODING_PCM_32BIT?4:3)*2;
+    byte[] dopBuf=new byte[1024*frameBytes];
+    int dopOff=0,dopLen=0;
+    boolean outputEnd=false,completionSent=false;
+    long drainDeadline=0L,drainTailUntilMs=0L;
+    prepared=true;
+    main.post(()->{if(!released)listener.prepared();});
+    while(!released){
+     if(!uac.healthy())throw new IllegalStateException("USB DAC disconnected");
+     int seekTarget;
+     synchronized(lock){seekTarget=pendingSeek;if(seekTarget>=0)pendingSeek=-1;}
+     if(seekTarget>=0){
+      uac.setPlaying(false);uac.flush();
+      writtenFrames=0;trackFrameOrigin=0;anchorMs=seekTarget;
+      dec.seekToMs(seekTarget);dopOff=0;dopLen=0;outputEnd=false;completionSent=false;drainDeadline=0L;drainTailUntilMs=0L;
+      if(wantPlay)uac.setPlaying(true);
+      main.post(()->{if(!released)listener.seekCompleted();});
+      continue;
+     }
+     if(!wantPlay){
+      uac.setPlaying(false);
+      synchronized(lock){if(!released && !wantPlay && pendingSeek<0)try{lock.wait(50);}catch(InterruptedException ignored){}}
+      continue;
+     }
+     uac.setPlaying(true);
+     if(dopOff<dopLen){
+      int remFrames=(dopLen-dopOff)/frameBytes;
+      int wf=uac.writeFrames(dopBuf,dopOff,remFrames);
+      if(wf<0)throw new IllegalStateException("USB DoP write error");
+      if(wf>0){dopOff+=wf*frameBytes;writtenFrames+=wf;if(dopOff>=dopLen){dopOff=0;dopLen=0;}}
+      else{synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(8);}catch(InterruptedException ignored){}}}
+      continue;
+     }
+     if(outputEnd){
+      long now=SystemClock.elapsedRealtime();
+      long remFrames=Math.max((long)uac.bufferedFrames(),Math.max(0L,writtenFrames-uac.playedFrames()));
+      if(drainDeadline==0L)drainDeadline=now+computeDrainWaitMs(remFrames,outSampleRate,1800);
+      boolean hwEmpty=(uac.bufferedFrames()==0 && uac.playedFrames()>=writtenFrames);
+      if(hwEmpty && drainTailUntilMs==0L)drainTailUntilMs=now+150L;
+      if((hwEmpty && now>=drainTailUntilMs) || now>=drainDeadline){
+       if(!completionSent){
+        completionSent=true;wantPlay=false;uac.setPlaying(false);
+        main.post(()->{if(!released)listener.completed();});
+       }
+      }else{synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(15);}catch(InterruptedException ignored){}}}
+      continue;
+     }
+     int got=dec.readDopBytes(dopBuf,1024,uac.encoding);
+     if(got<=0){outputEnd=true;drainDeadline=0L;drainTailUntilMs=0L;}
+     else{dopOff=0;dopLen=got*frameBytes;}
+    }
+    return true;
+   }
+
+   // Path B: Native Bit-Exact Float PCM (WAV 16/24/32-bit, pure-C RFC 9639 16/24-bit FLAC, DSD 128-tap+BW4 -> 88.2/176.4kHz)
+   final int inRate=dec.pcmSampleRate;
+   final int inChannels=dec.channels;
+   final int osMode=UsbExclusive.oversampleMode(app);
+   final int fltMode=UsbExclusive.filterMode(app);
+   int preCh=useUac?uac.channels:targetChannels(inChannels);
+   float[] decoded=new float[Math.max(32768,16384*preCh)];
+   int decLim=decodeNativeSamples(dec,decoded,preCh);
+   if(decLim<=0){
+    if(dec.isDsd())throw new IllegalStateException("empty DSD stream");
+    return false; // graceful pre-prepare fallback to MediaCodec for exotic FLAC/WAV variants
+   }
+   if(released)return true;
+
+   int outCh,outEnc;
+   if(useUac){
+    outCh=uac.channels;outSampleRate=uac.sampleRate;outEnc=uac.encoding;
+    uac.setPlaying(false);uac.flush();
+   }else{
+    uacSession=null;uac=null;
+    outCh=targetChannels(inChannels);
+    int wantTrackRate=(osMode>0 && !(usbTarget!=null && usbTarget.bitPerfect()))?UsbDacDriver.desiredOutputRate(inRate,osMode):inRate;
+    AudioTrack tAttempt=null;
+    if(wantTrackRate!=inRate){
+     try{tAttempt=buildAudioTrack(wantTrackRate,outCh);outSampleRate=wantTrackRate;}catch(RuntimeException ignored){tAttempt=null;}
+    }
+    if(tAttempt==null){tAttempt=buildAudioTrack(inRate,outCh);outSampleRate=inRate;}
+    builtTrack=tAttempt;track=builtTrack;
+    outEnc=builtTrack.getAudioFormat();
+    headZero=builtTrack.getPlaybackHeadPosition()&0xffffffffL;
+   }
+
+   boolean lossless16=spec.lossless && spec.bitDepth==16;
+   String fltTag=fltMode==UsbExclusive.FILTER_MIN_PHASE?"最小相位 96-Tap":"线性相位 96-Tap";
+   String osTag=inRate==outSampleRate?"零重采样":(outSampleRate%inRate==0?((outSampleRate/inRate)+"x 升频 · "+fltTag):(fltTag+" 重采样"));
+   String decTag=dec.isDsd()?((dec.dsdBitRate>=5644800?"DSD128→176.4kHz":"DSD64→88.2kHz")+" 128阶+BW4 硬解"):(dec.format==NativeLosslessDecoder.FMT_FLAC?("纯C无损硬解 "+dec.bitDepth+"bit"):("原生WAV "+dec.bitDepth+"bit"));
+   String note=decTag+" · "+(useUac?(uac.profile.bitResolution+"bit USB直驱 · "+osTag):(UsbExclusive.encodingName(outEnc)+(inRate!=outSampleRate?(" · "+osTag):"")));
+   if(specCallback!=null){final UsbExclusive.SourceSpec s=spec;final String n=note;main.post(()->{if(!released)specCallback.onSpec(s,n);});}
+
+   ResamplerState rsState=new ResamplerState();float[] nsState=new float[Math.max(2,outCh)*5];
+   float[] pending;int floatOff=0,floatLim;
+   if(inRate!=outSampleRate){
+    int est=(int)((long)(decLim/outCh+RS_TAPS)*outSampleRate/inRate+64)*outCh;
+    pending=new float[Math.max(16384,est)];
+    floatLim=resampleStream(decoded,decLim,outCh,inRate,outSampleRate,fltMode,rsState,false,pending);
+   }else{
+    pending=decoded;floatLim=decLim;
+   }
+   int rampTotal=Math.max(1,outSampleRate*6/1000),rampPos=0;
+   if(floatLim>0)rampPos=applyRamp(pending,floatLim/outCh,outCh,0,rampTotal);
+
+   float[] scaleScratch=new float[outCh*2048];
+   int dspDone=0,packedOff=0,packedLen=0,packedBps=0;
+   byte[] byteBuf=(!useUac && outEnc==AudioFormat.ENCODING_PCM_FLOAT)?null:new byte[Math.max(16384,pending.length*4)];
+   int[] rngHolder={ditherState};long drainDeadline=0L,drainTailUntilMs=0L,lastVolPollMs=0L;
+   boolean outputEnd=false,completionSent=false,rsFlushed=false,tailFlushed=false;
+   AudioManager sysAm=(AudioManager)app.getSystemService(Context.AUDIO_SERVICE);
+   String initKey=(trackKey!=null && !trackKey.isEmpty())?trackKey:uri;
+   boolean initAdvOn=initAdv!=null && initAdv.hasActiveProcess(initCfg==null?0:initCfg.convolver);
+   boolean initRunDsp=!HiFiDsp.isAbBypass() && !(!useUac && speakerSafeActive) && (initAdvOn || (initCfg!=null && !initCfg.isBitPerfectBypass()) || (!useUac && btOutputActive));
+   boolean initLim=configHasLimiter(initRunDsp,initCfg,initAdv);
+   boolean lastHasLimiter=initLim;
+   r128.beginTrack(initKey,LoudnessEngine.load(app,initKey),outSampleRate,initLim,false);
+   prepared=true;
+   main.post(()->{if(!released)listener.prepared();});
+
+   while(!released){
+    if(useUac && !uac.healthy())throw new IllegalStateException("USB DAC disconnected");
+    int seekTarget;
+    synchronized(lock){seekTarget=pendingSeek;if(seekTarget>=0)pendingSeek=-1;}
+    if(seekTarget>=0){
+     if(useUac){uac.setPlaying(false);uac.flush();}
+     else{if(builtTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)builtTrack.pause();builtTrack.flush();headZero=builtTrack.getPlaybackHeadPosition()&0xffffffffL;}
+     writtenFrames=0;trackFrameOrigin=0;anchorMs=seekTarget;rsState.reset();Arrays.fill(nsState,0f);dsp.reset();liveAnalysis.reset();
+     floatOff=0;floatLim=0;dspDone=0;packedOff=0;packedLen=0;packedBps=0;outputEnd=false;completionSent=false;rsFlushed=false;tailFlushed=false;
+     drainDeadline=0L;drainTailUntilMs=0L;
+     rampTotal=Math.max(1,outSampleRate*(seekTarget>0?18:6)/1000);rampPos=0;
+     dec.seekToMs(seekTarget);
+     if(wantPlay){if(useUac)uac.setPlaying(true);else builtTrack.play();}
+     main.post(()->{if(!released)listener.seekCompleted();});
+     continue;
+    }
+    if(!wantPlay){
+     drainDeadline=0L;drainTailUntilMs=0L;
+     if(useUac)uac.setPlaying(false);
+     else if(!fadingPause && builtTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)builtTrack.pause();
+     synchronized(lock){if(!released && !wantPlay && pendingSeek<0)try{lock.wait(50);}catch(InterruptedException ignored){}}
+     continue;
+    }
+    if(useUac)uac.setPlaying(true);
+    else if(builtTrack.getPlayState()!=AudioTrack.PLAYSTATE_PLAYING)builtTrack.play();
+
+    if(floatOff<floatLim){
+     int avail=floatLim-floatOff,chunkFrames=Math.min(avail/outCh,2048);
+     if(chunkFrames<=0){floatOff=floatLim;packedOff=0;packedLen=0;packedBps=0;continue;}
+     int chunk=chunkFrames*outCh;
+     HiFiDsp.Config cfg=dspConfig;HiFiDsp.AdvParams adv=advParams;boolean btAuto=!useUac && btOutputActive;
+     boolean abBypass=HiFiDsp.isAbBypass();
+     boolean spkSafe=!useUac && speakerSafeActive;
+     boolean forceBypass=abBypass || spkSafe;
+     boolean earCareOn=!forceBypass && UsbExclusive.earCareEnabled(app);
+     boolean advOn=adv!=null && adv.hasActiveProcess(cfg==null?0:cfg.convolver);
+     boolean runDsp=!forceBypass && (earCareOn || advOn || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+     boolean callDsp=runDsp || dsp.needsBypassProcess();
+     lowBitrateActive=false;
+     boolean hasLimiter=earCareOn || configHasLimiter(runDsp,cfg,adv);
+     if(hasLimiter!=lastHasLimiter){lastHasLimiter=hasLimiter;r128.refreshLimiterMode(hasLimiter);}
+     boolean r128On=UsbExclusive.loudnessMatch(app) && !abBypass && !(cfg!=null && cfg.isBitPerfectBypass() && !advOn && !btAuto);
+     r128Applied=r128On;
+     if(!useUac && (earCareOn || (cfg!=null && cfg.nightLoudness)) && sysAm!=null){
+      long nowMs=SystemClock.elapsedRealtime();
+      if(nowMs-lastVolPollMs>1200L){
+       lastVolPollMs=nowMs;
+       try{int mv=sysAm.getStreamMaxVolume(AudioManager.STREAM_MUSIC);if(mv>0)listeningVolLevel=(float)sysAm.getStreamVolume(AudioManager.STREAM_MUSIC)/mv;}catch(Exception ignored){}
+      }
+     }
+     float curVolLvl=listeningVolLevel;
+     int abVer=HiFiDsp.abVersion();
+     if(abVer!=lastSeenAbVer){lastSeenAbVer=abVer;dspInteractiveUntilMs=SystemClock.elapsedRealtime()+15000L;}
+     boolean interactiveDsp=SystemClock.elapsedRealtime()<dspInteractiveUntilMs;
+     if(useUac){
+      if(interactiveDsp && uac.bufferedFrames()>Math.max(2048,outSampleRate/7)){
+       synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(12);}catch(InterruptedException ignored){}}
+       continue;
+      }
+      if(packedLen==0){
+       int wantDspEnd=floatOff+chunk;
+       if(dspDone<wantDspEnd){
+        r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv);
+        else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
+        sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
+        if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
+        dspDone=wantDspEnd;
+       }
+       float scale=uacGain*focusGain*sleepGain;
+       boolean needDither=callDsp || r128On || inRate!=outSampleRate || scale<0.9999f || rampPos<rampTotal || (outEnc==AudioFormat.ENCODING_PCM_16BIT && !lossless16);
+       if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
+       packedLen=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,scale,needDither,rngHolder,nsState,byteBuf,outSampleRate);
+       packedOff=0;packedBps=packedLen/chunk;
+      }
+      int frameBytes=packedBps*outCh;
+      int remFrames=(packedLen-packedOff)/frameBytes;
+      int wf=uac.writeFrames(byteBuf,packedOff,remFrames);
+      if(wf<0)throw new IllegalStateException("USB write error");
+      if(wf>0){
+       packedOff+=wf*frameBytes;floatOff+=wf*outCh;writtenFrames+=wf;
+       if(packedOff>=packedLen){packedOff=0;packedLen=0;packedBps=0;}
+      }else{synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(8);}catch(InterruptedException ignored){}}}
+     }else{
+      if(interactiveDsp && writtenFrames-playedFrames(builtTrack)>Math.max(2048,outSampleRate/7)){
+       synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(12);}catch(InterruptedException ignored){}}
+       continue;
+      }
+      int framesDone=0;
+      float swScale=usbBitPerfect?sleepGain:1f;
+      if(outEnc==AudioFormat.ENCODING_PCM_FLOAT){
+       int wantDspEnd=floatOff+chunk;
+       if(dspDone<wantDspEnd){
+        r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv);
+        else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
+        sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
+        if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
+        dspDone=wantDspEnd;
+       }
+       float[] srcBuf=pending;int srcOff=floatOff;
+       if(swScale<0.9999f){
+        if(scaleScratch.length<chunk)scaleScratch=new float[chunk];
+        for(int i=0;i<chunk;i++)scaleScratch[i]=clampUnit(pending[floatOff+i]*swScale);
+        srcBuf=scaleScratch;srcOff=0;
+       }
+       int ws=builtTrack.write(srcBuf,srcOff,chunk,AudioTrack.WRITE_NON_BLOCKING);
+       if(ws>0)framesDone=ws/outCh;
+      }else{
+       if(packedLen==0){
+        int wantDspEnd=floatOff+chunk;
+        if(dspDone<wantDspEnd){
+         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
+         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv);
+         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
+         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
+         if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
+         dspDone=wantDspEnd;
+        }
+        boolean needDither=callDsp || r128On || inRate!=outSampleRate || swScale<0.9999f || (outEnc==AudioFormat.ENCODING_PCM_16BIT && (!lossless16 || (!usbBitPerfect && focusGain<0.9999f) || rampPos<rampTotal));
+        if(byteBuf.length<chunk*4)byteBuf=new byte[chunk*4];
+        packedLen=packPcmShaped(pending,floatOff,chunk,outCh,outEnc,swScale,needDither,rngHolder,nsState,byteBuf,outSampleRate);
+        packedOff=0;packedBps=packedLen/chunk;
+       }
+       int frameBytes=packedBps*outCh;
+       int wb=builtTrack.write(byteBuf,packedOff,packedLen-packedOff,AudioTrack.WRITE_NON_BLOCKING);
+       if(wb>0){
+        framesDone=wb/frameBytes;
+        packedOff+=framesDone*frameBytes;
+        if(packedOff>=packedLen){packedOff=0;packedLen=0;packedBps=0;}
+       }
+      }
+      if(framesDone>0){floatOff+=framesDone*outCh;writtenFrames+=framesDone;}
+      else{synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(10);}catch(InterruptedException ignored){}}}
+     }
+     continue;
+    }
+
+    if(outputEnd){
+     if(!rsFlushed){
+      rsFlushed=true;
+      if(inRate!=outSampleRate && rsState.hasPending()){
+       int need=(int)((long)(rsState.tailFrames+RS_TAPS)*outSampleRate/Math.max(1,inRate)+64)*outCh;
+       if(pending==decoded || pending.length<need)pending=new float[Math.max(4096,need)];
+       int got=resampleStream(null,0,outCh,inRate,outSampleRate,fltMode,rsState,true,pending);
+       if(got>0){floatOff=0;floatLim=got;dspDone=0;packedOff=0;packedLen=0;packedBps=0;continue;}
+      }
+     }
+     if(!tailFlushed){
+      tailFlushed=true;
+      HiFiDsp.Config cfg=dspConfig;HiFiDsp.AdvParams adv=advParams;boolean btAuto=!useUac && btOutputActive;
+      boolean spkSafe=!useUac && speakerSafeActive;
+      boolean fdnOn=!HiFiDsp.isAbBypass() && !spkSafe && adv!=null && HallFdnEngine.resolveEffectiveMode(adv.hallFdnMode,cfg==null?0:cfg.convolver)>0;
+      boolean hasDsp=!HiFiDsp.isAbBypass() && !spkSafe && (fdnOn || (adv!=null && adv.hasActiveProcess(cfg==null?0:cfg.convolver)) || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+      int tailFrames=hasDsp?Math.max(Convolver.BLOCK+384,dsp.latencyFrames()+128):0;
+      if(fdnOn)tailFrames=Math.max(tailFrames,Math.min(outSampleRate,outSampleRate*3/4));
+      if(!useUac && btOutputActive)tailFrames=Math.max(tailFrames,Math.min(16384,Math.max(1024,outSampleRate/4)));
+      if(tailFrames>0 && outCh>0){
+       int need=tailFrames*outCh;
+       if(pending.length<need)pending=new float[need];
+       Arrays.fill(pending,0,need,0f);
+       floatOff=0;floatLim=need;dspDone=0;packedOff=0;packedLen=0;packedBps=0;
+       continue;
+      }
+     }
+     long now=SystemClock.elapsedRealtime();
+     long remFrames=useUac
+      ?Math.max((long)uac.bufferedFrames(),Math.max(0L,writtenFrames-uac.playedFrames()))
+      :Math.max(0L,writtenFrames-playedFrames(builtTrack));
+     if(drainDeadline==0L){
+      int extraMs=useUac?1800:(btOutputActive?1600:1200);
+      drainDeadline=now+computeDrainWaitMs(remFrames,outSampleRate,extraMs);
+     }
+     boolean hwEmpty=useUac?(uac.bufferedFrames()==0 && uac.playedFrames()>=writtenFrames):(playedFrames(builtTrack)>=writtenFrames);
+     if(hwEmpty && drainTailUntilMs==0L)drainTailUntilMs=now+(useUac?150L:(btOutputActive?220L:60L));
+     if((hwEmpty && now>=drainTailUntilMs) || now>=drainDeadline){
+      if(!completionSent){
+       r128.saveIfReady(app);
+       completionSent=true;wantPlay=false;
+       if(useUac)uac.setPlaying(false);else builtTrack.pause();
+       main.post(()->{if(!released)listener.completed();});
+      }
+     }else{synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(15);}catch(InterruptedException ignored){}}}
+     continue;
+    }
+
+    int gotSamples=decodeNativeSamples(dec,decoded,outCh);
+    floatOff=0;dspDone=0;packedOff=0;packedLen=0;packedBps=0;
+    if(gotSamples<=0){
+     outputEnd=true;floatLim=0;drainDeadline=0L;drainTailUntilMs=0L;
+    }else{
+     if(inRate!=outSampleRate){
+      int need=(int)((long)(gotSamples/outCh+RS_TAPS)*outSampleRate/inRate+64)*outCh;
+      if(pending==decoded || pending.length<need)pending=new float[Math.max(16384,need)];
+      floatLim=resampleStream(decoded,gotSamples,outCh,inRate,outSampleRate,fltMode,rsState,false,pending);
+     }else{
+      pending=decoded;floatLim=gotSamples;
+     }
+     if(floatLim>0)rampPos=applyRamp(pending,floatLim/outCh,outCh,rampPos,rampTotal);
+    }
+   }
+   ditherState=rngHolder[0];
+   return true;
+  }finally{
+   dopActive=false;
+   if(builtTrack!=null){try{builtTrack.pause();}catch(Exception ignored){}try{builtTrack.flush();}catch(Exception ignored){}try{builtTrack.release();}catch(Exception ignored){}}
+   dec.close();
   }
  }
 

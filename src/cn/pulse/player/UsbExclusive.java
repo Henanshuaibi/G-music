@@ -68,6 +68,56 @@ public final class UsbExclusive {
  }
  public static String earCareCapLabel(int cap){return cap>=100?"不限":(cap+"%");}
 
+ /** v1.50 声学架构进阶参数：16路 FDN 厅堂 / KEMAR 真双耳 HRTF / 反削波微动态重建 / 纯C无损硬解 / DSD DoP v1.1 */
+ public static int hallFdnMode(Context c){
+  int v=c==null?HallFdnEngine.MODE_AUTO:c.getSharedPreferences("playback",0).getInt("hallFdnMode",HallFdnEngine.MODE_AUTO);
+  return Math.max(HallFdnEngine.MODE_AUTO,Math.min(HallFdnEngine.MODE_CATHEDRAL,v));
+ }
+ public static void setHallFdnMode(Context c,int m){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("hallFdnMode",Math.max(HallFdnEngine.MODE_AUTO,Math.min(HallFdnEngine.MODE_CATHEDRAL,m))).apply();
+ }
+ public static int hrtfMode(Context c){
+  int v=c==null?HrtfEngine.MODE_OFF:c.getSharedPreferences("playback",0).getInt("hrtfMode",HrtfEngine.MODE_OFF);
+  return Math.max(HrtfEngine.MODE_OFF,Math.min(HrtfEngine.MODE_WIDE_40,v));
+ }
+ public static void setHrtfMode(Context c,int m){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("hrtfMode",Math.max(HrtfEngine.MODE_OFF,Math.min(HrtfEngine.MODE_WIDE_40,m))).apply();
+ }
+ public static int hrtfHeadScale(Context c){
+  return HrtfEngine.clampHeadScale(c==null?100:c.getSharedPreferences("playback",0).getInt("hrtfHeadScale",100));
+ }
+ public static void setHrtfHeadScale(Context c,int pct){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("hrtfHeadScale",HrtfEngine.clampHeadScale(pct)).apply();
+ }
+ public static int hrtfPinnaDepth(Context c){
+  return HrtfEngine.clampPinnaDepth(c==null?100:c.getSharedPreferences("playback",0).getInt("hrtfPinnaDepth",100));
+ }
+ public static void setHrtfPinnaDepth(Context c,int pct){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("hrtfPinnaDepth",HrtfEngine.clampPinnaDepth(pct)).apply();
+ }
+ public static int dynRestoreMode(Context c){
+  int v=c==null?DynamicRestorer.MODE_OFF:c.getSharedPreferences("playback",0).getInt("dynRestoreMode",DynamicRestorer.MODE_OFF);
+  return Math.max(DynamicRestorer.MODE_OFF,Math.min(DynamicRestorer.MODE_STRONG,v));
+ }
+ public static void setDynRestoreMode(Context c,int m){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("dynRestoreMode",Math.max(DynamicRestorer.MODE_OFF,Math.min(DynamicRestorer.MODE_STRONG,m))).apply();
+ }
+ public static boolean nativeLosslessDecode(Context c){
+  return c==null || c.getSharedPreferences("playback",0).getBoolean("nativeLosslessDecode",true);
+ }
+ public static void setNativeLosslessDecode(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("nativeLosslessDecode",on).apply();
+ }
+ public static boolean dsdDopEnabled(Context c){
+  return c==null || c.getSharedPreferences("playback",0).getBoolean("dsdDopEnabled",true);
+ }
+ public static void setDsdDopEnabled(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("dsdDopEnabled",on).apply();
+ }
+ public static HiFiDsp.AdvParams loadAdvParams(Context c){
+  return new HiFiDsp.AdvParams(hallFdnMode(c),hrtfMode(c),hrtfHeadScale(c),hrtfPinnaDepth(c),dynRestoreMode(c));
+ }
+
  /** Continuous headphone listening exposure tracker (WHO 60/60 rule: resets automatically after >=5 min rest). */
  public static final class EarCareTracker {
   public static final long REST_RESET_MS=5L*60_000L;
@@ -140,7 +190,10 @@ public final class UsbExclusive {
   }
   public String badge(){
    StringBuilder b=new StringBuilder();if(!codec.isEmpty())b.append(codec);
-   if(sampleRate>0){if(b.length()>0)b.append(' ');b.append(rateName(sampleRate));if(bitDepth>0)b.append('/').append(bitDepth).append("bit");}
+   if(codec.startsWith("DSD")){
+    if(b.length()>0)b.append(' ');
+    b.append(codec.contains("128")?"5.6MHz/1bit":"2.8MHz/1bit");
+   }else if(sampleRate>0){if(b.length()>0)b.append(' ');b.append(rateName(sampleRate));if(bitDepth>0)b.append('/').append(bitDepth).append("bit");}
    if(!lossless && bitrateKbps>0){if(b.length()>0)b.append(" · ");b.append(bitrateKbps).append("k");}
    return b.toString();
   }
@@ -148,8 +201,12 @@ public final class UsbExclusive {
    if(codec.isEmpty() && sampleRate<=0)return "等待载入歌曲";
    StringBuilder b=new StringBuilder();
    if(!codec.isEmpty())b.append(codec).append(lossless?" 无损":"");
-   if(sampleRate>0){if(b.length()>0)b.append(" · ");b.append(rateName(sampleRate));}
-   if(bitDepth>0)b.append(" / ").append(bitDepth).append("bit");
+   if(codec.startsWith("DSD")){
+    b.append(" · ").append(codec.contains("128")?"5.64MHz / 1bit":"2.82MHz / 1bit");
+   }else{
+    if(sampleRate>0){if(b.length()>0)b.append(" · ");b.append(rateName(sampleRate));}
+    if(bitDepth>0)b.append(" / ").append(bitDepth).append("bit");
+   }
    if(channels==2)b.append(" / 立体声");else if(channels==1)b.append(" / 单声道");else if(channels>2)b.append(" / ").append(channels).append("声道");
    if(bitrateKbps>0)b.append(" · ").append(bitrateKbps).append("kbps");
    return b.toString();
@@ -209,9 +266,38 @@ public final class UsbExclusive {
  static String rateName(int rate){return (rate%1000==0?String.valueOf(rate/1000):String.format(Locale.US,"%.1f",rate/1000f))+"kHz";}
  static String formatName(int rate,int encoding,int channels){return rateName(rate)+" / "+encodingName(encoding)+(channels==2?" / 立体声":channels>0?" / "+channels+"声道":"");}
 
- /** Parses FLAC STREAMINFO (skipping ID3v2 if within buffer) or WAV fmt chunk from header bytes. */
+ /** Parses FLAC STREAMINFO (skipping ID3v2 if within buffer), WAV fmt, or DSF/DFF DSD header bytes. */
  static SourceSpec parseHeader(byte[] b,int len){
   if(b==null || len<12)return null;
+  if(len>=76 && b[0]=='D' && b[1]=='S' && b[2]=='D' && b[3]==' ' && b[28]=='f' && b[29]=='m' && b[30]=='t' && b[31]==' '){
+   int ch=(b[52]&255)|((b[53]&255)<<8)|((b[54]&255)<<16)|((b[55]&255)<<24);
+   int dsdRate=(b[56]&255)|((b[57]&255)<<8)|((b[58]&255)<<16)|((b[59]&255)<<24);
+   if(ch==2 && (dsdRate==2822400 || dsdRate==5644800)){
+    return new SourceSpec(dsdRate>=5644800?"DSD128":"DSD64",dsdRate/32,1,2,dsdRate*2/1000,true);
+   }
+  }
+  if(len>=32 && b[0]=='F' && b[1]=='R' && b[2]=='M' && b[3]=='8' && b[12]=='D' && b[13]=='S' && b[14]=='D' && b[15]==' '){
+   // Scan PROP/FS for DFF DSD rate
+   int p=16;
+   while(p+12<=len){
+    long csz=(((long)(b[p+4]&255))<<56)|(((long)(b[p+5]&255))<<48)|(((long)(b[p+6]&255))<<40)|(((long)(b[p+7]&255))<<32)|(((long)(b[p+8]&255))<<24)|(((long)(b[p+9]&255))<<16)|(((long)(b[p+10]&255))<<8)|(b[p+11]&255);
+    if(b[p]=='P' && b[p+1]=='R' && b[p+2]=='O' && b[p+3]=='P'){
+     int sub=p+16,end=(int)Math.min(len,p+12+csz);
+     while(sub+16<=end){
+      long ssz=(((long)(b[sub+8]&255))<<24)|(((long)(b[sub+9]&255))<<16)|(((long)(b[sub+10]&255))<<8)|(b[sub+11]&255);
+      if(b[sub]=='F' && b[sub+1]=='S' && b[sub+2]==' ' && b[sub+3]==' ' && sub+16<=end){
+       int dsdRate=((b[sub+12]&255)<<24)|((b[sub+13]&255)<<16)|((b[sub+14]&255)<<8)|(b[sub+15]&255);
+       if(dsdRate==2822400 || dsdRate==5644800)return new SourceSpec(dsdRate>=5644800?"DSD128":"DSD64",dsdRate/32,1,2,dsdRate*2/1000,true);
+      }
+      if(ssz<0 || sub+12+ssz>end)break;
+      sub+=(int)(12+ssz+(ssz&1L));
+     }
+     break;
+    }
+    if(csz<0 || p+12+csz>len)break;
+    p+=(int)(12+csz+(csz&1L));
+   }
+  }
   int off=id3Skip(b,len);
   if(off>=0 && off+42<=len && b[off]=='f' && b[off+1]=='L' && b[off+2]=='a' && b[off+3]=='C')return parseFlacBlocks(b,off+4,len);
   if(b[0]=='R' && b[1]=='I' && b[2]=='F' && b[3]=='F' && b[8]=='W' && b[9]=='A' && b[10]=='V' && b[11]=='E'){
@@ -298,7 +384,12 @@ public final class UsbExclusive {
   MediaExtractor ex=new MediaExtractor();MediaDataSource http=null;
   try{
    if(source.startsWith("content:") && context!=null)ex.setDataSource(context,Uri.parse(source),headers);
-   else if(source.startsWith("https://")){HttpAudioSource hs=new HttpAudioSource(source,headers);hs.setDisableFullPreload(true);http=hs;ex.setDataSource(http);}
+   else if(source.startsWith("https://") || source.startsWith("http://")){
+    HttpAudioSource hs=new HttpAudioSource(source,headers);hs.setDisableFullPreload(true);http=hs;
+    byte[] head=new byte[512];int hn=hs.readAt(0,head,0,head.length);
+    if(hn>=16){SourceSpec h=parseHeader(head,hn);if(h!=null && h.sampleRate>0 && h.bitDepth>0)return h;}
+    ex.setDataSource(http);
+   }
    else if(source.startsWith("/"))ex.setDataSource(source);
    else ex.setDataSource(source,headers);
    for(int i=0;i<ex.getTrackCount();i++){MediaFormat f=ex.getTrackFormat(i);String mime=f.getString(MediaFormat.KEY_MIME);if(mime!=null && mime.startsWith("audio/"))return fromMediaFormat(f,header);}
@@ -336,7 +427,15 @@ public final class UsbExclusive {
   String src=currentSpec==null||currentSpec==SourceSpec.UNKNOWN?"等待播放":currentSpec.badge();
   StringBuilder sb=new StringBuilder();
   sb.append(out).append("  ·  ").append(src).append("\n当前听感：").append(modeName);
-  if(earCareEnabled(context) && !spkSafe && !HiFiDsp.isAbBypass())sb.append(" · 护耳");
+  if(!spkSafe && !HiFiDsp.isAbBypass()){
+   int effFdn=HallFdnEngine.resolveEffectiveMode(hallFdnMode(context),dsp.convolver);
+   if(effFdn>HallFdnEngine.MODE_OFF)sb.append(" · ").append(HallFdnEngine.modeLabel(effFdn));
+   int hm=hrtfMode(context);
+   if(hm>HrtfEngine.MODE_OFF)sb.append(" · ").append(HrtfEngine.MODE_SHORT[hm]);
+   int dm=dynRestoreMode(context);
+   if(dm>DynamicRestorer.MODE_OFF)sb.append(" · 反削波");
+   if(earCareEnabled(context))sb.append(" · 护耳");
+  }
   if(telemetry!=null && !telemetry.isEmpty())sb.append("  ·  ").append(telemetry);
   return sb.toString();
  }
@@ -358,6 +457,14 @@ public final class UsbExclusive {
   b.append("【当前音源】").append(currentSpec==null?SourceSpec.UNKNOWN.detail():currentSpec.detail()).append("\n");
   b.append("【B站无损】").append(BiliClient.hasUserSessdata(context)?"已填 SESSDATA（优先直拉 24bit/96kHz Hi-Res FLAC）":"游客模式（多为 128–204k AAC；下方填 SESSDATA 可解锁真无损）").append("\n");
   if(telemetry!=null && !telemetry.isEmpty())b.append("【实时监测】").append(telemetry).append("\n");
+  int fdnU=hallFdnMode(context),effFdn=HallFdnEngine.resolveEffectiveMode(fdnU,dsp.convolver);
+  int hm=hrtfMode(context),dm=dynRestoreMode(context);
+  b.append("【参考架构】")
+   .append("厅堂FDN ").append(effFdn>0?HallFdnEngine.modeLabel(effFdn):(fdnU==HallFdnEngine.MODE_AUTO?"自动待命":"关"))
+   .append(" · HRTF ").append(hm>0?(HrtfEngine.MODE_SHORT[hm]+"(头围"+hrtfHeadScale(context)+"%/耳廓"+hrtfPinnaDepth(context)+"%)"):"关")
+   .append(" · 反削波 ").append(DynamicRestorer.MODE_SHORT[dm])
+   .append(" · 原生硬解 ").append(nativeLosslessDecode(context)?"开":"关")
+   .append(" · DoP ").append(dsdDopEnabled(context)?"开":"关").append("\n");
   b.append("【护耳保护】").append(earCareEnabled(context)?("已开启（3.4k/7.2k 防疲劳 + 防切歌突响 + -2.5dBTP 尖峰护盾 · USB上限 "+earCareCapLabel(earCareMaxUacVol(context))+(earCareRestMinutes(context)>0?" · 连听 "+earCareRestMinutes(context)+" 分钟提醒":"")+"）"):"未开启").append("\n");
   b.append("【解码引擎】").append(uacSession!=null && uacSession.healthy()?"UAC 原生硬件等时直驱 + 64bit 双精度管线":(hires?"Hi-Res 32bit 浮点直出 + 64bit 管线":"系统 MediaPlayer 兼容引擎"));
   if(engineDetail!=null && !engineDetail.isEmpty())b.append("（").append(engineDetail).append("）");

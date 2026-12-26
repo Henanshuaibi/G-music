@@ -1570,6 +1570,191 @@ public final class UsbExclusiveCheck {
   double ln7k5=20.0*Math.log10(dftAmpBh(lnBuf,4096,8192,48000,7500.0)/dftAmpBh(lnBuf,4096,8192,48000,1000.0));
   expect(ln3k<0.8 && ln7k5<-4.0,"v1.46 Mode #12 Late-Night soothing 3k ("+String.format(Locale.US,"%+.1fdB",ln3k)+") & 7.5k ("+String.format(Locale.US,"%+.1fdB",ln7k5)+")");
   System.out.println("PASS: v1.46 Full-Matrix Calibration Suite (BT Anti-Stack + Mermaid Anti-Hollow + Loudness Uniformity + 2x2 Symmetry)");
+
+  // --- v1.50 Reference Acoustic Architecture Suite (ALL 5 Pillars) ---
+  // Pillar 1: 16-Channel Orthogonal Walsh-Hadamard FDN Concert Hall Engine (true 1.90s Vienna RT60, |IACC|<0.14, air absorption)
+  expect(HallFdnEngine.resolveEffectiveMode(HallFdnEngine.MODE_AUTO,Convolver.PRESET_OFF)==HallFdnEngine.MODE_OFF,"v1.50 FDN AUTO stays OFF on pure Bit-Perfect");
+  expect(HallFdnEngine.resolveEffectiveMode(HallFdnEngine.MODE_AUTO,Convolver.PRESET_HALL)==HallFdnEngine.MODE_VIENNA,"v1.50 FDN AUTO engages 1.90s Vienna Golden Hall on Mode #6");
+  HallFdnEngine fdn=new HallFdnEngine();
+  int fdnN=96000; // 2.0s @ 48kHz
+  double[] fdnL=new double[fdnN],fdnR=new double[fdnN];
+  fdnL[0]=1.0;fdnR[0]=0.8;
+  fdn.processStereo(fdnL,fdnR,fdnN,48000,HallFdnEngine.MODE_VIENNA);
+  boolean fdnFinite=true;
+  double eEarly=0,eMid12=0,eLate18=0,fDot=0,fNL=0,fNR=0;
+  for(int i=0;i<fdnN;i++){
+   if(!Double.isFinite(fdnL[i]) || !Double.isFinite(fdnR[i])){fdnFinite=false;break;}
+   double e=fdnL[i]*fdnL[i]+fdnR[i]*fdnR[i];
+   if(i>=4800 && i<14400)eEarly+=e;       // 0.10-0.30s
+   if(i>=57600 && i<62400)eMid12+=e;      // 1.20-1.30s (well beyond 0.34s convolution wall!)
+   if(i>=81600 && i<86400)eLate18+=e;     // 1.70-1.80s
+   if(i>=7200 && i<72000){fDot+=fdnL[i]*fdnR[i];fNL+=fdnL[i]*fdnL[i];fNR+=fdnR[i]*fdnR[i];}
+  }
+  double fdnDb12=10.0*Math.log10(Math.max(1e-12,eMid12)/Math.max(1e-12,eEarly*0.5));
+  double fdnIacc=Math.abs(fDot/Math.sqrt(Math.max(1e-15,fNL*fNR)));
+  expect(fdnFinite && eMid12>1e-7 && eLate18<eMid12 && fdnDb12>-46.0 && fdnDb12<-10.0,"v1.50 16-ch FDN Vienna sustains true 1.90s velvet decay past 1.2s without blow-up: db12="+String.format(Locale.US,"%.1fdB",fdnDb12));
+  expect(fdnIacc<0.14,"v1.50 16-ch FDN orthogonal L/R readout keeps diffuse tail |IACC|<0.14: "+fdnIacc);
+
+  // Pillar 2: Measured KEMAR / KU100 Diffuse-Field Binaural HRTF Engine (ITD head-size scaling + head-shadow + 7.9kHz pinna notch)
+  double itd80=HrtfEngine.computeItdUs(HrtfEngine.MODE_MONITOR_30,80);
+  double itd100=HrtfEngine.computeItdUs(HrtfEngine.MODE_MONITOR_30,100);
+  double itd125=HrtfEngine.computeItdUs(HrtfEngine.MODE_MONITOR_30,125);
+  double itd40=HrtfEngine.computeItdUs(HrtfEngine.MODE_WIDE_40,100);
+  expect(itd80<itd100 && itd100<itd125 && itd40>itd100,"v1.50 KEMAR Woodworth-Schlosberg ITD scales with head size & azimuth: "+itd80+"/"+itd100+"/"+itd125+"/"+itd40);
+  HrtfEngine hrtf=new HrtfEngine();
+  double[] hImpL=new double[1024],hImpR=new double[1024];
+  hImpL[64]=1.0;
+  hrtf.processStereo(hImpL,hImpR,1024,48000,HrtfEngine.MODE_MONITOR_30,100,100);
+  int hPkL=0,hPkR=0;
+  for(int i=1;i<256;i++){if(Math.abs(hImpL[i])>Math.abs(hImpL[hPkL]))hPkL=i;if(Math.abs(hImpR[i])>Math.abs(hImpR[hPkR]))hPkR=i;}
+  int itdLag=hPkR-hPkL;
+  expect(itdLag>=10 && itdLag<=16,"v1.50 KEMAR contralateral impulse exhibits real ~261us ITD lag at 48kHz: lag="+itdLag+" samples");
+  // Contralateral spherical head-shadow (>4dB darker at 6kHz vs 400Hz) & Ipsilateral 7.9kHz front-azimuth pinna notch
+  hrtf.reset();
+  double[] hSigL=new double[16384],hSigR=new double[16384];
+  for(int f=0;f<16384;f++){
+   hSigL[f]=0.22*(Math.sin(2.0*Math.PI*400.0*f/48000.0)+Math.sin(2.0*Math.PI*1000.0*f/48000.0)+Math.sin(2.0*Math.PI*6000.0*f/48000.0)+Math.sin(2.0*Math.PI*7900.0*f/48000.0));
+   hSigR[f]=0.0;
+  }
+  hrtf.processStereo(hSigL,hSigR,16384,48000,HrtfEngine.MODE_MONITOR_30,100,100);
+  float[] hIntL=new float[16384*2],hIntR=new float[16384*2];
+  for(int f=0;f<16384;f++){hIntL[f*2]=(float)hSigL[f];hIntR[f*2]=(float)hSigR[f];}
+  double ipsi400=dftAmpBh(hIntL,4096,8192,48000,400.0),ipsi1k=dftAmpBh(hIntL,4096,8192,48000,1000.0),ipsi6k=dftAmpBh(hIntL,4096,8192,48000,6000.0),ipsi7k9=dftAmpBh(hIntL,4096,8192,48000,7900.0);
+  double con400=dftAmpBh(hIntR,4096,8192,48000,400.0),con6k=dftAmpBh(hIntR,4096,8192,48000,6000.0);
+  double shadowDb=20.0*Math.log10((con6k/Math.max(1e-9,con400))/(ipsi6k/Math.max(1e-9,ipsi400)));
+  double pinnaNotchDb=20.0*Math.log10(ipsi7k9/Math.max(1e-9,ipsi1k));
+  expect(shadowDb<-4.0 && pinnaNotchDb<-1.5 && pinnaNotchDb>-6.5,"v1.50 KEMAR HRTF head-shadow ("+String.format(Locale.US,"%.1fdB",shadowDb)+") & 7.9kHz pinna notch ("+String.format(Locale.US,"%.1fdB",pinnaNotchDb)+")");
+
+  // Pillar 3: Personalized Ear-Canal Calibration Wizard PEQ builder + AutoEQ round-trip
+  ParametricEq calPeq=EarCalibrationUi.buildPersonalizedPeq(7650,-4.0,4600,-2.5,3.0);
+  expect(calPeq.bands.size()==3 && calPeq.preampDb<=-2.5 && calPeq.bands.get(0).freqHz==58.0 && calPeq.bands.get(1).freqHz==7650.0,"v1.50 EarCalibrationUi builds valid 3-band PEQ with safe negative headroom: preamp="+calPeq.preampDb);
+  ParametricEq calRound=ParametricEq.parseAutoEqText(calPeq.toText(),"CalRound");
+  expect(calRound.bands.size()==3 && Math.abs(calRound.preampDb-calPeq.preampDb)<0.15,"v1.50 Personalized PEQ survives AutoEQ text round-trip losslessly");
+
+  // Pillar 4: Real-Time Cubic-Hermite De-Clipper + 2-Band Crest-Factor-Aware Dynamic Restorer
+  DynamicRestorer dr=new DynamicRestorer();
+  float[] clipped=new float[16384*2];
+  for(int f=0;f<16384;f++){
+   double raw=1.22*Math.sin(2.0*Math.PI*1000.0*f/48000.0);
+   float c=(float)Math.max(-0.995,Math.min(0.995,raw));
+   clipped[f*2]=c;clipped[f*2+1]=c;
+  }
+  double clipH1=dftAmpBh(clipped,4096,8192,48000,1000.0),clipH3=dftAmpBh(clipped,4096,8192,48000,3000.0);
+  double clipThd3Db=20.0*Math.log10(Math.max(1e-9,clipH3)/Math.max(1e-9,clipH1));
+  dr.processInterleaved(clipped,0,16384,2,48000,DynamicRestorer.MODE_STRONG);
+  double healH1=dftAmpBh(clipped,4096,8192,48000,1000.0),healH3=dftAmpBh(clipped,4096,8192,48000,3000.0);
+  double healThd3Db=20.0*Math.log10(Math.max(1e-9,healH3)/Math.max(1e-9,healH1));
+  expect(dr.healedClipCount()>100 && healThd3Db<clipThd3Db-5.0,"v1.50 Cubic-Hermite De-Clipper heals "+dr.healedClipCount()+" clipped peaks & slashes 3rd-order distortion: "+String.format(Locale.US,"%.1f -> %.1f dB",clipThd3Db,healThd3Db));
+  dr.reset();dr.resetTelemetry();
+  float[] cleanSine=new float[8192*2];
+  for(int f=0;f<8192;f++){float s=(float)(0.5*Math.sin(2.0*Math.PI*1000.0*f/48000.0));cleanSine[f*2]=s;cleanSine[f*2+1]=s;}
+  dr.processInterleaved(cleanSine,0,8192,2,48000,DynamicRestorer.MODE_SMART);
+  expect(dr.healedClipCount()==0,"v1.50 De-Clipper has zero false-positive triggers on clean 0.50 sine wave");
+
+  // Pillar 5: Native Bit-Exact 24-bit WAV + DSD64 DSF + DoP v1.1 Markers + 128-tap BW4 Decimation + WebDAV PROPFIND XML
+  // (a) 24-bit / 96 kHz WAV preserves full 24-bit LSB precision
+  int wav24Frames=256;
+  byte[] nativeWav24=new byte[44+wav24Frames*6];
+  java.nio.ByteBuffer wb24=java.nio.ByteBuffer.wrap(nativeWav24).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+  wb24.put("RIFF".getBytes()).putInt(36+wav24Frames*6).put("WAVE".getBytes())
+      .put("fmt ".getBytes()).putInt(16).putShort((short)1).putShort((short)2).putInt(96000).putInt(96000*6).putShort((short)6).putShort((short)24)
+      .put("data".getBytes()).putInt(wav24Frames*6);
+  int[] ref24L=new int[wav24Frames],ref24R=new int[wav24Frames];
+  for(int f=0;f<wav24Frames;f++){
+   int sl=(f==0)?0x400001:((f==1)?-0x3FFFFF:(int)Math.round(5000000.0*Math.sin(2.0*Math.PI*1000.0*f/96000.0)));
+   int sr=-sl;
+   ref24L[f]=sl;ref24R[f]=sr;
+   nativeWav24[44+f*6]=(byte)sl;nativeWav24[44+f*6+1]=(byte)(sl>>8);nativeWav24[44+f*6+2]=(byte)(sl>>16);
+   nativeWav24[44+f*6+3]=(byte)sr;nativeWav24[44+f*6+4]=(byte)(sr>>8);nativeWav24[44+f*6+5]=(byte)(sr>>16);
+  }
+  try(NativeLosslessDecoder wDec=NativeLosslessDecoder.tryOpenSource(new NativeLosslessDecoder.ByteArraySource(nativeWav24),true)){
+   expect(wDec!=null && wDec.format==NativeLosslessDecoder.FMT_WAV && wDec.bitDepth==24 && wDec.pcmSampleRate==96000,"v1.50 NativeLosslessDecoder opens 24-bit/96kHz WAV natively");
+   float[] wOut=new float[wav24Frames*2];
+   int wGot=wDec.readFloatPcm(wOut,wav24Frames);
+   double maxW24Err=0;
+   for(int f=0;f<wav24Frames;f++){
+    maxW24Err=Math.max(maxW24Err,Math.abs(wOut[f*2]-(ref24L[f]/8388608.0f)));
+    maxW24Err=Math.max(maxW24Err,Math.abs(wOut[f*2+1]-(ref24R[f]/8388608.0f)));
+   }
+   expect(wGot==wav24Frames && maxW24Err<2e-7,"v1.50 24-bit WAV preserves full 24-bit LSB bit-exact accuracy: maxErr="+maxW24Err);
+  }
+
+  // (b) DSD64 .dsf (2nd-order Sigma-Delta 1kHz sine) -> header parse + DoP v1.1 (0x05/0xFA) + 128-tap BW4 PCM SNR > 60dB
+  int dsdBlocks=4,dsdBlkBytes=4096,dsdTotalBytes=dsdBlocks*dsdBlkBytes*2;
+  long dsdTotalBits=(long)dsdBlocks*dsdBlkBytes*8L;
+  byte[] dsf=new byte[92+dsdTotalBytes];
+  java.nio.ByteBuffer dsfBb=java.nio.ByteBuffer.wrap(dsf).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+  dsfBb.put("DSD ".getBytes()).putLong(28L).putLong(dsf.length).putLong(0L);
+  dsfBb.put("fmt ".getBytes()).putLong(52L).putInt(1).putInt(0).putInt(2).putInt(2).putInt(2822400).putInt(1).putLong(dsdTotalBits).putInt(dsdBlkBytes).putInt(0);
+  dsfBb.put("data".getBytes()).putLong(12L+dsdTotalBytes);
+  double sdm1=0,sdm2=0;
+  for(int blk=0;blk<dsdBlocks;blk++){
+   int baseL=92+blk*dsdBlkBytes*2,baseR=baseL+dsdBlkBytes;
+   for(int bi=0;bi<dsdBlkBytes;bi++){
+    int byteVal=0;
+    for(int bit=0;bit<8;bit++){
+     long sIdx=((long)blk*dsdBlkBytes+bi)*8L+bit;
+     double x=0.45*Math.sin(2.0*Math.PI*1000.0*sIdx/2822400.0);
+     double y=(sdm2>=0.0)?1.0:-1.0;
+     sdm1+=x-y;sdm2+=sdm1-1.5*y;
+     if(y>0.0)byteVal|=(1<<bit); // LSB-first standard DSF!
+    }
+    dsf[baseL+bi]=(byte)byteVal;
+    dsf[baseR+bi]=(byte)byteVal;
+   }
+  }
+  UsbExclusive.SourceSpec dsfHdr=UsbExclusive.parseHeader(dsf,dsf.length);
+  expect(dsfHdr!=null && "DSD64".equals(dsfHdr.codec) && dsfHdr.bitDepth==1 && dsfHdr.sampleRate==88200,"v1.50 UsbExclusive.parseHeader detects DSD64 .dsf header");
+  byte[] dopL={0x01,(byte)0x80,0x0F,(byte)0xF0};
+  byte[] dopR={0x02,0x40,0x55,(byte)0xAA};
+  byte[] dop24=new byte[12];
+  int[] mTog={0};
+  int dopBytes=NativeLosslessDecoder.packDopStereo(dopL,dopR,2,true,android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED,mTog,dop24);
+  expect(dopBytes==12 && dop24[2]==(byte)0x05 && dop24[5]==(byte)0x05 && dop24[8]==(byte)0xFA && dop24[11]==(byte)0xFA && dop24[1]==(byte)0x80 && dop24[0]==(byte)0x01,"v1.50 DoP v1.1 packs alternating 0x05/0xFA markers & bit-reversed MSB-first payload");
+  try(NativeLosslessDecoder dDec=NativeLosslessDecoder.tryOpenSource(new NativeLosslessDecoder.ByteArraySource(dsf),false)){
+   expect(dDec!=null && dDec.isDsd() && dDec.dopCarrierRate()==176400 && dDec.pcmSampleRate==88200,"v1.50 NativeLosslessDecoder opens DSD64 .dsf with 176.4kHz DoP & 88.2kHz PCM rates");
+   float[] pcmDsd=new float[4096*2];
+   int gotF=0;
+   while(gotF<4096){
+    float[] tmp=new float[1024*2];
+    int g=dDec.readFloatPcm(tmp,Math.min(1024,4096-gotF));
+    if(g<=0)break;
+    System.arraycopy(tmp,0,pcmDsd,gotF*2,g*2);
+    gotF+=g;
+   }
+   double sig1k=dftAmpBh(pcmDsd,1024,2048,88200,1000.0);
+   double noi18k=dftAmpBh(pcmDsd,1024,2048,88200,18000.0);
+   double dsdSnr=20.0*Math.log10(Math.max(1e-9,sig1k)/Math.max(1e-9,noi18k));
+   expect(gotF>=3800 && sig1k>0.40 && dsdSnr>60.0,"v1.50 DSD64->88.2kHz 128-tap+BW4 decimation recovers 1kHz sine cleanly: amp="+String.format(Locale.US,"%.3f",sig1k)+" snr="+String.format(Locale.US,"%.1fdB",dsdSnr));
+  }
+
+  // (c) WebDAV RFC 4918 PROPFIND XML parser (multi-namespace Alist / NAS)
+  String davXml="<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">"
+   +"<D:response><D:href>/dav/HiRes/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>"
+   +"<D:response><D:href>/dav/HiRes/Vienna%20Classics/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>"
+   +"<D:response><D:href>/dav/HiRes/01%20Chopin%20Nocturne.flac</D:href><D:propstat><D:prop><D:getcontentlength>48234496</D:getcontentlength></D:prop></D:propstat></D:response>"
+   +"<D:response><D:href>/dav/HiRes/02%20DSD%20Demo.dsf</D:href><D:propstat><D:prop><D:getcontentlength>182452224</D:getcontentlength></D:prop></D:propstat></D:response>"
+   +"<D:response><D:href>/dav/HiRes/cover.jpg</D:href><D:propstat><D:prop><D:getcontentlength>120000</D:getcontentlength></D:prop></D:propstat></D:response>"
+   +"</D:multistatus>";
+  ArrayList<WebDavClient.Entry> davEntries=WebDavClient.parsePropfindXml(new ByteArrayInputStream(davXml.getBytes("UTF-8")),"http://192.168.1.10:5244/dav/HiRes/");
+  expect(davEntries.size()==3 && davEntries.get(0).directory && "Vienna Classics".equals(davEntries.get(0).name) && !davEntries.get(1).directory && davEntries.get(1).name.endsWith(".flac") && davEntries.get(2).name.endsWith(".dsf"),"v1.50 WebDavClient parses multi-namespace Alist/NAS PROPFIND XML accurately: "+davEntries.size());
+
+  // (d) Full HiFiDsp v1.50 pipeline integration + strict A/B Bit-Perfect bypass guarantee
+  HiFiDsp.AdvParams allV150=new HiFiDsp.AdvParams(HallFdnEngine.MODE_VIENNA,HrtfEngine.MODE_WIDE_40,105,110,DynamicRestorer.MODE_STRONG);
+  float[] fullV150=tone7.clone();
+  auditDsp.reset();
+  auditDsp.process(fullV150,0,fullV150.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,6,null),false,true,1.0f,false,false,true,allV150);
+  double maxV150=0;boolean finV150=true;
+  for(float v:fullV150){if(!Float.isFinite(v))finV150=false;maxV150=Math.max(maxV150,Math.abs(v));}
+  expect(finV150 && maxV150>0.05 && maxV150<=0.78,"v1.50 Full stack (Vienna FDN + KEMAR HRTF + De-Clipper + Ear-Care) stays clip-free & finite: max="+maxV150);
+  float[] abV150={-0.77f,0.41f,0.93f,-0.19f};float[] abV150Copy=abV150.clone();
+  try{
+   HiFiDsp.setAbBypass(true);
+   auditDsp.reset();
+   auditDsp.process(abV150Copy,0,abV150Copy.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,6,null),false,true,1.0f,false,false,true,allV150);
+  }finally{HiFiDsp.setAbBypass(false);}
+  for(int i=0;i<abV150.length;i++)expect(Float.floatToRawIntBits(abV150Copy[i])==Float.floatToRawIntBits(abV150[i]),"v1.50 A/B bypass remains 100% bit-identical with FDN+HRTF+De-Clipper+Ear-Care all enabled");
+  System.out.println("PASS: v1.50 Reference Acoustic Architecture Suite (16-ch FDN + KEMAR HRTF + Ear Calib + De-Clipper + 24b WAV/DSD DoP + WebDAV)");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;
