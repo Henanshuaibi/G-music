@@ -273,7 +273,7 @@ public final class HiFiDsp {
    // Row 2: Spatial Soundstage
    case 5:
     // 近场监听：真 2x2 HRTF 录音棚桌面音箱外化（零压缩、零瞬态泵浦，精准平衡监听）
-    return new Config(iemEq,0,iemEq==1?-1:0,1,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_STUDIO,0,0,true,0,0,1,100);
+    return new Config(iemEq,0,iemEq==1?-1:0,0,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_STUDIO,0,0,true,0,0,1,100);
    case 6:
     // 维也纳厅：260ms 清澈丝绒交响厅堂 2x2 声场（清 200Hz 混响浑浊，保留大动态）
     return new Config(iemEq,0,iemEq==1?-1:0,0,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_HALL,0,0,true,0,1,1,84);
@@ -289,7 +289,7 @@ public final class HiFiDsp {
     return new Config(iemEq,0,iemEq==1?-2:-1,2,3,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_FEMALE_VOCAL,1,0,true,0,0,1,100);
    case 10:
     // 男声磁性：128Hz 胸腔醇厚共鸣 + 265Hz 去闷 + 温润喉韵质感 + 轻度甲类胆味
-    return new Config(iemEq,0,iemEq==1?0:1,2,1,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_MALE_VOCAL,0,0,true,0,0,1,100);
+    return new Config(iemEq,0,iemEq==1?0:1,2,2,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_MALE_VOCAL,0,0,true,0,0,1,100);
    case 11:
     // 原声器乐：零混响录音室话筒 512 阶 FIR + 极速拨弦钢琴颗粒瞬态 + 晶亮泛音
     return new Config(iemEq,0,iemEq==1?-1:0,0,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_ACOUSTIC_LIVE,2,0,true,0,0,1,100);
@@ -304,7 +304,7 @@ public final class HiFiDsp {
     // 黑胶唱机：2x2 复古黑胶盘带暖声底 + 浓郁偶次谐波 + 自然 14kHz 高频滚降（无 DSEE 现代光泽）
     return new Config(iemEq,0,iemEq==1?0:1,1,-2,false,0,2,bal,iemEq>0?0:-1,true,false,night,peq,Convolver.PRESET_VINYL_MASTER,0,0,true,0,0,0,100);
    case 15:
-    // 电音炮王：2x2 柏林超低潜箱体 + 深挖 210Hz 去糊 + 澎湃虚拟低音炮 + 刀刻鼓点瞬态
+    // 电音炮王：2x2 柏林超低潜箱体 + 紧致 210Hz 去糊 + 澎湃虚拟低音炮 + 刀刻鼓点瞬态
     return new Config(iemEq,0,iemEq==1?1:2,1,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_CLUB_SUB,2,2,true,1,1,1,100);
    case 16:
    default:
@@ -376,7 +376,7 @@ public final class HiFiDsp {
   ed.apply();
   return true;
  }
- private static final int TUNING_VER=140;
+ private static final int TUNING_VER=142;
  private static String profilePrefix(int profile){return profile<=0?"":("p"+profile+"_");}
  private static Config defaultForProfile(int profile){
   if(profile==PROFILE_IE200 || profile==PROFILE_MERMAID)return buildMasterMode(profile,3,null);
@@ -609,20 +609,20 @@ public final class HiFiDsp {
     for(int i=0;i<5;i++){bands[i].active=false;bands[i].resetState();}
     basePreampDb=0.0;
     switch(cfg.eqPreset){
-     case 1: // 森海 IE 200 原装套防漏气
-      bands[0].lowShelf(rate,55,0.707,2.4);
-      bands[1].peaking(rate,220,1.25,-1.0);
-      bands[2].peaking(rate,2850,1.4,1.2);
-      bands[3].peaking(rate,7600,3.4,-3.4);
-      bands[4].highShelf(rate,13500,0.707,1.4);
-      basePreampDb=-2.5;break;
-     case 2: // TRN 美人鱼 圈铁均衡顺滑
-      bands[0].peaking(rate,165,1.15,-1.4);
-      bands[1].peaking(rate,1200,1.0,1.7);
-      bands[2].peaking(rate,2600,1.3,1.0);
-      bands[3].peaking(rate,5600,2.8,-2.5);
-      bands[4].peaking(rate,8200,3.2,-2.2);
-      basePreampDb=-2.0;break;
+     case 1: // 森海 IE 200 原装套防漏气（补 4.8kHz 物理发闷凹陷、窄切 7.65k 齿音、不顶 3kHz、带 13.5k 空气）
+      bands[0].lowShelf(rate,55,0.707,2.2);
+      bands[1].peaking(rate,215,1.35,-0.8);
+      bands[2].peaking(rate,4750,1.75,2.2);
+      bands[3].peaking(rate,7650,4.2,-3.2);
+      bands[4].highShelf(rate,13500,0.707,2.0);
+      basePreampDb=-2.4;break;
+     case 2: // TRN 美人鱼 圈铁均衡顺滑（窄控动铁峰 + 12.5kHz 通透空气补偿）
+      bands[0].peaking(rate,170,1.2,-1.4);
+      bands[1].peaking(rate,1350,1.1,1.4);
+      bands[2].peaking(rate,5650,3.4,-1.8);
+      bands[3].peaking(rate,8200,3.6,-1.6);
+      bands[4].highShelf(rate,12500,0.707,2.2);
+      basePreampDb=-2.2;break;
      case 3: // 摇滚 / 器乐通透
       bands[0].lowShelf(rate,65,0.707,1.8);
       bands[1].peaking(rate,240,1.3,-2.0);
@@ -710,7 +710,7 @@ public final class HiFiDsp {
     if(cfg.subBass<=0){subTight.active=false;subTight.resetState();subMudCut.active=false;subMudCut.resetState();}
     else{
      subTight.lowShelf(rate,42.0,0.72,cfg.subBass==2?2.0:1.1);
-     subMudCut.peaking(rate,210.0,1.15,cfg.subBass==2?-1.8:-1.2);
+     subMudCut.peaking(rate,210.0,1.25,cfg.subBass==2?-0.9:-0.6);
     }
    }
    convolver.ensurePreset(cfg.convolver,rate);

@@ -385,10 +385,10 @@ public final class Convolver {
    // True 2x2 Binaural Nearfield Studio Monitors: out-of-head loudspeaker staging + treated control room early rays
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*2,(int)Math.round(rate*0.085)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
-   // Direct loudspeaker pinna-shaped path (256-tap min-phase +/-30deg azimuth cue, cleanly carving 220Hz coherent cross-ear sum!)
+   // Direct loudspeaker pinna-shaped path (256-tap min-phase +/-30deg azimuth cue, cleanly balancing 220Hz cross-ear sum!)
    double[] pinna=buildMinPhaseTargetFir(rate,
     new double[]{30,110,220,420,950,2200,3400,6500,8200,12000,17000},
-    new double[]{-1.2,-2.2,-4.2,-1.6,1.0,1.4,1.2,-0.6,-1.2,1.6,1.4},256);
+    new double[]{-1.2,-2.0,-3.0,-1.4,0.8,0.4,0.2,-0.6,-1.0,2.2,2.0},256);
    for(int i=0;i<pinna.length && i<len;i++){ll[i]+=pinna[i]*0.86;rr[i]+=pinna[i]*0.86;}
    // Cross-ear HRTF head-shadow + 250us ITD delay (key physical cue pushing soundstage in front of head without bass bloat)
    int itd=Math.max(1,(int)Math.round(rate*0.00025));
@@ -425,7 +425,7 @@ public final class Convolver {
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] dir=buildMinPhaseTargetFir(rate,
     new double[]{28,60,195,480,1400,3200,6800,11500,16500},
-    new double[]{0.8,0.4,-2.6,0.2,0.8,1.8,-0.8,2.6,2.8},256);
+    new double[]{0.8,0.4,-2.4,0.2,0.8,1.6,-0.8,2.6,2.8},256);
    for(int i=0;i<dir.length && i<len;i++){ll[i]+=dir[i]*0.86;rr[i]+=dir[i]*0.86;}
    // Subtle cross-ear staging (high-passed >240Hz to keep lower-mid hall body crystal clear)
    int itd=Math.max(1,(int)Math.round(rate*0.00027));
@@ -489,12 +489,12 @@ public final class Convolver {
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_HD800S){
-   // Sennheiser HD 800S Open-Back Reference Soundstage: wide angled baffle 2x2 airy space + sparkling open-back brilliance
+   // Sennheiser HD 800S Open-Back Reference Soundstage: wide angled baffle 2x2 airy space + refined non-shouty open-back brilliance
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*3,(int)Math.round(rate*0.11)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] voice=buildMinPhaseTargetFir(rate,
     new double[]{25,50,120,230,700,1800,3200,5400,7600,10500,13500,17500},
-    new double[]{1.2,0.8,-0.4,-2.4,0.0,0.8,2.2,1.6,-1.6,3.4,4.2,3.8},512);
+    new double[]{1.2,0.8,-0.4,-2.0,0.0,0.4,0.6,0.8,-1.0,3.4,4.2,3.8},512);
    for(int i=0;i<voice.length && i<len;i++){ll[i]+=voice[i]*0.90;rr[i]+=voice[i]*0.90;}
    // Subtle angled-driver cross-stage (lighter than studio monitors to keep ultra-wide open-back panorama!)
    int itd=Math.max(1,(int)Math.round(rate*0.00021));
@@ -526,7 +526,7 @@ public final class Convolver {
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] voice=buildMinPhaseTargetFir(rate,
     new double[]{25,48,95,210,550,1350,2800,4500,6800,8200,11500,15500},
-    new double[]{1.8,1.5,0.2,-2.6,0.0,0.8,2.2,2.4,0.0,-0.8,3.6,4.0},512);
+    new double[]{1.8,1.5,0.2,-2.2,0.0,0.8,2.0,1.6,0.0,-0.6,3.6,4.0},512);
    for(int i=0;i<voice.length && i<len;i++){ll[i]+=voice[i]*0.94;rr[i]+=voice[i]*0.94;}
    // Subtle analog console depth micro-space (6-32ms tight mastering room cue, ultra-clean >250Hz)
    double[] ms={6.8,13.4,21.9,31.5};
@@ -545,12 +545,12 @@ public final class Convolver {
    return new Impulse(ll,lr,rl,rr);
   }
   if(preset==PRESET_LIVE_STADIUM){
-   // Front-Row Live Stadium Concert: punchy crisp PA clarity + non-comb diffused lateral arena space (zero boxy coloration!)
+   // Front-Row Live Stadium Concert: punchy crisp PA clarity + full-bodied low-mid + non-comb diffused lateral arena space
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*6,(int)Math.round(rate*0.28)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] pa=buildMinPhaseTargetFir(rate,
     new double[]{30,60,185,420,1450,3200,5200,7200,10500,14000,17000},
-    new double[]{2.4,2.0,-3.2,0.2,1.6,3.2,2.4,-1.4,3.6,4.0,3.2},256);
+    new double[]{2.6,2.2,-0.6,0.4,1.4,3.4,2.0,-0.2,4.6,4.6,3.8},256);
    for(int i=0;i<pa.length && i<len;i++){ll[i]+=pa[i]*0.94;rr[i]+=pa[i]*0.94;}
    double[] wetLL=new double[len],wetRR=new double[len],wetLR=new double[len],wetRL=new double[len];
    // Prime-spaced diffused early arena rays (gentle spread + opposite cross polarity -> zero 3kHz comb cancellation!)
@@ -588,10 +588,10 @@ public final class Convolver {
    return new Impulse(ll,lr,rl,rr);
   }
   if(preset==PRESET_FEMALE_VOCAL){
-   // Intimate Sweet Female Vocal FIR: clean chest mud (210Hz), velvety breath/throat bloom (1.8-3.4kHz), razor sibilance carve (7.2kHz), silver air (13.5kHz)
+   // Intimate Sweet Female Vocal FIR: clean chest mud (195Hz), velvety breath/throat bloom (1.8-3.4kHz), gentle sibilance guard (7.3kHz without double-carving IEM EQ), silver air (10-16.8kHz)
    double[] h=buildMinPhaseTargetFir(rate,
     new double[]{28,65,195,340,900,1750,2850,4100,6200,7300,9800,13200,16800},
-    new double[]{0.6,0.2,-2.6,-1.2,1.2,2.6,3.4,1.8,-1.2,-3.8,1.4,3.8,3.0},512);
+    new double[]{0.6,0.2,-2.2,-1.0,1.2,2.4,3.0,1.6,-0.8,-1.8,2.8,4.0,3.2},512);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_VINYL_MASTER){
@@ -619,12 +619,12 @@ public final class Convolver {
    return new Impulse(ll,lr,rl,rr);
   }
   if(preset==PRESET_CLUB_SUB){
-   // Tight Berlin Club Subwoofer 2x2: seismic clean 35-65Hz sub-bass impact, deep 210Hz anti-mud scoop, crisp hi-hat snap & clear vocals
+   // Tight Berlin Club Subwoofer 2x2: seismic clean 35-65Hz sub-bass impact, controlled 210Hz anti-mud scoop, crisp hi-hat snap & clear vocals
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*2,(int)Math.round(rate*0.072)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] sub=buildMinPhaseTargetFir(rate,
     new double[]{24,42,68,125,210,420,1300,3200,6800,11500,16000},
-    new double[]{3.4,3.8,2.2,-1.2,-3.6,-0.6,1.2,2.2,-0.8,2.8,2.8},512);
+    new double[]{4.0,4.5,2.2,-1.0,-3.0,-0.4,1.2,2.0,-0.8,2.8,2.8},512);
    for(int i=0;i<sub.length && i<len;i++){ll[i]+=sub[i]*0.90;rr[i]+=sub[i]*0.90;}
    double[] ms={9.2,17.4,28.5,41.2,56.0};double[] amp={0.13,-0.10,0.078,-0.052,0.032};
    double[] cL=new double[len],cR=new double[len],cX=new double[len];
@@ -646,7 +646,7 @@ public final class Convolver {
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] wood=buildMinPhaseTargetFir(rate,
     new double[]{28,58,125,215,850,1750,3200,5800,8000,12000,16500},
-    new double[]{0.6,0.8,-0.6,-2.8,1.2,2.0,1.4,-1.0,-1.4,1.6,0.8},256);
+    new double[]{0.6,0.8,-0.6,-2.4,1.2,2.0,1.4,-1.0,-1.4,1.6,0.8},256);
    for(int i=0;i<wood.length && i<len;i++){ll[i]+=wood[i]*0.89;rr[i]+=wood[i]*0.89;}
    int itd=Math.max(1,(int)Math.round(rate*0.00024));
    double[] cross=new double[Math.min(len,itd+200)];cross[itd]=0.15;onePoleLowPass(cross,rate,1450.0);
@@ -683,40 +683,40 @@ public final class Convolver {
    return new Impulse(ll,lr,rl,rr);
   }
   if(preset==PRESET_ACG_ANISONG){
-   // High-Speed ACG / J-Rock / Anisong FIR: agile tight kick (60Hz), deep zero-bloat 220Hz, forward energetic vocal & guitar (2-4.5kHz), fatigue-free 7.4kHz carve, sparkling synth air (12-16kHz)
+   // High-Speed ACG / J-Rock / Anisong FIR: agile tight kick (60Hz), clean 225Hz, forward vocal & guitar (2-4.4kHz), gentle 7.4kHz guard, sparkling synth air (10-17kHz)
    double[] h=buildMinPhaseTargetFir(rate,
     new double[]{28,58,120,225,520,1450,2800,4400,6400,7400,10200,13500,17000},
-    new double[]{1.2,1.8,0.0,-2.8,-0.6,1.6,2.8,2.4,-0.8,-3.2,2.0,3.6,3.2},512);
+    new double[]{1.2,1.8,0.0,-2.0,-0.4,1.6,2.6,1.8,-0.6,-1.6,3.0,3.8,3.4},512);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_ELECTROSTATIC){
-   // STAX Electrostatic / Planar Ultra-Air FIR: feather-light agile bass, zero 180-250Hz wool, razor-clean 3-5.5kHz transparency, ethereal 10-18kHz air shimmer
+   // STAX Electrostatic / Planar Ultra-Air FIR: feather-light agile bass, clean 205Hz, razor-clean 3-5.2kHz transparency, ethereal 10-18kHz air shimmer
    double[] h=buildMinPhaseTargetFir(rate,
     new double[]{25,55,115,205,550,1500,3200,5200,7550,9800,13200,17500},
-    new double[]{-0.8,-1.2,-2.0,-3.4,-0.2,0.8,2.8,3.4,-3.0,4.2,5.2,5.0},512);
+    new double[]{-0.8,-1.2,-1.8,-2.4,-0.2,0.8,2.4,2.4,-1.5,4.0,4.8,4.8},512);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_MALE_VOCAL){
-   // Rich Baritone / Male Vocal FIR: deep magnetic 125Hz chest resonance, clean 260Hz de-mud scoop, textured 1.1-2.2kHz throat presence, crisp air sheen
+   // Rich Baritone / Male Vocal FIR: deep magnetic 128Hz chest resonance, clean 265Hz de-mud, textured 1.1-2.2kHz throat presence, crisp air sheen
    double[] h=buildMinPhaseTargetFir(rate,
     new double[]{28,62,128,265,520,1150,2200,3800,6200,7500,11000,15500},
-    new double[]{0.8,1.5,2.2,-2.4,0.6,2.3,1.9,1.0,-0.6,-2.6,2.8,2.6},512);
+    new double[]{0.8,1.5,2.2,-1.8,0.6,2.2,1.8,1.0,-0.4,-0.4,4.2,3.8},512);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_ACOUSTIC_LIVE){
    // Unplugged Studio Condenser Acoustic FIR: zero reverb, crystal-clean 195Hz carve, natural wooden guitar/cello body, hyper-detailed pluck & piano overtone sheen
    double[] h=buildMinPhaseTargetFir(rate,
     new double[]{28,60,195,520,1350,2850,4900,7500,10600,14200,17500},
-    new double[]{0.4,0.2,-2.8,0.8,1.2,2.8,3.0,-2.0,3.4,4.2,3.4},512);
+    new double[]{0.4,0.2,-2.2,0.8,1.2,2.4,2.6,-1.2,3.4,4.2,3.4},512);
    return new Impulse(h,h.clone());
   }
   if(preset==PRESET_CINEMA_IMAX){
-   // IMAX Panoramic 3D Cinema 2x2: thunderous clean 24-50Hz LFE sub, deep 195Hz mud carve, crystal center dialogue (2.8kHz), wide lateral surround rays (>280Hz)
+   // IMAX Panoramic 3D Cinema 2x2: thunderous clean 24-50Hz LFE sub, balanced 195Hz low-mid body, crystal center dialogue (2.9kHz), wide lateral surround rays (>280Hz)
    int len=Math.min(MAX_PARTS*BLOCK,Math.max(BLOCK*4,(int)Math.round(rate*0.165)));
    double[] ll=new double[len],rr=new double[len],lr=new double[len],rl=new double[len];
    double[] cin=buildMinPhaseTargetFir(rate,
     new double[]{24,42,72,195,480,1500,2900,5600,7700,11200,16000},
-    new double[]{4.0,4.4,1.6,-3.2,-0.4,1.4,2.8,0.6,-1.6,3.2,2.8},512);
+    new double[]{4.8,5.4,1.8,-0.8,0.0,1.2,2.4,0.4,-0.4,4.2,3.6},512);
    for(int i=0;i<cin.length && i<len;i++){ll[i]+=cin[i]*0.88;rr[i]+=cin[i]*0.88;}
    int itd=Math.max(1,(int)Math.round(rate*0.00028));
    double[] c0=new double[Math.min(len,itd+180)];c0[itd]=0.14;onePoleLowPass(c0,rate,1400.0);onePoleHighPass(c0,rate,260.0);

@@ -133,12 +133,15 @@ public final class MasteringEngine {
  private double holoSubLp,holoSubAlpha,holoAirLp,holoAirAlpha;
 
  // 3. DSEE 2.0 2x Anti-Aliased Cutoff-Aware Dual-Octave Spectral & Stereo Air Reconstructor (11-21kHz)
+ public static final int DSEE_LATENCY_FRAMES=19; // exact HalfBand2x polyphase delay (9.5 up + 9.5 down)
  private final Biquad dCar1Hp=new Biquad(),dCar1Lp=new Biquad();
  private final Biquad dCar2Hp=new Biquad(),dCar2Lp=new Biquad();
  private final Biquad dOct2Hp=new Biquad(),dOct3Hp=new Biquad(),dRefAirHp=new Biquad(),dRefUltraHp=new Biquad(),dRefUltraHp2=new Biquad();
  private final AllPass1 dAirApL=new AllPass1(),dAirApR=new AllPass1();
  private final HalfBand2x dseeHb2L=new HalfBand2x(),dseeHb2R=new HalfBand2x();
  private final HalfBand2x dseeHb3L=new HalfBand2x(),dseeHb3R=new HalfBand2x();
+ private final double[] dDryL=new double[32],dDryR=new double[32];
+ private int dDryIdx=0;
  private double dEnvCar,dEnvAir,dEnvCarSlow,dEnvUltra,dEnvAtt,dEnvRel,dSlowAlpha,dCutoffAlpha;
  private volatile double dLossyCutoff=0.0;
 
@@ -221,6 +224,7 @@ public final class MasteringEngine {
   dOct2Hp.reset();dOct3Hp.reset();dRefAirHp.reset();dRefUltraHp.reset();dRefUltraHp2.reset();
   dAirApL.reset();dAirApR.reset();
   dseeHb2L.reset();dseeHb2R.reset();dseeHb3L.reset();dseeHb3R.reset();
+  Arrays.fill(dDryL,0.0);Arrays.fill(dDryR,0.0);dDryIdx=0;
   dEnvCar=dEnvAir=dEnvCarSlow=dEnvUltra=0;dLossyCutoff=0.0;
   tubeHbL.reset();tubeHbR.reset();tubeDcL=tubeDcR=tubeSilkL=tubeSilkR=0;
   Arrays.fill(laBufL,0.0);Arrays.fill(laBufR,0.0);
@@ -342,6 +346,10 @@ public final class MasteringEngine {
   double cutoff=dLossyCutoff;
   for(int i=0;i<frames;i++){
    double l=lBuf[i],r=rBuf[i];
+   int dp=(dDryIdx+1)&31;
+   dDryIdx=dp;
+   dDryL[dp]=l;dDryR[dp]=r;
+   double dryL=dDryL[(dp-DSEE_LATENCY_FRAMES)&31],dryR=dDryR[(dp-DSEE_LATENCY_FRAMES)&31];
    // Carrier band 1: 5.2 - 9.6 kHz (feeds 2nd harmonic 10.4 - 19.2 kHz via 2x oversampled full-wave rectification)
    double b1L=dCar1Lp.stepL(dCar1Hp.stepL(l));
    double b1R=dCar1Lp.stepR(dCar1Hp.stepR(r));
@@ -372,6 +380,8 @@ public final class MasteringEngine {
     dseeHb3L.upStep0(0.0);dseeHb3L.downStep(0.0,0.0);
     dseeHb3R.upStep0(0.0);dseeHb3R.downStep(0.0,0.0);
     dAirApL.step(0.0);dAirApR.step(0.0);
+    lBuf[i]=dryL;
+    rBuf[i]=dryR;
     continue;
    }
    double softGate=dEnvCar<0.0026?((dEnvCar-0.0006)/0.0020):1.0;
@@ -401,8 +411,8 @@ public final class MasteringEngine {
    double synR=air2R*0.66+air3R*(0.46+0.12*cutoff);
    double decL=dAirApL.step(synL);
    double decR=dAirApR.step(synR);
-   lBuf[i]=l+decL*mix;
-   rBuf[i]=r+decR*mix;
+   lBuf[i]=dryL+decL*mix;
+   rBuf[i]=dryR+decR*mix;
   }
   dLossyCutoff=cutoff;
  }

@@ -377,7 +377,7 @@ final class HiResPlayer implements AudioPlayer {
  private static float clampErr(float e){return e>2.5f?2.5f:e<-2.5f?-2.5f:e;}
  private static int xorshift(int x){x^=x<<13;x^=x>>>17;x^=x<<5;return x;}
 
- private static final int RS_HALF=16,RS_TAPS=32,RS_PHASES=512;
+ static final int RS_HALF=48,RS_TAPS=96,RS_PHASES=512;
  static final class SincTable {
   final double cutoff;
   final int filterMode;
@@ -431,8 +431,8 @@ final class HiResPlayer implements AudioPlayer {
   float[] tbl=new float[(RS_PHASES+1)*RS_TAPS];
   double[] w=new double[RS_TAPS];
   if(filterMode==UsbExclusive.FILTER_MIN_PHASE){
-   // Spectral-factored 32-tap minimum-phase Kaiser-Bessel FIR (~-99 dB stopband, zero pre-ringing)
-   final int L=16,M=RS_TAPS*L,N=4096;
+   // Spectral-factored 96-tap minimum-phase Kaiser-Bessel FIR (>105 dB stopband, zero pre-ringing, 8192-pt cepstrum)
+   final int L=16,M=RS_TAPS*L,N=8192;
    final double beta=11.0,i0b=besselI0(beta);
    double[] re=new double[N],im=new double[N];
    int halfM=M/2;
@@ -447,7 +447,7 @@ final class HiResPlayer implements AudioPlayer {
    double dc=Math.max(1e-12,Math.hypot(re[0],im[0]));
    for(int k=0;k<N;k++){
     double mag=Math.hypot(re[k],im[k])/dc;
-    re[k]=Math.log(Math.max(mag,1e-5));
+    re[k]=Math.log(Math.max(mag,1e-6));
     im[k]=0.0;
    }
    fft(re,im,true);
@@ -461,7 +461,7 @@ final class HiResPlayer implements AudioPlayer {
    }
    fft(re,im,true);
    double[] hMin=new double[M+1];
-   int fadeStart=(int)(M*0.85);
+   int fadeStart=(int)(M*0.88);
    for(int i=0;i<M;i++){
     double v=re[i];
     if(i>=fadeStart){
@@ -485,8 +485,8 @@ final class HiResPlayer implements AudioPlayer {
     for(int t=0;t<RS_TAPS;t++)tbl[base+t]=(float)(w[t]*inv);
    }
   }else{
-   // 32-tap Linear-Phase Kaiser-Bessel (beta=9.5, ~-105 dB stopband)
-   final double beta=9.5,i0b=besselI0(beta);
+   // 96-tap Linear-Phase Kaiser-Bessel (beta=10.5, >104 dB stopband, brickwall-clean 20kHz transition)
+   final double beta=10.5,i0b=besselI0(beta);
    for(int p=0;p<=RS_PHASES;p++){
     double frac=(double)p/RS_PHASES;
     double wSum=0.0;
@@ -509,8 +509,8 @@ final class HiResPlayer implements AudioPlayer {
  }
 
  /**
-  * Streaming Overlap-Save state for 32-tap Kaiser-Bessel Sinc resampler.
-  * Guarantees every output sample has ALL 16 past and 16 future true samples across arbitrary chunk boundaries
+  * Streaming Overlap-Save state for 96-tap Kaiser-Bessel Sinc resampler.
+  * Guarantees every output sample has ALL 48 past and 48 future true samples across arbitrary chunk boundaries
   * (eliminates periodic ~350ms splice clicks to < 1e-6 vs offline whole-file resampling).
   */
  static final class ResamplerState {
@@ -539,7 +539,7 @@ final class HiResPlayer implements AudioPlayer {
   final int totalFrames=dataFrames+padFrames;
   final double limit=flush?(double)dataFrames:(double)(totalFrames-half);
   final double step=(double)inRate/outRate;
-  double cutoff=inRate>outRate?((double)outRate/inRate)*0.93:(filterMode==UsbExclusive.FILTER_MIN_PHASE?0.92:0.96);
+  double cutoff=inRate>outRate?((double)outRate/inRate)*0.955:(filterMode==UsbExclusive.FILTER_MIN_PHASE?0.945:0.960);
   final float[] lut=getSincTable(cutoff,filterMode).weights;
   double pos=st.phase;
   int outIdx=0;
@@ -601,7 +601,7 @@ final class HiResPlayer implements AudioPlayer {
  }
 
  /**
-  * 32-tap Kaiser-Bessel Linear-Phase / Spectral-Factored Minimum-Phase Sinc mastering resampler
+  * 96-tap Kaiser-Bessel Linear-Phase / Spectral-Factored Minimum-Phase Sinc mastering resampler
   * backed by a 512-phase linear-interpolated LUT (zero per-sample allocation on realtime audio thread);
   * 100% bypassed when inRate == outRate.
   */
@@ -612,7 +612,7 @@ final class HiResPlayer implements AudioPlayer {
   if(inRate==outRate || inRate<=0 || outRate<=0 || inSamples<=0)return inSamples;
   final int half=RS_HALF,inFrames=inSamples/ch;
   int outIdx=0;double step=(double)inRate/outRate,pos=phaseHolder[0];
-  double cutoff=inRate>outRate?((double)outRate/inRate)*0.93:(filterMode==UsbExclusive.FILTER_MIN_PHASE?0.92:0.96);
+  double cutoff=inRate>outRate?((double)outRate/inRate)*0.955:(filterMode==UsbExclusive.FILTER_MIN_PHASE?0.945:0.960);
   final float[] lut=getSincTable(cutoff,filterMode).weights;
   final boolean hasHist=history!=null && history.length>=half*ch;
   while(pos<inFrames && outIdx+ch<=out.length){
@@ -1178,18 +1178,23 @@ final class HiResPlayer implements AudioPlayer {
  }
 
  private static MediaCodec openDecoder(String mime,MediaFormat trackFormat)throws Exception{
-  MediaCodec firstCodec=null;
-  try{
-   firstCodec=MediaCodec.createDecoderByType(mime);
-   trackFormat.setInteger(MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_FLOAT);
-   firstCodec.configure(trackFormat,null,null,0);firstCodec.start();return firstCodec;
-  }catch(Exception first){
-   if(firstCodec!=null)try{firstCodec.release();}catch(Exception ignored){}
-   MediaCodec c=MediaCodec.createDecoderByType(mime);
-   if(Build.VERSION.SDK_INT>=29)trackFormat.removeKey(MediaFormat.KEY_PCM_ENCODING);
-   else trackFormat.setInteger(MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_16BIT);
-   c.configure(trackFormat,null,null,0);c.start();return c;
+  int[] candidates=Build.VERSION.SDK_INT>=31
+   ?new int[]{AudioFormat.ENCODING_PCM_FLOAT,AudioFormat.ENCODING_PCM_24BIT_PACKED,AudioFormat.ENCODING_PCM_32BIT}
+   :new int[]{AudioFormat.ENCODING_PCM_FLOAT};
+  for(int enc:candidates){
+   MediaCodec c=null;
+   try{
+    c=MediaCodec.createDecoderByType(mime);
+    trackFormat.setInteger(MediaFormat.KEY_PCM_ENCODING,enc);
+    c.configure(trackFormat,null,null,0);c.start();return c;
+   }catch(Exception ignored){
+    if(c!=null)try{c.release();}catch(Exception ignored2){}
+   }
   }
+  MediaCodec c=MediaCodec.createDecoderByType(mime);
+  if(Build.VERSION.SDK_INT>=29)trackFormat.removeKey(MediaFormat.KEY_PCM_ENCODING);
+  else trackFormat.setInteger(MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_16BIT);
+  c.configure(trackFormat,null,null,0);c.start();return c;
  }
 
  private int targetChannels(int inChannels){

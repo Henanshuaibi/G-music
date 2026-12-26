@@ -578,19 +578,19 @@ public final class UsbExclusiveCheck {
   // 0.49 Audiophile mastering pipeline: 32-Tap Kaiser/Min-Phase FIR, 5th-order Lipshitz noise shaping, ISP headroom, Lossy Air Recovery + Lossless bypass, 6.8kHz de-esser, and integer oversampling
   expect(UsbDacDriver.desiredOutputRate(44100,UsbExclusive.OVERSAMPLE_OFF)==44100 && UsbDacDriver.desiredOutputRate(44100,UsbExclusive.OVERSAMPLE_2X)==88200 && UsbDacDriver.desiredOutputRate(44100,UsbExclusive.OVERSAMPLE_4X)==176400 && UsbDacDriver.desiredOutputRate(96000,UsbExclusive.OVERSAMPLE_4X)==192000,"integer oversampling preserves clock family and caps cleanly at 192kHz");
 
-  float[] osIn=new float[1024],osLin=new float[2100],osMin=new float[2100],osHistL=new float[32],osHistM=new float[32];
+  float[] osIn=new float[1024],osLin=new float[2100],osMin=new float[2100],osHistL=new float[HiResPlayer.RS_HALF*2],osHistM=new float[HiResPlayer.RS_HALF*2];
   for(int f=0;f<512;f++){float s=(float)(0.4*Math.sin(2.0*Math.PI*1000.0*f/44100.0));osIn[f*2]=s;osIn[f*2+1]=s;}
   double[] phL={0.0},phM={0.0};
   int gotL=HiResPlayer.resampleIfNeeded(osIn,osIn.length,2,44100,88200,phL,osHistL,osLin,UsbExclusive.FILTER_LINEAR);
   int gotM=HiResPlayer.resampleIfNeeded(osIn,osIn.length,2,44100,88200,phM,osHistM,osMin,UsbExclusive.FILTER_MIN_PHASE);
   double pkL=0,pkM=0;
   for(int i=128;i<gotL-128;i+=2){pkL=Math.max(pkL,Math.abs(osLin[i]));pkM=Math.max(pkM,Math.abs(osMin[i]));}
-  expect(gotL>=2040 && gotM>=2040 && pkL>0.37 && pkL<0.43 && pkM>0.37 && pkM<0.43,"32-Tap Linear & Min-Phase 2x integer oversampling preserve 1kHz unity amplitude: L="+pkL+" M="+pkM);
-  float[] minTbl=HiResPlayer.getSincTable(0.92,UsbExclusive.FILTER_MIN_PHASE).weights;
-  float[] linTbl=HiResPlayer.getSincTable(0.96,UsbExclusive.FILTER_LINEAR).weights;
+  expect(gotL>=2040 && gotM>=2040 && pkL>0.37 && pkL<0.43 && pkM>0.37 && pkM<0.43,"96-Tap Linear & Min-Phase 2x integer oversampling preserve 1kHz unity amplitude: L="+pkL+" M="+pkM);
+  float[] minTbl=HiResPlayer.getSincTable(0.945,UsbExclusive.FILTER_MIN_PHASE).weights;
+  float[] linTbl=HiResPlayer.getSincTable(0.960,UsbExclusive.FILTER_LINEAR).weights;
   int minPeakT=0,linPeakT=0;
-  for(int t=1;t<32;t++){if(Math.abs(minTbl[t])>Math.abs(minTbl[minPeakT]))minPeakT=t;if(Math.abs(linTbl[t])>Math.abs(linTbl[linPeakT]))linPeakT=t;}
-  expect(minPeakT>=26 && linPeakT>=14 && linPeakT<=17,"Minimum-phase LUT concentrates impulse at causal onset (tap "+minPeakT+") vs linear center (tap "+linPeakT+")");
+  for(int t=1;t<HiResPlayer.RS_TAPS;t++){if(Math.abs(minTbl[t])>Math.abs(minTbl[minPeakT]))minPeakT=t;if(Math.abs(linTbl[t])>Math.abs(linTbl[linPeakT]))linPeakT=t;}
+  expect(minPeakT>=88 && linPeakT>=46 && linPeakT<=49,"96-Tap Minimum-phase LUT concentrates impulse at causal onset (tap "+minPeakT+") vs linear center (tap "+linPeakT+")");
 
   float[] ns5In=new float[2048],ns5State=new float[10];byte[] ns5Out=new byte[4096];int[] ns5Rng={0x13579bdf};
   for(int f=0;f<1024;f++){float s=(float)(0.00015*Math.sin(2.0*Math.PI*1000.0*f/44100.0));ns5In[f*2]=s;ns5In[f*2+1]=s;}
@@ -1330,7 +1330,60 @@ public final class UsbExclusiveCheck {
   boolean ns96Untouched=true;for(float st:ns96)if(st!=0f)ns96Untouched=false;
   expect(ns96Untouched,"16-bit >48kHz stream bypasses 44.1kHz-calibrated 5th-order Lipshitz feedback cleanly");
 
-  System.out.println("PASS: v1.37 Pure-Linear Reference + WBI + 64-bit Packing + UAC Anti-Storm Checks");
+  // 1.42 Raw Audio & Tuning Precision Audits:
+  // (a) 96-tap Kaiser-Bessel 44.1k->48k: flat 19kHz passband + >-95dB folded image rejection at 22.9kHz (48k - (44.1k - 19k))
+  int rs64F=4096;
+  float[] rs64In=new float[rs64F*2],rs64Out=new float[12000];
+  for(int f=0;f<rs64F;f++){float s=(float)(0.5*Math.sin(2.0*Math.PI*19000.0*f/44100.0));rs64In[f*2]=s;rs64In[f*2+1]=s;}
+  HiResPlayer.ResamplerState rs64St=new HiResPlayer.ResamplerState();
+  int rs64N=HiResPlayer.resampleStream(rs64In,rs64In.length,2,44100,48000,UsbExclusive.FILTER_LINEAR,rs64St,false,rs64Out);
+  double pass19k=dftAmpBh(rs64Out,1024,2048,48000,19000.0);
+  double img22k9=dftAmpBh(rs64Out,1024,2048,48000,22900.0);
+  double imgRejDb=20.0*Math.log10(Math.max(1e-9,img22k9)/Math.max(1e-6,pass19k));
+  double pass19kDb=20.0*Math.log10(Math.max(1e-9,pass19k)/0.5);
+  System.out.println(String.format(Locale.US,"  [96-Tap 44.1k->48k] 19kHz=%+.2fdB  22.9kHz_image=%.1fdB",pass19kDb,imgRejDb));
+  expect(pass19kDb>-0.35 && imgRejDb<-95.0,"96-Tap resampler keeps 19kHz flat ("+pass19kDb+"dB) and crushes 22.9kHz image below -95dB ("+imgRejDb+"dB)");
+
+  // (b) DSEE 2.0 exact 19-sample dry/wet phase alignment (eliminates 0.48ms transient smear & gate clicks)
+  me.reset();
+  double[] dpL=new double[1024],dpR=new double[1024];
+  dpL[200]=0.5;dpR[200]=0.5;
+  me.processDsee(dpL,dpR,1024,1,false);
+  int dryPeakIdx=0;for(int f=1;f<400;f++)if(Math.abs(dpL[f])>Math.abs(dpL[dryPeakIdx]))dryPeakIdx=f;
+  expect(dryPeakIdx==200+MasteringEngine.DSEE_LATENCY_FRAMES && Math.abs(dpL[dryPeakIdx]-0.5)<0.05,"DSEE 2.0 aligns dry transient strictly to HalfBand2x +19-sample delay: peakIdx="+dryPeakIdx+" val="+dpL[dryPeakIdx]);
+
+  // (c) 7-Frequency Precision Tuning Audit across ALL 16 Master Modes on IE 200 & TRN Mermaid
+  double[] f7={55.0,210.0,1000.0,3000.0,4800.0,7500.0,10000.0};
+  float[] tone7=new float[16384*2];
+  for(int f=0;f<16384;f++){
+   double s=0.0;for(double fq:f7)s+=0.10*Math.sin(2.0*Math.PI*fq*f/48000.0);
+   tone7[f*2]=(float)s;tone7[f*2+1]=(float)s;
+  }
+  StringBuilder tuneErr=new StringBuilder();
+  for(int mode=1;mode<HiFiDsp.MASTER_MODE_NAMES.length;mode++){
+   HiFiDsp.Config mc=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,mode,null);
+   float[] ob=tone7.clone();
+   auditDsp.reset();auditDsp.process(ob,0,ob.length,2,48000,mc,false,true,1.0f,false,false);
+   double a55=dftAmp(ob,4096,8192,48000,55.0),a210=dftAmp(ob,4096,8192,48000,210.0),a1k=dftAmp(ob,4096,8192,48000,1000.0);
+   double a3k=dftAmp(ob,4096,8192,48000,3000.0),a4k8=dftAmp(ob,4096,8192,48000,4800.0),a7k5=dftAmp(ob,4096,8192,48000,7500.0),a10k=dftAmp(ob,4096,8192,48000,10000.0);
+   double d55=20.0*Math.log10(a55/a1k),d210=20.0*Math.log10(a210/a1k),d3k=20.0*Math.log10(a3k/a1k),d4k8=20.0*Math.log10(a4k8/a1k),d7k5=20.0*Math.log10(a7k5/a1k),d10k=20.0*Math.log10(a10k/a1k);
+   System.out.println(String.format(Locale.US,"  [v1.42 IE200 #%2d %-4s] 55=%+5.1f  210=%+5.1f  3k=%+5.1f  4.8k=%+5.1f  7.5k=%+5.1f  10k=%+5.1f",mode,HiFiDsp.MASTER_MODE_NAMES[mode],d55,d210,d3k,d4k8,d7k5,d10k));
+   if(d210<-5.8 || d210>0.6)tuneErr.append("M").append(mode).append(" 210=").append(String.format(Locale.US,"%.1f",d210)).append("; ");
+   if((mode==2 || mode==5) && d3k>4.6)tuneErr.append("M").append(mode).append(" 3kShout=").append(String.format(Locale.US,"%.1f",d3k)).append("; ");
+   if((mode==9 || mode==10 || mode==16) && (d7k5<-5.8 || d10k<0.8))tuneErr.append("M").append(mode).append(" hi=").append(String.format(Locale.US,"%.1f/%.1f",d7k5,d10k)).append("; ");
+   if((mode==1 || mode==2 || mode==4 || mode==11) && d4k8<1.0)tuneErr.append("M").append(mode).append(" veil4.8k=").append(String.format(Locale.US,"%.1f",d4k8)).append("; ");
+  }
+  expect(tuneErr.length()==0,"v1.42 IE 200 16-mode tuning fixes 4.8kHz veil, 3kHz shout, 7.5kHz black hole & 210Hz hollowness: "+tuneErr);
+  for(int mode:new int[]{1,9,16}){
+   HiFiDsp.Config mc=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_MERMAID,mode,null);
+   float[] ob=tone7.clone();
+   auditDsp.reset();auditDsp.process(ob,0,ob.length,2,48000,mc,false,true,1.0f,false,false);
+   double a1k=dftAmp(ob,4096,8192,48000,1000.0),a10k=dftAmp(ob,4096,8192,48000,10000.0);
+   double d10k=20.0*Math.log10(a10k/a1k);
+   expect(d10k>1.0,"v1.42 TRN Mermaid mode #"+mode+" delivers crisp >10kHz air ("+String.format(Locale.US,"%+.1fdB",d10k)+")");
+  }
+
+  System.out.println("PASS: v1.42 96-Tap Resampler + DSEE Phase Alignment + Precision 16-Mode Tuning Checks");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;
@@ -1344,6 +1397,16 @@ public final class UsbExclusiveCheck {
    re+=x*Math.cos(w*i);im-=x*Math.sin(w*i);
   }
   return 2.0*Math.hypot(re,im)/count;
+ }
+ private static double dftAmpBh(float[] interleavedStereo,int startFrame,int count,int fs,double freq){
+  double re=0,im=0,wSum=0,w=2.0*Math.PI*freq/fs;
+  for(int i=0;i<count;i++){
+   double p=2.0*Math.PI*i/(count-1);
+   double win=0.35875-0.48829*Math.cos(p)+0.14128*Math.cos(2.0*p)-0.01168*Math.cos(3.0*p);
+   double x=interleavedStereo[(startFrame+i)*2]*win;
+   re+=x*Math.cos(w*i);im-=x*Math.sin(w*i);wSum+=win;
+  }
+  return 2.0*Math.hypot(re,im)/wSum;
  }
  private static byte[] buildTestWav16(int rate,int frames){
   int dataSz=frames*4;
