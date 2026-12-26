@@ -187,7 +187,9 @@ public final class FocusActivity extends Activity {
  public boolean onKeyDown(int keyCode,KeyEvent event){
   if((keyCode==KeyEvent.KEYCODE_VOLUME_UP || keyCode==KeyEvent.KEYCODE_VOLUME_DOWN) && service!=null){
    if(service.adjustUacVolumeByKey(keyCode==KeyEvent.KEYCODE_VOLUME_UP?1:-1)){
-    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(UsbExclusive.uacVolume(this)));
+    int curVol=UsbExclusive.uacVolume(this),cap=UsbExclusive.earCareMaxUacVol(this);
+    boolean hitCap=keyCode==KeyEvent.KEYCODE_VOLUME_UP && UsbExclusive.earCareEnabled(this) && cap<100 && curVol>=cap;
+    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(curVol)+(hitCap?" · 护耳上限":""));
     return true;
    }
   }

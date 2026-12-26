@@ -69,7 +69,8 @@ final class HiResPlayer implements AudioPlayer {
  private final Runnable fadeStep=new Runnable(){
   public void run(){
    if(released || !wantPlay){resumeFade=1f;return;}
-   float next=Math.min(1f,resumeFade+0.17f);resumeFade=next;
+   float step=UsbExclusive.earCareEnabled(app)?0.09f:0.17f;
+   float next=Math.min(1f,resumeFade+step);resumeFade=next;
    AudioTrack t=track;if(t!=null && !usbBitPerfect)try{t.setVolume(focusGain*sleepGain*next);}catch(Exception ignored){}
    if(next<0.999f)main.postDelayed(this,20L);
   }
@@ -860,15 +861,16 @@ final class HiResPlayer implements AudioPlayer {
      boolean abBypass=HiFiDsp.isAbBypass();
      boolean spkSafe=!useUac && speakerSafeActive;
      boolean forceBypass=abBypass || spkSafe;
+     boolean earCareOn=!forceBypass && UsbExclusive.earCareEnabled(app);
      boolean lowBr=!spec.lossless && spec.bitrateKbps>0 && spec.bitrateKbps<=165;
-     boolean runDsp=!forceBypass && ((cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+     boolean runDsp=!forceBypass && (earCareOn || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
      boolean callDsp=runDsp || dsp.needsBypassProcess();
      lowBitrateActive=runDsp && lowBr;
-     boolean hasLimiter=configHasLimiter(runDsp,cfg);
+     boolean hasLimiter=earCareOn || configHasLimiter(runDsp,cfg);
      if(hasLimiter!=lastHasLimiter){lastHasLimiter=hasLimiter;r128.refreshLimiterMode(hasLimiter);}
      boolean r128On=UsbExclusive.loudnessMatch(app) && !abBypass && !(cfg!=null && cfg.isBitPerfectBypass() && !btAuto);
      r128Applied=r128On;
-     if(!useUac && cfg!=null && cfg.nightLoudness && sysAm!=null){
+     if(!useUac && (earCareOn || (cfg!=null && cfg.nightLoudness)) && sysAm!=null){
       long nowMs=SystemClock.elapsedRealtime();
       if(nowMs-lastVolPollMs>1200L){
        lastVolPollMs=nowMs;
@@ -888,7 +890,7 @@ final class HiResPlayer implements AudioPlayer {
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn);
         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
@@ -919,7 +921,7 @@ final class HiResPlayer implements AudioPlayer {
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn);
         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
@@ -938,7 +940,7 @@ final class HiResPlayer implements AudioPlayer {
         int wantDspEnd=floatOff+chunk;
         if(dspDone<wantDspEnd){
          r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr);
+         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn);
          else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
          sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
          if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);

@@ -36,7 +36,7 @@ public final class UsbExclusive {
  };
  public static final int FILTER_LINEAR=0,FILTER_MIN_PHASE=1;
  public static final String[] FILTER_NAMES={
-  "线性相位（Kaiser 32-Tap · 精准通透）",
+  "线性相位（Kaiser 96-Tap · 精准通透）",
   "最小相位（零预振铃 · 瞬态模拟自然）"
  };
  public static int oversampleMode(Context c){int v=c.getSharedPreferences("playback",0).getInt("oversampleMode",OVERSAMPLE_OFF);return Math.max(0,Math.min(OVERSAMPLE_NAMES.length-1,v));}
@@ -54,6 +54,62 @@ public final class UsbExclusive {
  /** EBU R128 (ITU-R BS.1770-4) 跨曲自动响度统一：默认关闭以保留原曲满幅动态与气势；开启后纯原声/A/B 对比自动旁路。 */
  public static boolean loudnessMatch(Context c){return c.getSharedPreferences("playback",0).getBoolean("loudnessMatch",false);}
  public static void setLoudnessMatch(Context c,boolean on){c.getSharedPreferences("playback",0).edit().putBoolean("loudnessMatch",on).apply();}
+ /** 护耳听力保护：声学防疲劳滤峰 + 轻柔外化 + 防切歌突响稳压 + USB 安全音量上限 + 连续久听提醒。 */
+ public static boolean earCareEnabled(Context c){return c!=null && c.getSharedPreferences("playback",0).getBoolean("earCareEnabled",false);}
+ public static void setEarCareEnabled(Context c,boolean on){if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("earCareEnabled",on).apply();}
+ public static int earCareMaxUacVol(Context c){int v=c==null?70:c.getSharedPreferences("playback",0).getInt("earCareMaxUacVol",70);return (v==60||v==70||v==80||v==100)?v:70;}
+ public static void setEarCareMaxUacVol(Context c,int cap){int v=(cap==60||cap==70||cap==80||cap==100)?cap:70;if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("earCareMaxUacVol",v).apply();}
+ public static int earCareRestMinutes(Context c){int v=c==null?60:c.getSharedPreferences("playback",0).getInt("earCareRestMinutes",60);return (v==0||v==30||v==45||v==60)?v:60;}
+ public static void setEarCareRestMinutes(Context c,int min){int v=(min==0||min==30||min==45||min==60)?min:60;if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("earCareRestMinutes",v).apply();}
+ public static int clampSafeUacVolume(int percent,boolean earCareOn,int cap){
+  int p=Math.max(0,Math.min(100,percent));
+  if(!earCareOn || cap>=100 || cap<=0)return p;
+  return Math.min(p,cap);
+ }
+ public static String earCareCapLabel(int cap){return cap>=100?"不限":(cap+"%");}
+
+ /** Continuous headphone listening exposure tracker (WHO 60/60 rule: resets automatically after >=5 min rest). */
+ public static final class EarCareTracker {
+  public static final long REST_RESET_MS=5L*60_000L;
+  private long activeMs=0L,lastTickMs=0L,pausedSinceMs=0L;
+  private int dismissedCycle=0;
+  public synchronized void update(long nowMs,boolean activeHeadphonePlay,int limitMin){
+   if(nowMs<=0L)return;
+   if(activeHeadphonePlay){
+    if(pausedSinceMs>0L){
+     if(nowMs-pausedSinceMs>=REST_RESET_MS){activeMs=0L;dismissedCycle=0;}
+     pausedSinceMs=0L;
+    }
+    if(lastTickMs>0L && nowMs>lastTickMs){
+     long dt=Math.min(nowMs-lastTickMs,30_000L);
+     activeMs+=dt;
+    }
+    lastTickMs=nowMs;
+   }else{
+    if(lastTickMs>0L && nowMs>lastTickMs){
+     long dt=Math.min(nowMs-lastTickMs,15_000L);
+     activeMs+=dt;
+    }
+    lastTickMs=0L;
+    if(pausedSinceMs<=0L && activeMs>0L)pausedSinceMs=nowMs;
+    else if(pausedSinceMs>0L && nowMs-pausedSinceMs>=REST_RESET_MS){activeMs=0L;dismissedCycle=0;pausedSinceMs=0L;}
+   }
+   if(limitMin<=0)dismissedCycle=0;
+  }
+  public synchronized int activeMinutes(){return (int)(activeMs/60_000L);}
+  public synchronized boolean shouldRemind(int limitMin){
+   if(limitMin<=0)return false;
+   int cycle=(int)(activeMs/(limitMin*60_000L));
+   return cycle>=1 && cycle>dismissedCycle;
+  }
+  public synchronized void dismissReminder(int limitMin){
+   if(limitMin<=0)return;
+   int cycle=(int)(activeMs/(limitMin*60_000L));
+   if(cycle>dismissedCycle)dismissedCycle=cycle;
+  }
+  public synchronized void reset(){activeMs=0L;lastTickMs=0L;pausedSinceMs=0L;dismissedCycle=0;}
+ }
+
  public static float uacGain(int vol){if(vol<=0)return 0f;if(vol>=100)return 1f;return (float)Math.pow(10.0,((vol-100)*0.50)/20.0);}
  public static String uacVolumeLabel(int vol){if(vol<=0)return "0%（静音）";if(vol>=100)return "100%（0.0 dB 满幅源码直通）";return String.format(Locale.US,"%d%%（%.1f dB）",vol,(vol-100)*0.50f);}
  public static boolean platformSupported(){return true;}
@@ -280,6 +336,7 @@ public final class UsbExclusive {
   String src=currentSpec==null||currentSpec==SourceSpec.UNKNOWN?"等待播放":currentSpec.badge();
   StringBuilder sb=new StringBuilder();
   sb.append(out).append("  ·  ").append(src).append("\n当前听感：").append(modeName);
+  if(earCareEnabled(context) && !spkSafe && !HiFiDsp.isAbBypass())sb.append(" · 护耳");
   if(telemetry!=null && !telemetry.isEmpty())sb.append("  ·  ").append(telemetry);
   return sb.toString();
  }
@@ -301,6 +358,7 @@ public final class UsbExclusive {
   b.append("【当前音源】").append(currentSpec==null?SourceSpec.UNKNOWN.detail():currentSpec.detail()).append("\n");
   b.append("【B站无损】").append(BiliClient.hasUserSessdata(context)?"已填 SESSDATA（优先直拉 24bit/96kHz Hi-Res FLAC）":"游客模式（多为 128–204k AAC；下方填 SESSDATA 可解锁真无损）").append("\n");
   if(telemetry!=null && !telemetry.isEmpty())b.append("【实时监测】").append(telemetry).append("\n");
+  b.append("【护耳保护】").append(earCareEnabled(context)?("已开启（3.4k/7.2k 防疲劳 + 防切歌突响 + -2.5dBTP 尖峰护盾 · USB上限 "+earCareCapLabel(earCareMaxUacVol(context))+(earCareRestMinutes(context)>0?" · 连听 "+earCareRestMinutes(context)+" 分钟提醒":"")+"）"):"未开启").append("\n");
   b.append("【解码引擎】").append(uacSession!=null && uacSession.healthy()?"UAC 原生硬件等时直驱 + 64bit 双精度管线":(hires?"Hi-Res 32bit 浮点直出 + 64bit 管线":"系统 MediaPlayer 兼容引擎"));
   if(engineDetail!=null && !engineDetail.isEmpty())b.append("（").append(engineDetail).append("）");
   b.append("\n");

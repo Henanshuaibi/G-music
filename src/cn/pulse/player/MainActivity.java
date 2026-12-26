@@ -29,8 +29,8 @@ public class MainActivity extends Activity {
  private AlertDialog themeInputDialog,importDialog;private ProgressDialog recommendationProgress;private java.util.concurrent.atomic.AtomicBoolean recommendationCanceled;
  private SongImportTask songImport;private ArrayList<String> pendingImport;private Runnable pendingIrRefresh;
  private final ExecutorService imports=Executors.newSingleThreadExecutor();
- private LinearLayout batteryRow,sleepRow;
- private PulseView pulse;private TextView title,artist,state,time,lyricView,nextLyricView,batteryBanner,sleepBanner;private Button order,toneBtn;private ImageButton play,like;private SlimProgressBar seek;private int lastUiAccent=0;
+ private LinearLayout batteryRow,sleepRow,earCareRow;
+ private PulseView pulse;private TextView title,artist,state,time,lyricView,nextLyricView,batteryBanner,sleepBanner,earCareBanner;private Button order,toneBtn;private ImageButton play,like;private SlimProgressBar seek;private int lastUiAccent=0;
  private ProgressDialog activeProgress;
  private String lastSearchQuery="",lastSearchYtToken="";
  private int lastSearchMode=0,lastSearchYt=0,lastSearchBili=0,lastSearchNextBiliPage=3;
@@ -146,6 +146,8 @@ public class MainActivity extends Activity {
   LinearLayout.LayoutParams bannerLp=new LinearLayout.LayoutParams(-1,-2);bannerLp.topMargin=dp(6);root.addView(batteryRow,bannerLp);
   sleepRow=UiStyle.makeBannerRow(this,0xff7ab8e8,this::sleepTimerDialog);sleepBanner=UiStyle.bannerText(sleepRow);sleepRow.setVisibility(View.GONE);
   LinearLayout.LayoutParams slLp=new LinearLayout.LayoutParams(-1,-2);slLp.topMargin=dp(5);root.addView(sleepRow,slLp);
+  earCareRow=UiStyle.makeBannerRow(this,0xff6cd9a8,()->{if(service!=null)service.dismissEarCareReminder();});earCareBanner=UiStyle.bannerText(earCareRow);earCareRow.setVisibility(View.GONE);
+  LinearLayout.LayoutParams ecLp=new LinearLayout.LayoutParams(-1,-2);ecLp.topMargin=dp(5);root.addView(earCareRow,ecLp);
   pulse=new PulseView(this);root.addView(pulse,new LinearLayout.LayoutParams(-1,0,1));
   playbackPanel=new LinearLayout(this);playbackPanel.setOrientation(LinearLayout.VERTICAL);root.addView(playbackPanel,new LinearLayout.LayoutParams(-1,-2));
   LinearLayout titleRow=new LinearLayout(this);titleRow.setGravity(Gravity.CENTER_VERTICAL);playbackPanel.addView(titleRow);
@@ -832,7 +834,9 @@ public class MainActivity extends Activity {
  public boolean onKeyDown(int keyCode,KeyEvent event){
   if((keyCode==KeyEvent.KEYCODE_VOLUME_UP || keyCode==KeyEvent.KEYCODE_VOLUME_DOWN) && service!=null){
    if(service.adjustUacVolumeByKey(keyCode==KeyEvent.KEYCODE_VOLUME_UP?1:-1)){
-    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(UsbExclusive.uacVolume(this)));
+    int curVol=UsbExclusive.uacVolume(this),cap=UsbExclusive.earCareMaxUacVol(this);
+    boolean hitCap=keyCode==KeyEvent.KEYCODE_VOLUME_UP && UsbExclusive.earCareEnabled(this) && cap<100 && curVol>=cap;
+    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(curVol)+(hitCap?" · 护耳上限":""));
     return true;
    }
   }
@@ -848,6 +852,10 @@ public class MainActivity extends Activity {
    if(service!=null && service.sleepTimerActive()){sleepRow.setVisibility(View.VISIBLE);setText(sleepBanner,service.sleepBannerText());}
    else sleepRow.setVisibility(View.GONE);
   }
+  if(earCareRow!=null && earCareBanner!=null){
+   if(service!=null && service.earCareRestReminderActive()){earCareRow.setVisibility(View.VISIBLE);setText(earCareBanner,service.earCareRestBannerText());}
+   else earCareRow.setVisibility(View.GONE);
+  }
   if(service==null)return;PlayerService.Track t=service.current();
   setText(title,t==null?"让声音有形":t.title);setText(artist,t==null?"添加你喜欢的音乐":t.artist);
   setText(state,service.displayStatus());
@@ -858,8 +866,11 @@ public class MainActivity extends Activity {
   applyCoverVisuals();
   if(toneBtn!=null){
    boolean ab=HiFiDsp.isAbBypass();
-   setText(toneBtn,HiFiDsp.compactModeBadge(this));
-   toneBtn.setTextColor(ab?0xffe0b25c:0xe6ffffff);
+   boolean earOn=!ab && UsbExclusive.earCareEnabled(this);
+   String badge=HiFiDsp.compactModeBadge(this);
+   if(earOn && "直通".equals(badge))badge="护耳";
+   setText(toneBtn,badge);
+   toneBtn.setTextColor(ab?0xffe0b25c:(earOn?0xff8ae8b8:0xe6ffffff));
   }
   int pm=service.playbackMode();
   String mode=PlaybackOrder.label(pm);
@@ -879,6 +890,10 @@ public class MainActivity extends Activity {
   int duration=service.duration(),position=service.position();
   seek.setProgress(position,duration);setText(time,clock(position)+"  /  "+clock(duration));
   if(sleepBanner!=null && service.sleepTimerActive())setText(sleepBanner,service.sleepBannerText());
+  if(earCareRow!=null && earCareBanner!=null){
+   if(service.earCareRestReminderActive()){if(earCareRow.getVisibility()!=View.VISIBLE)earCareRow.setVisibility(View.VISIBLE);setText(earCareBanner,service.earCareRestBannerText());}
+   else if(earCareRow.getVisibility()!=View.GONE)earCareRow.setVisibility(View.GONE);
+  }
   LrcLyrics lrc=service.lyrics();
   if(lrc==null || lrc.isEmpty()){
    if(service.current()==null){

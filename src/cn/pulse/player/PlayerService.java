@@ -397,7 +397,7 @@ public class PlayerService extends MediaBrowserService {
  }
  AudioPlayer createPlayer(AudioPlayer.Listener listener){
   boolean btEnh=audio!=null && UsbExclusive.hasBluetoothOutput(audio) && UsbExclusive.btEnhance(this);
-  if(!UsbExclusive.hiResEngine(this) && !UsbExclusive.enabled(this) && !btEnh && HiFiDsp.load(this).isBitPerfectBypass())return new AudioPlayer.Native(this,listener);
+  if(!UsbExclusive.hiResEngine(this) && !UsbExclusive.enabled(this) && !btEnh && !UsbExclusive.earCareEnabled(this) && HiFiDsp.load(this).isBitPerfectBypass())return new AudioPlayer.Native(this,listener);
   final int ticket=generation;
   HiResPlayer hp=new HiResPlayer(this,listener,(spec,note)->{if(ticket!=generation)return;sourceSpec=spec;engineNote=note;update();});
   hp.setGaplessCallback((next,spec,note)->onGaplessAdvanced(ticket,next,spec,note));
@@ -507,9 +507,11 @@ public class PlayerService extends MediaBrowserService {
     }finally{uacOpening=false;}
     final UsbExclusive.SourceSpec finalSpec=spec;
     final UsbDacDriver.Session chosenUac=uac;final UsbExclusive.Target chosenSys=sysTarget;final String chosenMsg=msg;
+    final int initUacPct=UsbExclusive.clampSafeUacVolume(UsbExclusive.uacVolume(this),UsbExclusive.earCareEnabled(this),UsbExclusive.earCareMaxUacVol(this));
+    if(initUacPct!=UsbExclusive.uacVolume(this))UsbExclusive.setUacVolume(this,initUacPct);
     final float initUacGain=(chosenUac!=null && chosenUac.healthy())
-     ?chosenUac.applyVolume(UsbExclusive.uacVolume(this),UsbExclusive.uacHwVolume(this))
-     :UsbExclusive.uacGain(UsbExclusive.uacVolume(this));
+     ?chosenUac.applyVolume(initUacPct,UsbExclusive.uacHwVolume(this))
+     :UsbExclusive.uacGain(initUacPct);
     main.post(()->{
      if(ticket!=generation || player!=target){if(!UsbExclusive.enabled(this))closeUacSession(true);syncPowerLocks();return;}
      sourceSpec=finalSpec;usbStatus=chosenMsg;
@@ -521,7 +523,7 @@ public class PlayerService extends MediaBrowserService {
       boolean spkSafe=!uacOn && audio!=null && !UsbExclusive.hasExternalOutput(audio);
       hp.setSpeakerSafe(spkSafe);
       hp.setUacGain(initUacGain);
-      hp.setListeningVolume(UsbExclusive.uacVolume(this)/100f);
+      hp.setListeningVolume(initUacPct/100f);
       hp.setBitrateHint(bitrateKbps);
       hp.setDspConfig(HiFiDsp.load(this));
       hp.setSleepGain(currentSleepGain);
@@ -698,7 +700,9 @@ public class PlayerService extends MediaBrowserService {
   update();
  }
  public void setUacVolume(int percent){
-  int clamped=Math.max(0,Math.min(100,percent));
+  boolean earOn=UsbExclusive.earCareEnabled(this);
+  int cap=UsbExclusive.earCareMaxUacVol(this);
+  int clamped=UsbExclusive.clampSafeUacVolume(percent,earOn,cap);
   int prev=UsbExclusive.uacVolume(this);
   if(clamped==prev && pendingUacVol.get()<0){
    notifyUiListeners();
@@ -709,6 +713,42 @@ public class PlayerService extends MediaBrowserService {
   if(uacVolumeProvider!=null)uacVolumeProvider.setCurrentVolume(ultra?clamped:(clamped+1)/2);
   if(player instanceof HiResPlayer)((HiResPlayer)player).setListeningVolume(clamped/100f);
   applyCurrentUacVolume(clamped);
+ }
+ public void setEarCareEnabled(boolean on){
+  UsbExclusive.setEarCareEnabled(this,on);
+  if(on){
+   int cur=UsbExclusive.uacVolume(this);
+   int safe=UsbExclusive.clampSafeUacVolume(cur,true,UsbExclusive.earCareMaxUacVol(this));
+   if(safe<cur)setUacVolume(safe);
+  }else{
+   earCareTracker.reset();
+  }
+  refreshDsp();
+ }
+ public void setEarCareMaxUacVol(int cap){
+  UsbExclusive.setEarCareMaxUacVol(this,cap);
+  if(UsbExclusive.earCareEnabled(this)){
+   int cur=UsbExclusive.uacVolume(this);
+   int safe=UsbExclusive.clampSafeUacVolume(cur,true,UsbExclusive.earCareMaxUacVol(this));
+   if(safe<cur)setUacVolume(safe);
+  }
+  update();
+ }
+ public void setEarCareRestMinutes(int minutes){
+  UsbExclusive.setEarCareRestMinutes(this,minutes);
+  update();
+ }
+ public int earCarePlayMinutes(){return earCareTracker.activeMinutes();}
+ public boolean earCareRestReminderActive(){
+  return UsbExclusive.earCareEnabled(this) && earCareTracker.shouldRemind(UsbExclusive.earCareRestMinutes(this));
+ }
+ public String earCareRestBannerText(){
+  int mins=Math.max(UsbExclusive.earCareRestMinutes(this),earCareTracker.activeMinutes());
+  return "🎧 护耳提醒 · 已连续戴耳机 "+mins+" 分钟，建议休息 5 分钟（点此知道了）";
+ }
+ public void dismissEarCareReminder(){
+  earCareTracker.dismissReminder(UsbExclusive.earCareRestMinutes(this));
+  update();
  }
  public String audioTelemetry(){
   return (player instanceof HiResPlayer)?((HiResPlayer)player).telemetrySummary():"";
@@ -876,7 +916,7 @@ public class PlayerService extends MediaBrowserService {
   boolean btOn=audio!=null && !uacOn && UsbExclusive.hasBluetoothOutput(audio) && UsbExclusive.btEnhance(this);
   boolean spkSafe=audio!=null && !uacOn && !UsbExclusive.hasExternalOutput(audio);
   if(player instanceof HiResPlayer){HiResPlayer hp=(HiResPlayer)player;hp.setSpeakerSafe(spkSafe);hp.setBluetoothActive(btOn);hp.setDspConfig(cfg);update();}
-  else if((!cfg.isBitPerfectBypass() || btOn) && current()!=null && (ready || loading))outputModeChanged();
+  else if((!cfg.isBitPerfectBypass() || btOn || UsbExclusive.earCareEnabled(this)) && current()!=null && (ready || loading))outputModeChanged();
   else update();
  }
  private UsbExclusive.SourceSpec cachedOrProbe(String source,Map<String,String> headers){
@@ -1192,7 +1232,16 @@ public class PlayerService extends MediaBrowserService {
   if(playlists==null)playlists=new PlaylistStore(new PlaylistStore.Storage(){public String read(){return p.getString("playlists","[]");}public void write(String s){p.edit().putString("playlists",s).apply();}});
   if(history==null){history=new ListeningHistory(new ListeningHistory.Storage(){public String read(){return p.getString("history","[]");}public void write(String s){p.edit().putString("history",s).apply();}});listening=new ListeningSession(history);}
  }
- private void sampleListening(){if(listening!=null)listening.sample(current(),playing() && !seeking && playWhenReady,SystemClock.elapsedRealtime(),System.currentTimeMillis());}
+ private final UsbExclusive.EarCareTracker earCareTracker=new UsbExclusive.EarCareTracker();
+ private void sampleListening(){
+  long nowElapsed=SystemClock.elapsedRealtime();
+  boolean isPlayingNow=playing() && !seeking && playWhenReady;
+  if(listening!=null)listening.sample(current(),isPlayingNow,nowElapsed,System.currentTimeMillis());
+  boolean hasHp=(uacSession!=null && uacSession.healthy()) || UsbExclusive.hasExternalOutput(audio);
+  boolean wasRem=earCareRestReminderActive();
+  earCareTracker.update(nowElapsed,UsbExclusive.earCareEnabled(this) && isPlayingNow && hasHp,UsbExclusive.earCareRestMinutes(this));
+  if(!wasRem && earCareRestReminderActive())notifyUiListeners();
+ }
  public PlaylistStore playlists(){musicStores();return playlists;}
  public ArrayList<ListeningHistory.Entry> listeningHistory(){musicStores();sampleListening();return history.ranked(System.currentTimeMillis());}
  public void clearListeningHistory(){musicStores();listening.end(SystemClock.elapsedRealtime(),System.currentTimeMillis());history.clear();listening=new ListeningSession(history);sampleListening();}

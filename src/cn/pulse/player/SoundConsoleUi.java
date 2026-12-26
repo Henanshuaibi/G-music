@@ -188,7 +188,16 @@ final class SoundConsoleUi {
   box.addView(volBar,new LinearLayout.LayoutParams(-1,act.dp(40)));
   volBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
    public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}
-   public void onProgressChanged(SeekBar s,int p,boolean user){if(!user)return;if(service!=null)service.setUacVolume(p);else UsbExclusive.setUacVolume(act,p);volLabel.setText("USB 独占音量  "+UsbExclusive.uacVolumeLabel(p));}
+   public void onProgressChanged(SeekBar s,int p,boolean user){
+    if(!user)return;
+    boolean earOn=UsbExclusive.earCareEnabled(act);
+    int cap=UsbExclusive.earCareMaxUacVol(act);
+    int safe=UsbExclusive.clampSafeUacVolume(p,earOn,cap);
+    if(safe!=p)s.setProgress(safe);
+    if(service!=null)service.setUacVolume(safe);else UsbExclusive.setUacVolume(act,safe);
+    boolean capped=earOn && cap<100 && safe>=cap;
+    volLabel.setText("USB 独占音量  "+UsbExclusive.uacVolumeLabel(safe)+(capped?" · 护耳上限":""));
+   }
   });
 
   CheckedTextView usbRow=(CheckedTextView)act.getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,box,false);
@@ -215,6 +224,71 @@ final class SoundConsoleUi {
   });
   box.addView(nightRow);
 
+  CheckedTextView earCareRow=(CheckedTextView)act.getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,box,false);
+  earCareRow.setText("护耳听力保护（防久听疲劳与突响）\n柔化 3.4k/7.2k 刺耳峰 · 轻柔外化 · 防切歌爆响 · -2.5dBTP 尖峰护盾");
+  earCareRow.setTextColor(0xffb8f2d8);earCareRow.setTextSize(13);earCareRow.setPadding(act.dp(8),act.dp(8),act.dp(8),act.dp(8));
+  earCareRow.setOnClickListener(v->{
+   boolean next=!UsbExclusive.earCareEnabled(act);
+   if(service!=null)service.setEarCareEnabled(next);else UsbExclusive.setEarCareEnabled(act,next);
+   refreshUi[0].run();act.refresh();
+   act.toast(next?"已开启护耳保护：防疲劳滤峰 + 突响稳压 + 安全音量上限":"已关闭护耳听力保护");
+  });
+  box.addView(earCareRow);
+
+  final LinearLayout earCareBox=new LinearLayout(act);
+  earCareBox.setOrientation(LinearLayout.VERTICAL);
+  earCareBox.setPadding(act.dp(10),act.dp(8),act.dp(10),act.dp(8));
+  earCareBox.setBackground(UiStyle.roundedStrokeBg(act,0x1a6cd9a8,0x446cd9a8,0.8f,12));
+  LinearLayout.LayoutParams ecLp=new LinearLayout.LayoutParams(-1,-2);ecLp.setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(8));
+  box.addView(earCareBox,ecLp);
+
+  final TextView earCareMeta=act.text("",11,0xff9ee8c7);
+  earCareMeta.setGravity(Gravity.LEFT);earCareMeta.setLineSpacing(0,1.2f);
+  earCareMeta.setPadding(act.dp(2),0,act.dp(2),act.dp(6));
+  earCareBox.addView(earCareMeta);
+
+  TextView capTitle=act.text("USB 独占安全音量上限（防止小尾巴误触震耳）",11,0xffb4c4bc);
+  capTitle.setGravity(Gravity.LEFT);capTitle.setPadding(act.dp(2),0,act.dp(2),act.dp(3));
+  earCareBox.addView(capTitle);
+  final int[] capVals={60,70,80,100};
+  final String[] capNames={"60% 极柔","70% 推荐","80% 宽松","不限"};
+  final Button[] capBtns=new Button[capVals.length];
+  LinearLayout capRow=new LinearLayout(act);
+  earCareBox.addView(capRow,new LinearLayout.LayoutParams(-1,-2));
+  for(int i=0;i<capVals.length;i++){
+   final int val=capVals[i];
+   Button cb=act.button(capNames[i],()->{
+    if(service!=null)service.setEarCareMaxUacVol(val);else UsbExclusive.setEarCareMaxUacVol(act,val);
+    refreshUi[0].run();act.refresh();
+    act.toast("护耳 USB 音量上限已设为："+UsbExclusive.earCareCapLabel(val));
+   });
+   cb.setTextSize(11f);cb.setSingleLine(true);cb.setPadding(act.dp(4),0,act.dp(4),0);
+   capBtns[i]=cb;
+   LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(0,act.dp(34),1f);clp.setMargins(act.dp(2),act.dp(2),act.dp(2),act.dp(6));
+   capRow.addView(cb,clp);
+  }
+
+  TextView restTitle=act.text("连续戴耳机久听提醒（WHO 60/60 护耳建议）",11,0xffb4c4bc);
+  restTitle.setGravity(Gravity.LEFT);restTitle.setPadding(act.dp(2),0,act.dp(2),act.dp(3));
+  earCareBox.addView(restTitle);
+  final int[] restVals={30,45,60,0};
+  final String[] restNames={"30分","45分","60分","关闭"};
+  final Button[] restBtns=new Button[restVals.length];
+  LinearLayout restRow=new LinearLayout(act);
+  earCareBox.addView(restRow,new LinearLayout.LayoutParams(-1,-2));
+  for(int i=0;i<restVals.length;i++){
+   final int mins=restVals[i];
+   Button rb=act.button(restNames[i],()->{
+    if(service!=null)service.setEarCareRestMinutes(mins);else UsbExclusive.setEarCareRestMinutes(act,mins);
+    refreshUi[0].run();act.refresh();
+    act.toast(mins>0?"已设为连续戴耳机 "+mins+" 分钟提醒休息":"已关闭连续久听提醒");
+   });
+   rb.setTextSize(11f);rb.setSingleLine(true);rb.setPadding(act.dp(4),0,act.dp(4),0);
+   restBtns[i]=rb;
+   LinearLayout.LayoutParams rlp=new LinearLayout.LayoutParams(0,act.dp(34),1f);rlp.setMargins(act.dp(2),act.dp(2),act.dp(2),act.dp(2));
+   restRow.addView(rb,rlp);
+  }
+
   box.addView(act.hairlineDivider());
 
   Button biliSessBtn=act.button("",()->showBiliSessdata(act,service,()->{refreshUi[0].run();act.refresh();}));
@@ -226,6 +300,15 @@ final class SoundConsoleUi {
 
   Button advPlayBtn=act.button("USB 高级设置与播放偏好（升频 / 滤波 / 百级音量 / 保活…）",()->showAdvancedPlayback(act,service,()->{refreshUi[0].run();act.refresh();}));
   box.addView(advPlayBtn,new LinearLayout.LayoutParams(-1,act.dp(42)){{setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(2));}});
+
+  final Runnable syncEarCareMeta=()->{
+   int mins=service==null?0:service.earCarePlayMinutes();
+   int lim=UsbExclusive.earCareRestMinutes(act);
+   StringBuilder em=new StringBuilder("本轮已连续戴耳机 ").append(mins).append(" 分钟");
+   if(lim>0)em.append(" / ").append(lim).append(" 分钟提醒");
+   em.append(" · 摘下暂停 5 分钟自动清零");
+   earCareMeta.setText(em.toString());
+  };
 
   refreshUi[0]=()->{
    int v=UsbExclusive.uacVolume(act);HiFiDsp.Config dc=HiFiDsp.load(act);int activeProf=HiFiDsp.activeProfile(act);
@@ -264,13 +347,33 @@ final class SoundConsoleUi {
    android.hardware.usb.UsbDevice dac=UsbDacDriver.findDac(um);
    authBtn.setVisibility(dac!=null && !um.hasPermission(dac)?View.VISIBLE:View.GONE);
    bgBtn.setVisibility(act.batteryRestricted()?View.VISIBLE:View.GONE);
+   boolean earOn=UsbExclusive.earCareEnabled(act);
+   int earCap=UsbExclusive.earCareMaxUacVol(act);
+   int earRest=UsbExclusive.earCareRestMinutes(act);
    boolean showUsbVol=(dac!=null) || UsbExclusive.enabled(act) || (service!=null && service.activeUacSession()!=null);
    volLabel.setVisibility(showUsbVol?View.VISIBLE:View.GONE);
    volBar.setVisibility(showUsbVol?View.VISIBLE:View.GONE);
-   volLabel.setText("USB 独占音量  "+UsbExclusive.uacVolumeLabel(v));
+   boolean capped=earOn && earCap<100 && v>=earCap;
+   volLabel.setText("USB 独占音量  "+UsbExclusive.uacVolumeLabel(v)+(capped?" · 护耳上限":""));
    if(!volBar.isPressed() && volBar.getProgress()!=v)volBar.setProgress(v);
    usbRow.setChecked(UsbExclusive.enabled(act));
    nightRow.setChecked(dc.nightLoudness);
+   earCareRow.setChecked(earOn);
+   earCareBox.setVisibility(earOn?View.VISIBLE:View.GONE);
+   if(earOn){
+    syncEarCareMeta.run();
+    int mint=0xff6cd9a8;
+    for(int i=0;i<capVals.length;i++){
+     boolean sel=(capVals[i]==earCap);
+     capBtns[i].setTextColor(sel?selText:Color.WHITE);
+     capBtns[i].setBackground(sel?UiStyle.roundedBg(act,mint,10):UiStyle.roundedStrokeBg(act,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,10));
+    }
+    for(int i=0;i<restVals.length;i++){
+     boolean sel=(restVals[i]==earRest);
+     restBtns[i].setTextColor(sel?selText:Color.WHITE);
+     restBtns[i].setBackground(sel?UiStyle.roundedBg(act,mint,10):UiStyle.roundedStrokeBg(act,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,10));
+    }
+   }
    biliSessBtn.setText(BiliClient.hasUserSessdata(act)?"B站登录凭证（SESSDATA）：已启用 · 管理":"配置 B站登录凭证（免费稳拿高码率 / 会员 FLAC）");
    statusInfo.setText(UsbExclusive.compactSummary(act,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.engineNote(),service==null?"":service.audioTelemetry())+"\n点此查看完整硬件链路与峰值诊断 ›");
   };
@@ -281,6 +384,7 @@ final class SoundConsoleUi {
   meterTick[0]=()->{
    if(act.isFinishing() || act.isDestroyed() || dlgRef[0]==null || !dlgRef[0].isShowing())return;
    statusInfo.setText(UsbExclusive.compactSummary(act,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.engineNote(),service==null?"":service.audioTelemetry())+"\n点此查看完整硬件链路与峰值诊断 ›");
+   if(earCareBox.getVisibility()==View.VISIBLE)syncEarCareMeta.run();
    handler.postDelayed(meterTick[0],1000L);
   };
   if(service!=null)service.addListener(liveSync);

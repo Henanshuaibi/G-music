@@ -807,6 +807,7 @@ public final class Convolver {
  private boolean ready=false;
 
  public boolean isReady(){return ready;}
+ public boolean isTrueStereo(){return ready && trueStereo;}
  public int latencyFrames(){return ready?BLOCK:0;}
 
  public void reset(){

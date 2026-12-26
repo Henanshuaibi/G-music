@@ -509,6 +509,7 @@ public final class HiFiDsp {
   private final Biquad nightBass=new Biquad(),nightAir=new Biquad();
   private final Biquad subExtract=new Biquad(),subTight=new Biquad(),subMudCut=new Biquad();
   private final Biquad lossyMudCut=new Biquad(),lossyClarLift=new Biquad();
+  private final Biquad earFatigueCut=new Biquad(),earSibilanceCut=new Biquad();
   private final Convolver convolver=new Convolver();
   private final MasteringEngine mastering=new MasteringEngine();
   private double[] scratchL=new double[2048],scratchR=new double[2048];
@@ -528,13 +529,14 @@ public final class HiFiDsp {
   private double subDcL,subDcR,subHp78L,subHp78R,subLp215L,subLp215R;
   private double subHpAlpha,subLpAlpha;
 
-  // Symmetric dual-envelope multiband transient designer ("揭纱开窗") states (850Hz-6.2kHz tactile body + gentle >6.2kHz sibilance guard)
+  // Symmetric dual-envelope multiband transient designer ("揭纱开窗") states (850Hz-3.8kHz tactile body + gentle >3.8kHz sibilance guard)
   private double trLpL,trLpR,trHiLpL,trHiLpR,trSplitAlpha,trHiAlpha;
   private double trFastEnv,trSlowEnv;
   private double trFastAlpha,trSlowAlpha;
 
-  // RMS Loudness Norm + Zero-latency fallback Limiter + 12ms Zero-Click Crossfade states
+  // RMS Loudness Norm + Ear-Care Downward-Only Anti-Blast Leveler + Fallback Limiter + 12ms Zero-Click Crossfade
   private double rmsPower=-1.0,normGain=1.0,rmsAlpha=0.00002,gainAlpha=0.00006;
+  private double earRmsPower=-1.0,earLevelGain=1.0,earRmsAlpha=0.00012,earAttAlpha=0.00018,earRelAlpha=0.000025;
   private double limGain=1.0,limAtt=0.1,limRel=0.0005;
   private boolean hadLiveOutput=false,hadBypassOutput=false;
   private volatile boolean lastUsedLookahead=false,lastCutoffRescueActive=false;
@@ -551,6 +553,7 @@ public final class HiFiDsp {
    nightBass.resetState();nightAir.resetState();
    subExtract.resetState();subTight.resetState();subMudCut.resetState();
    lossyMudCut.resetState();lossyClarLift.resetState();
+   earFatigueCut.resetState();earSibilanceCut.resetState();
    convolver.reset();
    mastering.reset();
    java.util.Arrays.fill(haasBuf,0.0);haasIdx=0;sideLowState=midLpState=0;
@@ -558,7 +561,7 @@ public final class HiFiDsp {
    dcL=dcR=warmSilkL=warmSilkR=0;
    subDcL=subDcR=subHp78L=subHp78R=subLp215L=subLp215R=0;
    trLpL=trLpR=trHiLpL=trHiLpR=trFastEnv=trSlowEnv=0;
-   rmsPower=-1.0;normGain=1.0;limGain=1.0;
+   rmsPower=-1.0;normGain=1.0;earRmsPower=-1.0;earLevelGain=1.0;limGain=1.0;
    hadLiveOutput=false;hadBypassOutput=false;lastUsedLookahead=false;lastCutoffRescueActive=false;lastConfigHash=0;xfadePos=0;xfadeLen=0;prevOutL=0.0;prevOutR=0.0;
   }
   public void resetTelemetry(){mastering.resetTelemetry();}
@@ -589,6 +592,9 @@ public final class HiFiDsp {
     subLpAlpha=1.0-Math.exp(-2.0*Math.PI*138.0/rate);
     lossyMudCut.peaking(rate,220.0,1.15,-1.8);
     lossyClarLift.peaking(rate,3200.0,1.15,1.1);
+    // Ear-Care acoustic fatigue relief: softens 3.4kHz ear-canal resonance peak & 7.2kHz harsh sibilance while keeping 12kHz+ air clear
+    earFatigueCut.peaking(rate,3400.0,1.0,-2.1);
+    earSibilanceCut.peaking(rate,7200.0,2.1,-2.6);
     subDcL=subDcR=subHp78L=subHp78R=subLp215L=subLp215R=0;
     trSplitAlpha=1.0-Math.exp(-2.0*Math.PI*850.0/rate);
     trHiAlpha=1.0-Math.exp(-2.0*Math.PI*Math.min(3800.0,rate*0.36)/rate);
@@ -599,6 +605,10 @@ public final class HiFiDsp {
     airAlpha=1.0-Math.exp(-2.0*Math.PI*1400.0/rate);
     rmsAlpha=1.0-Math.exp(-1.0/(rate*1.1));
     gainAlpha=1.0-Math.exp(-1.0/(rate*0.35));
+    earRmsAlpha=1.0-Math.exp(-1.0/(rate*0.18));
+    earAttAlpha=1.0-Math.exp(-1.0/(rate*0.12));
+    earRelAlpha=1.0-Math.exp(-1.0/(rate*0.85));
+    earRmsPower=-1.0;earLevelGain=1.0;
     limAtt=1.0-Math.exp(-1.0/(rate*0.0003));
     limRel=1.0-Math.exp(-1.0/(rate*0.048));
     limGain=1.0;
@@ -791,6 +801,9 @@ public final class HiFiDsp {
    process(buf,offset,sampleCount,channels,sampleRate,cfg,btAuto,sourceLossless,volumeLevel,forceBypass,false);
   }
   public void process(float[] buf,int offset,int sampleCount,int channels,int sampleRate,Config cfg,boolean btAuto,boolean sourceLossless,float volumeLevel,boolean forceBypass,boolean lowBitrateRescue){
+   process(buf,offset,sampleCount,channels,sampleRate,cfg,btAuto,sourceLossless,volumeLevel,forceBypass,lowBitrateRescue,false);
+  }
+  public void process(float[] buf,int offset,int sampleCount,int channels,int sampleRate,Config cfg,boolean btAuto,boolean sourceLossless,float volumeLevel,boolean forceBypass,boolean lowBitrateRescue,boolean earCare){
    if(sampleCount<=0 || channels<=0)return;
    final int frames=sampleCount/channels;
    if(frames<=0)return;
@@ -802,7 +815,8 @@ public final class HiFiDsp {
     ?new Config(6,cfg==null?0:cfg.stage3d,cfg==null?0:cfg.bassDb,cfg==null?0:cfg.vocalDb,cfg==null?0:cfg.airDb,cfg!=null && cfg.loudnessNorm,cfg==null?0:cfg.crossfeed,cfg==null?0:cfg.warmth,cfg==null?0:cfg.balanceSteps,cfg==null?0:cfg.deessDb,cfg!=null && cfg.ispProtect,cfg!=null && cfg.lossyAir,cfg!=null && cfg.nightLoudness,cfg==null?ParametricEq.EMPTY:cfg.peq,cfg==null?0:cfg.convolver,cfg==null?0:cfg.clarity,cfg==null?0:cfg.subBass,cfg!=null && cfg.loudnessMakeup,cfg==null?0:cfg.multiband,cfg==null?0:cfg.holographic,cfg==null?0:cfg.dseeMode,cfg==null?100:cfg.convMix)
     :cfg;
    if(eff==null)return;
-   int nightStep=eff.nightLoudness?(int)Math.round(nightLoudnessFactor(volumeLevel)*20.0):0;
+   final boolean doEarCare=earCare;
+   int nightStep=(eff.nightLoudness || doEarCare)?(int)Math.round(nightLoudnessFactor(volumeLevel)*20.0):0;
    boolean doLossyRescue=lowBitrateRescue && !sourceLossless && !eff.isBitPerfectBypass();
    int effDseeMode=doLossyRescue?Math.max(1,eff.dseeMode):eff.dseeMode;
    boolean doDsee=effDseeMode>0 && (effDseeMode==2 || !sourceLossless) && sampleRate>=40000;
@@ -813,29 +827,32 @@ public final class HiFiDsp {
    boolean doSub=eff.subBass>0;
    boolean doMultiband=eff.multiband>0;
    boolean doHolo=eff.holographic>0 && channels>=2;
-   boolean anyWork=btAuto || doEq || doPeq || nightStep>0 || doConv || doClarity || doSub || doMultiband || doHolo || eff.crossfeed>0 || eff.stage3d>0 || eff.warmth>0 || eff.balanceSteps!=0 || eff.loudnessNorm || eff.ispProtect || doDsee || doLossyRescue;
+   boolean anyWork=doEarCare || btAuto || doEq || doPeq || nightStep>0 || doConv || doClarity || doSub || doMultiband || doHolo || eff.crossfeed>0 || eff.stage3d>0 || eff.warmth>0 || eff.balanceSteps!=0 || eff.loudnessNorm || eff.ispProtect || doDsee || doLossyRescue;
    if(!anyWork){
     finishBypassFade(buf,offset,frames,channels,sampleRate);
     return;
    }
-   int cfgHash=configHash(eff,btAuto)^(doLossyRescue?0x5a5a5a:0);
+   int cfgHash=configHash(eff,btAuto)^(doLossyRescue?0x5a5a5a:0)^(doEarCare?0x2d2d2d:0);
    if((hadLiveOutput && cfgHash!=lastConfigHash) || hadBypassOutput){
     xfadeLen=Math.max(64,Math.min(1024,sampleRate*12/1000));xfadePos=0;
    }
    hadBypassOutput=false;
    lastConfigHash=cfgHash;
    ensureSetup(sampleRate,eff,nightStep);
+   if(!doEarCare){earRmsPower=-1.0;earLevelGain=1.0;}
 
    final boolean runConv=doConv && convolver.isReady();
-   final boolean doCf=eff.crossfeed>0 && channels>=2;
+   final boolean earAutoCf=doEarCare && channels>=2 && eff.crossfeed<=0 && !(runConv && convolver.isTrueStereo());
+   final boolean doCf=(eff.crossfeed>0 || earAutoCf) && channels>=2;
    final boolean do3d=eff.stage3d>0 && channels>=2;
    final boolean doWarmth=eff.warmth>0;
    final boolean doBal=eff.balanceSteps!=0 && channels>=2;
    final boolean doNorm=eff.loudnessNorm;
-   final boolean doIsp=eff.ispProtect;
+   final boolean doEarLevel=doEarCare && !doNorm;
+   final boolean doIsp=eff.ispProtect || doEarCare;
    final boolean doNight=nightStep>0;
    final boolean doMakeup=eff.loudnessMakeup;
-   final boolean useLookahead=doMakeup || doMultiband || doHolo || runConv;
+   final boolean useLookahead=doMakeup || doMultiband || doHolo || runConv || doEarCare;
    final boolean useFastLimiter=!useLookahead && (doClarity || doSub || doDsee);
    final boolean useScratch=runConv || doMultiband || doHolo || doDsee || doWarmth || doClarity || useLookahead;
    lastUsedLookahead=useLookahead;
@@ -857,9 +874,9 @@ public final class HiFiDsp {
    final double effEqPreamp=useLookahead?Math.pow(totalPreamp,0.76):totalPreamp;
    final double effPeqPreamp=useLookahead?Math.pow(peqPreamp,0.76):peqPreamp;
    final double effNightPreamp=useLookahead?Math.pow(nightPreamp,0.72):nightPreamp;
-   final double cfFeed=eff.crossfeed==2?0.38:0.25;
+   final double cfFeed=eff.crossfeed==2?0.38:(eff.crossfeed==1?0.25:0.18);
    final double cfNorm=1.0/(1.0+cfFeed);
-   final double cfHfComp=eff.crossfeed==2?0.14:0.09;
+   final double cfHfComp=eff.crossfeed==2?0.14:(eff.crossfeed==1?0.09:0.0);
    final double width=eff.stage3d==2?1.58:(eff.stage3d==1?1.30:1.15);
    final double haasMix=eff.stage3d==2?0.18:(eff.stage3d==1?0.10:0.05);
    final double trim=eff.stage3d==2?0.90:(eff.stage3d==1?0.95:0.97);
@@ -868,6 +885,7 @@ public final class HiFiDsp {
    final double balAtt=doBal?Math.pow(10.0,-Math.abs(eff.balanceSteps)*0.2/20.0):1.0;
    final boolean balRightAtt=eff.balanceSteps<0;
    final double targetRms=0.178;
+   final double earSafeRms=0.145; // -16.8 dBFS downward-only comfortable ceiling (never boosts quiet tracks/noise floor!)
 
    // Compute gentle loudness-matched makeup gain without slamming hot pop masters into brickwall limiting
    double makeupGain=1.0;
@@ -884,7 +902,7 @@ public final class HiFiDsp {
 
    if(useScratch && scratchL.length<frames){scratchL=new double[frames];scratchR=new double[frames];}
 
-   // Stage 1: ISP / Norm / EQ / PEQ / Night Loudness / Lossy Rescue / MaxxBass
+   // Stage 1: ISP / Norm / EQ / PEQ / Night Loudness / Ear-Care Fatigue Relief / Lossy Rescue / MaxxBass
    for(int f=0;f<frames;f++){
     int idx=offset+f*channels;
     double l=buf[idx],r=channels>=2?buf[idx+1]:l;
@@ -899,6 +917,14 @@ public final class HiFiDsp {
       normGain+=gainAlpha*(desired-normGain);
      }
      l*=normGain;r*=normGain;
+    }else if(doEarLevel){
+     double instPower=0.5*(l*l+r*r);
+     if(earRmsPower<0.0)earRmsPower=instPower;
+     else earRmsPower+=earRmsAlpha*(instPower-earRmsPower);
+     double curRms=Math.sqrt(Math.max(1e-6,earRmsPower));
+     double desired=curRms>earSafeRms?Math.max(0.42,earSafeRms/curRms):1.0;
+     earLevelGain+=(desired<earLevelGain?earAttAlpha:earRelAlpha)*(desired-earLevelGain);
+     l*=earLevelGain;r*=earLevelGain;
     }
     if(doEq){
      l*=effEqPreamp;r*=effEqPreamp;
@@ -912,6 +938,10 @@ public final class HiFiDsp {
      l*=effNightPreamp;r*=effNightPreamp;
      if(nightBass.active){l=nightBass.stepL(l);if(channels>=2)r=nightBass.stepR(r);}
      if(nightAir.active){l=nightAir.stepL(l);if(channels>=2)r=nightAir.stepR(r);}
+    }
+    if(doEarCare){
+     if(earFatigueCut.active){l=earFatigueCut.stepL(l);if(channels>=2)r=earFatigueCut.stepR(r);}
+     if(earSibilanceCut.active){l=earSibilanceCut.stepL(l);if(channels>=2)r=earSibilanceCut.stepR(r);}
     }
     if(channels<2)r=l;
     if(doLossyRescue){
@@ -955,7 +985,7 @@ public final class HiFiDsp {
    if(doMultiband)mastering.processMultiband(scratchL,scratchR,frames,eff.multiband);
    if(doDsee)mastering.processDsee(scratchL,scratchR,frames,effDseeMode,sourceLossless);
    if(doClarity){
-    // Sibilance-Guarded Precision Transient Sculptor: full tactile punch on 850Hz-6.2kHz (snare/pluck/piano/vocal clarity), 50% gentler on >6.2kHz sibilance, 0.0000 steady-state THD
+    // Sibilance-Guarded Precision Transient Sculptor: full tactile punch on 850Hz-3.8kHz (snare/pluck/piano/vocal clarity), 18% gentle on >3.8kHz sibilance, 0.0000 steady-state THD
     for(int f=0;f<frames;f++){
      double l=scratchL[f],r=scratchR[f];
      trLpL+=trSplitAlpha*(l-trLpL);double mhL=l-trLpL;
@@ -974,8 +1004,9 @@ public final class HiFiDsp {
    if(doHolo)mastering.processHolographic(scratchL,scratchR,frames,eff.holographic);
 
    // Stage 3a: Crossfeed / Stage3D (linear stereo stage)
-   // With lookahead ISP protection active, hold true peak strictly at -0.8 dBTP (0.912) to prevent DAC oversampling clipping
-   final double ceiling=useLookahead?(doIsp?0.912:0.966):(doIsp?0.966:0.955);
+   // With lookahead ISP protection active, hold true peak strictly at -0.8 dBTP (0.912); Ear-Care tightens ceiling to -2.5 dBTP (0.75) against sudden acoustic spikes!
+   double ceiling=useLookahead?(doIsp?0.912:0.966):(doIsp?0.966:0.955);
+   if(doEarCare)ceiling=Math.min(ceiling,0.75);
    if(doCf || do3d){
     for(int f=0;f<frames;f++){
      int idx=offset+f*channels;

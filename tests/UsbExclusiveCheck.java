@@ -1430,6 +1430,87 @@ public final class UsbExclusiveCheck {
   expect(stad3k>1.2 && hall4k8>1.0,"v1.43 Comb-free reflections open Stadium 3k ("+String.format(Locale.US,"%+.1fdB",stad3k)+") & Vienna Hall 4.8k ("+String.format(Locale.US,"%+.1fdB",hall4k8)+")");
 
   System.out.println("PASS: v1.43 Musicality Suite (PCHIP FIR + Zero-IMD Tube + Sibilance-Guarded Clarity + 12dB/oct Holo + Comb-Free Spaces)");
+
+  // --- v1.44 Ear-Care Hearing Protection Suite ---
+  // (1) Safe UAC volume clamping
+  expect(UsbExclusive.clampSafeUacVolume(92,false,70)==92,"Ear-Care off keeps 92%");
+  expect(UsbExclusive.clampSafeUacVolume(92,true,70)==70 && UsbExclusive.clampSafeUacVolume(55,true,70)==55,"Ear-Care 70% cap clamps 92->70 and keeps 55");
+  expect(UsbExclusive.clampSafeUacVolume(70,true,60)==60 && UsbExclusive.clampSafeUacVolume(95,true,100)==95,"Ear-Care 60% and unlimited caps");
+
+  // (2) Continuous headphone exposure tracker (WHO 60/60 + 5-min auto-reset)
+  UsbExclusive.EarCareTracker tr=new UsbExclusive.EarCareTracker();
+  long now=100_000L;
+  tr.update(now,true,60);
+  for(int s=0;s<59*12;s++){now+=5_000L;tr.update(now,true,60);}
+  expect(tr.activeMinutes()==59 && !tr.shouldRemind(60),"EarCareTracker 59m no remind yet: "+tr.activeMinutes());
+  for(int s=0;s<12;s++){now+=5_000L;tr.update(now,true,60);}
+  expect(tr.activeMinutes()==60 && tr.shouldRemind(60),"EarCareTracker triggers reminder at 60m");
+  tr.dismissReminder(60);
+  expect(!tr.shouldRemind(60),"EarCareTracker dismiss silences current cycle");
+  for(int s=0;s<60*12;s++){now+=5_000L;tr.update(now,true,60);}
+  expect(tr.activeMinutes()==120 && tr.shouldRemind(60),"EarCareTracker reminds again on second cycle (120m)");
+  // 4m30s pause does NOT reset
+  now+=5_000L;tr.update(now,false,60);
+  now+=270_000L;tr.update(now,true,60);
+  expect(tr.activeMinutes()>=120,"EarCareTracker preserves exposure under 5-min rest");
+  // >=5m pause auto-resets exposure cleanly
+  now+=5_000L;tr.update(now,false,60);
+  now+=305_000L;tr.update(now,true,60);
+  expect(tr.activeMinutes()==0 && !tr.shouldRemind(60),"EarCareTracker resets cleanly after 5-min rest");
+
+  // (3) Ear-Care DSP: 3.4kHz fatigue cut + 7.2kHz sibilance cut relative to 1kHz (at low quiet level so leveler stays at unity)
+  HiFiDsp.Config pureCfg=new HiFiDsp.Config(0,0);
+  float[] earTone=new float[16384*2];
+  for(int f=0;f<16384;f++){
+   float s=(float)(0.04*(Math.sin(2.0*Math.PI*1000.0*f/48000.0)+Math.sin(2.0*Math.PI*3400.0*f/48000.0)+Math.sin(2.0*Math.PI*7200.0*f/48000.0)));
+   earTone[f*2]=earTone[f*2+1]=s;
+  }
+  auditDsp.reset();auditDsp.process(earTone,0,earTone.length,2,48000,pureCfg,false,true,1.0f,false,false,true);
+  double ear1k=dftAmpBh(earTone,4096,8192,48000,1000.0);
+  double ear3k4Db=20.0*Math.log10(dftAmpBh(earTone,4096,8192,48000,3400.0)/ear1k);
+  double ear7k2Db=20.0*Math.log10(dftAmpBh(earTone,4096,8192,48000,7200.0)/ear1k);
+  expect(ear3k4Db<-1.0 && ear3k4Db>-2.3 && ear7k2Db<-1.8 && ear7k2Db>-3.2,"v1.44 Ear-Care tames 3.4k ("+String.format(Locale.US,"%+.2fdB",ear3k4Db)+") & 7.2k ("+String.format(Locale.US,"%+.2fdB",ear7k2Db)+")");
+
+  // (4) Downward-only anti-blast RMS leveler: NEVER boosts quiet 0.03 signal, cleanly tames loud 0.65 blast
+  float[] quietSine=new float[24000*2],loudSine=new float[48000*2];
+  for(int f=0;f<24000;f++){float s=(float)(0.03*Math.sin(2.0*Math.PI*1000.0*f/48000.0));quietSine[f*2]=quietSine[f*2+1]=s;}
+  for(int f=0;f<48000;f++){float s=(float)(0.65*Math.sin(2.0*Math.PI*1000.0*f/48000.0));loudSine[f*2]=loudSine[f*2+1]=s;}
+  auditDsp.reset();auditDsp.process(quietSine,0,quietSine.length,2,48000,pureCfg,false,true,1.0f,false,false,true);
+  auditDsp.reset();auditDsp.process(loudSine,0,loudSine.length,2,48000,pureCfg,false,true,1.0f,false,false,true);
+  double earQPk=0,earLPk=0;
+  for(int f=12000;f<24000;f++)earQPk=Math.max(earQPk,Math.abs(quietSine[f*2]));
+  for(int f=36000;f<48000;f++)earLPk=Math.max(earLPk,Math.abs(loudSine[f*2]));
+  expect(earQPk<=0.032 && earQPk>=0.020,"v1.44 Ear-Care downward-only leveler never boosts quiet track: "+earQPk);
+  expect(earLPk<0.26,"v1.44 Ear-Care downward-only leveler tames loud 0.65 track blast to "+earLPk);
+
+  // (5) -2.5 dBTP (0.75) lookahead spike shield
+  float[] spikeBuf=new float[4096*2];
+  for(int f=0;f<4096;f++){
+   float s=(f>=2000 && f<2060)?(float)(1.25*Math.sin(2.0*Math.PI*1000.0*f/48000.0)):0.02f;
+   spikeBuf[f*2]=spikeBuf[f*2+1]=s;
+  }
+  auditDsp.reset();auditDsp.process(spikeBuf,0,spikeBuf.length,2,48000,pureCfg,false,true,1.0f,false,false,true);
+  double spikeMax=0;for(float v:spikeBuf)spikeMax=Math.max(spikeMax,Math.abs(v));
+  expect(spikeMax<=0.78,"v1.44 Ear-Care -2.5dBTP lookahead shield catches sudden +1.9dBFS spike: "+spikeMax);
+
+  // (6) Gentle auto BS2B crossfeed on pure/1x1 presets + Convolver.isTrueStereo guard + A/B pure bypass bit-exactness
+  float[] leftOnly=new float[8192*2];
+  for(int f=0;f<8192;f++){leftOnly[f*2]=(float)(0.08*Math.sin(2.0*Math.PI*500.0*f/48000.0));leftOnly[f*2+1]=0f;}
+  auditDsp.reset();auditDsp.process(leftOnly,0,leftOnly.length,2,48000,pureCfg,false,true,1.0f,false,false,true);
+  double rLeak=0;for(int f=4096;f<8192;f++)rLeak=Math.max(rLeak,Math.abs(leftOnly[f*2+1]));
+  expect(rLeak>0.008 && rLeak<0.025,"v1.44 Ear-Care auto gentle crossfeed leaks naturally into R: "+rLeak);
+  Convolver convCheck=new Convolver();
+  convCheck.ensurePreset(Convolver.PRESET_STUDIO,48000);
+  expect(convCheck.isTrueStereo(),"Studio Nearfield reports trueStereo=true to avoid double crossfeed");
+  convCheck.ensurePreset(Convolver.PRESET_TUBE_CONSOLE,48000);
+  expect(!convCheck.isTrueStereo(),"Tube Console reports trueStereo=false");
+  float[] abOrig={-0.61f,0.33f,0.88f,-0.25f};float[] abCopy=abOrig.clone();
+  try{
+   HiFiDsp.setAbBypass(true);
+   auditDsp.reset();auditDsp.process(abCopy,0,abCopy.length,2,48000,pureCfg,false,true,1.0f,false,false,true);
+  }finally{HiFiDsp.setAbBypass(false);}
+  for(int i=0;i<abOrig.length;i++)expect(Float.floatToRawIntBits(abCopy[i])==Float.floatToRawIntBits(abOrig[i]),"v1.44 A/B bypass remains 100% bit-identical even with Ear-Care on");
+  System.out.println("PASS: v1.44 Ear-Care Suite (Safe Cap + Tracker + 3.4k/7.2k Relief + Anti-Blast + -2.5dBTP Shield + Auto Crossfeed)");
  }
  private static double firMagAt(double[] h,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;
