@@ -64,8 +64,9 @@ public final class FocusActivity extends Activity {
 
   visual=new PulseView(this);visual.setBackgroundColor(Color.TRANSPARENT);visual.showLabel=false;visual.landscapeStudio=true;
   ThemePack pack=ThemePack.active(this);if(pack!=null)visual.accent=pack.accent;
-  visual.setSingleTapAction(()->{if(service!=null && !service.tracks.isEmpty())service.toggle();});
+  visual.setSingleTapAction(()->{if(service!=null && !service.tracks.isEmpty()){visual.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);service.toggle();}});
   visual.setDoubleTapAction(this::finish);
+  visual.setSwipeActions(()->{if(service!=null && !service.tracks.isEmpty())service.next(1);},()->{if(service!=null && !service.tracks.isEmpty())service.next(-1);});
   host.addView(visual,new FrameLayout.LayoutParams(-1,-1));
 
   // Subtle top-center synced lyric line (or clean G music micro-badge)
@@ -159,7 +160,7 @@ public final class FocusActivity extends Activity {
   if(service==null)return;
   PlayerService.Track t=service.current();
   if(t==null){
-   titleView.setText("G music");timeView.setText("00:00 - 00:00");topLyric.setText("双击退出横屏");
+   titleView.setText("G music");timeView.setText("00:00 - 00:00");topLyric.setText("左右滑切歌 · 双击退出横屏");
    progressBar.setProgress(0,0);return;
   }
   String art=t.artist==null?"":t.artist.replaceFirst("^(?:B站|YouTube)\\s*·\\s*","").trim();

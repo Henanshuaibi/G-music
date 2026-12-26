@@ -78,13 +78,20 @@ final class SoundConsoleUi {
    profBtns[p]=pb;act.addButton(profRow,pb);
   }
 
-  TextView masterTitle=act.text("2. 一键选听感（十六大师 4×4 声学矩阵，自动叠加当前耳机校准）",12,0xffaaaaaa);
-  masterTitle.setGravity(Gravity.LEFT);masterTitle.setPadding(act.dp(6),act.dp(2),act.dp(6),act.dp(4));box.addView(masterTitle);
+  TextView masterTitle=act.text("2. 一键选听感（十六大师 4×4 声学矩阵 · 主屏长按音质键可秒切原声对比）",12,0xffaaaaaa);
+  masterTitle.setGravity(Gravity.LEFT);masterTitle.setPadding(act.dp(6),act.dp(2),act.dp(6),act.dp(2));box.addView(masterTitle);
   int masterCount=HiFiDsp.MASTER_MODE_NAMES.length-1;
   int cols=4;
   int rowCount=(masterCount+cols-1)/cols;
+  final String[] rowLabels={"旗舰解析","空间声场","人声原声","模拟律动"};
   LinearLayout[] masterRows=new LinearLayout[rowCount];
   for(int r=0;r<rowCount;r++){
+   if(r<rowLabels.length){
+    TextView rl=act.text(rowLabels[r],11,0xff7f7f8a);
+    rl.setGravity(Gravity.LEFT);
+    rl.setPadding(act.dp(6),act.dp(r==0?2:5),act.dp(6),act.dp(1));
+    box.addView(rl);
+   }
    masterRows[r]=new LinearLayout(act);
    box.addView(masterRows[r],new LinearLayout.LayoutParams(-1,-2));
   }
@@ -108,7 +115,7 @@ final class SoundConsoleUi {
   }
 
   TextView modeDesc=act.text("",12,0xffa1a1aa);modeDesc.setGravity(Gravity.LEFT);modeDesc.setLineSpacing(0,1.2f);
-  modeDesc.setPadding(act.dp(6),act.dp(4),act.dp(6),act.dp(6));box.addView(modeDesc);
+  modeDesc.setPadding(act.dp(6),act.dp(5),act.dp(6),act.dp(6));box.addView(modeDesc);
 
   LinearLayout abRow=new LinearLayout(act);
   LinearLayout.LayoutParams abRowLp=new LinearLayout.LayoutParams(-1,-2);abRowLp.bottomMargin=act.dp(6);
@@ -130,6 +137,50 @@ final class SoundConsoleUi {
   });
   modeBtns[0]=pureBtn;
   act.addButton(abRow,abBtn);act.addButton(abRow,pureBtn);
+
+  // Inline collapsible quick fine-tune sliders (Bass / Vocal / Air) so brightness & warmth are 1 tap away
+  final LinearLayout quickBox=new LinearLayout(act);
+  quickBox.setOrientation(LinearLayout.VERTICAL);
+  quickBox.setPadding(act.dp(10),act.dp(6),act.dp(10),act.dp(8));
+  quickBox.setBackground(UiStyle.roundedStrokeBg(act,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,12));
+  quickBox.setVisibility(View.GONE);
+  final Button quickToggle=act.button("",()->{});
+  quickToggle.setTextSize(12f);
+  quickToggle.setOnClickListener(v->{
+   boolean open=quickBox.getVisibility()!=View.VISIBLE;
+   quickBox.setVisibility(open?View.VISIBLE:View.GONE);
+   refreshUi[0].run();
+  });
+  LinearLayout.LayoutParams qtLp=new LinearLayout.LayoutParams(-1,act.dp(38));qtLp.setMargins(act.dp(4),act.dp(0),act.dp(4),act.dp(6));
+  box.addView(quickToggle,qtLp);
+  LinearLayout.LayoutParams qbLp=new LinearLayout.LayoutParams(-1,-2);qbLp.setMargins(act.dp(4),act.dp(0),act.dp(4),act.dp(8));
+  box.addView(quickBox,qbLp);
+
+  final String[] qTitles={"低音量感","人声距离","空气亮度"};
+  final TextView[] qLabels=new TextView[3];
+  final SeekBar[] qBars=new SeekBar[3];
+  for(int qi=0;qi<3;qi++){
+   final int slot=qi;
+   TextView ql=act.text("",12,0xffd4d4dc);ql.setGravity(Gravity.LEFT);UiStyle.applyTabular(ql);
+   ql.setPadding(act.dp(2),act.dp(qi==0?0:4),act.dp(2),0);
+   quickBox.addView(ql);
+   SeekBar qb=new SeekBar(act);qb.setMax(12);
+   qb.setProgressTintList(ColorStateList.valueOf(Color.WHITE));qb.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+   qb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+    public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}
+    public void onProgressChanged(SeekBar s,int p,boolean user){
+     if(!user)return;
+     int db=p-6;
+     HiFiDsp.Config c0=HiFiDsp.load(act);
+     int nb=slot==0?db:c0.bassDb,nv=slot==1?db:c0.vocalDb,na=slot==2?db:c0.airDb;
+     HiFiDsp.save(act,c0.withTones(nb,nv,c0.deessDb,na,c0.balanceSteps));
+     if(service!=null)service.refreshDsp();
+     refreshUi[0].run();act.refresh();
+    }
+   });
+   quickBox.addView(qb,new LinearLayout.LayoutParams(-1,act.dp(32)));
+   qLabels[qi]=ql;qBars[qi]=qb;
+  }
 
   TextView volLabel=act.text("",13,Color.WHITE);volLabel.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);volLabel.setPadding(act.dp(6),act.dp(2),act.dp(6),0);UiStyle.applyTabular(volLabel);box.addView(volLabel);
   SeekBar volBar=new SeekBar(act);volBar.setMin(0);volBar.setMax(100);volBar.setProgress(UsbExclusive.uacVolume(act));
@@ -200,6 +251,15 @@ final class SoundConsoleUi {
    abBtn.setBackground(ab?UiStyle.roundedBg(act,accent,12):UiStyle.roundedStrokeBg(act,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,12));
    modeDesc.setText(masterModeHint(activeMode,dc));
 
+   boolean qOpen=quickBox.getVisibility()==View.VISIBLE;
+   String qSum=String.format(Locale.US,"低音 %+d · 人声 %+d · 空气 %+d dB",dc.bassDb,dc.vocalDb,dc.airDb);
+   quickToggle.setText((qOpen?"收起快速微调 ▴  ":"快速微调（")+qSum+(qOpen?"":"）▾"));
+   int[] qVals={dc.bassDb,dc.vocalDb,dc.airDb};
+   for(int qi=0;qi<3;qi++){
+    qLabels[qi].setText(qTitles[qi]+"  "+HiFiDsp.dbOffsetLabel(qVals[qi]));
+    if(!qBars[qi].isPressed() && qBars[qi].getProgress()!=qVals[qi]+6)qBars[qi].setProgress(qVals[qi]+6);
+   }
+
    android.hardware.usb.UsbManager um=(android.hardware.usb.UsbManager)act.getSystemService(Context.USB_SERVICE);
    android.hardware.usb.UsbDevice dac=UsbDacDriver.findDac(um);
    authBtn.setVisibility(dac!=null && !um.hasPermission(dac)?View.VISIBLE:View.GONE);
@@ -211,7 +271,7 @@ final class SoundConsoleUi {
    if(!volBar.isPressed() && volBar.getProgress()!=v)volBar.setProgress(v);
    usbRow.setChecked(UsbExclusive.enabled(act));
    nightRow.setChecked(dc.nightLoudness);
-   biliSessBtn.setText(BiliClient.hasUserSessdata(act)?"B站无损凭证（SESSDATA）：已启用 · 管理":"配置 B站无损凭证（解锁 24bit/96kHz FLAC）");
+   biliSessBtn.setText(BiliClient.hasUserSessdata(act)?"B站登录凭证（SESSDATA）：已启用 · 管理":"配置 B站登录凭证（免费稳拿高码率 / 会员 FLAC）");
    statusInfo.setText(UsbExclusive.compactSummary(act,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.engineNote(),service==null?"":service.audioTelemetry())+"\n点此查看完整硬件链路与峰值诊断 ›");
   };
   refreshUi[0].run();
@@ -246,23 +306,21 @@ final class SoundConsoleUi {
 
  private static void applyRecommendedTuning(MainActivity act,PlayerService service,Runnable onUpdated){
   int prof=HiFiDsp.activeProfile(act);
-  HiFiDsp.applyMasterMode(act,1);
-  boolean outChanged=UsbExclusive.oversampleMode(act)!=UsbExclusive.OVERSAMPLE_2X
-   || UsbExclusive.filterMode(act)!=UsbExclusive.FILTER_MIN_PHASE;
-  UsbExclusive.setOversampleMode(act,UsbExclusive.OVERSAMPLE_2X);
+  HiFiDsp.applyMasterMode(act,3);
+  boolean outChanged=UsbExclusive.oversampleMode(act)!=UsbExclusive.OVERSAMPLE_OFF;
+  UsbExclusive.setOversampleMode(act,UsbExclusive.OVERSAMPLE_OFF);
   UsbExclusive.setFilterMode(act,UsbExclusive.FILTER_MIN_PHASE);
-  UsbExclusive.setLoudnessMatch(act,true);
+  UsbExclusive.setLoudnessMatch(act,false);
   if(service!=null){if(outChanged)service.outputModeChanged();else service.refreshDsp();}
   if(onUpdated!=null)onUpdated.run();
-  act.toast("已按「"+HiFiDsp.PROFILE_SHORT[prof]+"」一键配好全部推荐项");
+  act.toast("已按「"+HiFiDsp.PROFILE_SHORT[prof]+"」一键配好晶透旗舰揭纱与全动态输出");
  }
 
  private static void applyRecommendedOutput(MainActivity act,PlayerService service,Runnable onUpdated){
-  boolean outChanged=UsbExclusive.oversampleMode(act)!=UsbExclusive.OVERSAMPLE_2X
-   || UsbExclusive.filterMode(act)!=UsbExclusive.FILTER_MIN_PHASE;
-  UsbExclusive.setOversampleMode(act,UsbExclusive.OVERSAMPLE_2X);
+  boolean outChanged=UsbExclusive.oversampleMode(act)!=UsbExclusive.OVERSAMPLE_OFF;
+  UsbExclusive.setOversampleMode(act,UsbExclusive.OVERSAMPLE_OFF);
   UsbExclusive.setFilterMode(act,UsbExclusive.FILTER_MIN_PHASE);
-  UsbExclusive.setLoudnessMatch(act,true);
+  UsbExclusive.setLoudnessMatch(act,false);
   UsbExclusive.setUacHwVolume(act,true);
   UsbExclusive.setIgnoreFocusLoss(act,true);
   UsbExclusive.setPureFocus(act,true);
@@ -272,7 +330,7 @@ final class SoundConsoleUi {
    else{service.refreshUacVolume();service.restoreUnityVolume();service.refreshDsp();}
   }
   if(onUpdated!=null)onUpdated.run();
-  act.toast("已一键配好推荐输出与防打扰设置");
+  act.toast("已一键配好推荐无损直出与防打扰设置");
  }
 
  private static void showAdvancedTuning(MainActivity act,PlayerService service,Runnable onUpdated){

@@ -200,8 +200,8 @@ public final class HiFiDsp {
    return b.toString();
   }
   public String compactButtonLabel(){
-   if(abBypass)return "原声对比中";
-   if(convolver==Convolver.PRESET_DMPZ1 && multiband>0)return "音质·金砖重制";
+   if(abBypass)return "原声对比";
+   if(convolver==Convolver.PRESET_DMPZ1 && multiband>0)return "音质·金砖母带";
    if(convolver==Convolver.PRESET_HD800S)return "音质·HD800S";
    if(convolver>0)return "音质·"+Convolver.PRESET_SHORT[convolver];
    if(multiband>0)return "音质·母带重制";
@@ -220,6 +220,13 @@ public final class HiFiDsp {
    if(!isBitPerfectBypass())return "音质·微调";
    return "音质·直通";
   }
+ }
+
+ public static String compactModeBadge(Context c){
+  if(abBypass)return "原声对比";
+  int mm=activeMasterMode(c);
+  if(mm>0 && mm<MASTER_MODE_NAMES.length)return MASTER_MODE_NAMES[mm];
+  return load(c).compactButtonLabel().replace("音质·","");
  }
 
  public static String dbOffsetLabel(int db){return db==0?"0 dB（默认）":String.format(Locale.US,"%+d dB",db);}

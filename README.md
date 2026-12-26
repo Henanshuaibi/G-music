@@ -2,7 +2,7 @@
 
 极简、零第三方依赖的 Android 音乐播放器（Java 8 + 原生 C/JNI），主打 **母带级 64-bit 音频管线、自研 UAC 1.0/2.0 硬件独占直驱、十六大师 4×4 一键调音矩阵、vivo 原子随身听原生接入、影院级横屏 CD 声波可视化、桌面悬浮歌词与油管/B站无感双源听歌**。
 
-- **包名**：`cn.pulse.player`（当前版本 `1.40` / `versionCode 140`）
+- **包名**：`cn.pulse.player`（当前版本 `1.41` / `versionCode 141`）
 - **系统支持**：Android 8.0 – Android 15（`minSdk 26` / `targetSdk 35`，含 16KB 页对齐原生库）
 - **依赖体积**：0 第三方运行时库，纯 Android Framework + 自研 `libgmusic_uac.so`
 
@@ -11,16 +11,16 @@
 | 模块 | 亮点说明 |
 | --- | --- |
 | **Hi-Fi 音频与 UAC 硬件直驱** | 自研 [`libgmusic_uac.so`](jni/gmusic_uac.c) 绕过 Android `AudioFlinger` 与 48kHz 重采样，完整支持 UAC 1.0/2.0 异步显式时钟反馈、跨包 5ms 防爆音包络与安全退出 URB 排空；支持 2x/4x 整数倍升频（32-Tap 线性/最小相位 Kaiser-Sinc LUT）、64-bit 24-bit 纯净 TPDF 与 16-bit 5 阶噪声整形。 |
-| **64-bit 母带调音台** | [`HiFiDsp.java`](src/cn/pulse/player/HiFiDsp.java) + [`MasteringEngine.java`](src/cn/pulse/player/MasteringEngine.java) + [`Convolver.java`](src/cn/pulse/player/Convolver.java) 内置十六大师 4×4 声学矩阵（旗舰解析 / 空间声场 / 人声原声 / 模拟律动，含静电极透、影院全景、男声磁性、原声器乐、深夜柔听等 16 种零重叠风格）、IE 200 / TRN 美人鱼 / 蓝牙独立耳机档位、10 段 64-bit AutoEQ/PEQ、2×2 分区 FFT 卷积与 2x 抗混叠有损 DSEE。 |
-| **音频可视化与封面系统** | 竖屏暗黑毛玻璃控制栏、超细可拖动 [`SlimProgressBar`](src/cn/pulse/player/SlimProgressBar.java)、后台异步氛围模糊与动态取色；前台声波节奏由 `HiResPlayer` 零双解码直采驱动；双击进入横屏影院模式。 |
+| **64-bit 母带调音台** | [`HiFiDsp.java`](src/cn/pulse/player/HiFiDsp.java) + [`MasteringEngine.java`](src/cn/pulse/player/MasteringEngine.java) + [`Convolver.java`](src/cn/pulse/player/Convolver.java) 内置十六大师 4×4 分区声学矩阵、主界面一键展开低音/人声/空气感快速微调、主屏长按音质键秒切原声 A/B 对比、IE 200 / TRN 美人鱼 / 蓝牙独立耳机档位、10 段 64-bit AutoEQ/PEQ 与 2×2 分区 FFT 卷积。 |
+| **音频可视化与封面系统** | 竖屏暗黑毛玻璃控制栏、超细可拖动 [`SlimProgressBar`](src/cn/pulse/player/SlimProgressBar.java)、主屏与横屏影院模式均支持左右滑动切歌；后台异步氛围模糊与动态取色；前台声波节奏由 `HiResPlayer` 零双解码直采驱动。 |
 | **外部歌单与双源听歌** | 一键导入网易云 / QQ 音乐 / 酷我 / B站收藏夹或文本歌单，支持 B站 WBI 签名 `/x/player/wbi/playurl` 高码率拉流、0ms 真无缝切歌、整曲 RAM 预载、可控 LRU 离线磁盘缓存、B站 SESSDATA 音质解锁及油管/B站自动跨源回退。 |
 | **系统生态与后台保活** | [`VivoAtomicBridge.java`](src/cn/pulse/player/VivoAtomicBridge.java) + `MediaBrowserService` 原生接入 vivo OriginOS 原子随身听 / 原子岛（封面、进度条、红心、整段 LRC 歌词与三大歌单点播）、网易云双语 + LRCLIB 并行词库、桌面悬浮歌词及五重后台保活。 |
 | **多端加密云同步** | 端到端 AES-256-GCM 加密的 LWW-CRDT 双向同步（支持喜欢、歌单与歌单单曲增删同步，可选 WebDAV，本地凭据强制 Keystore 加密）与 10 位高熵随机传歌暗号。 |
 
-## 1.40 最新更新
+## 1.41 最新更新
 
-- **十六大师 4×4 声学矩阵（彻底去重、四行四列更美观）**：将原 12 种模式重组拓展为 4×4 十六宫格（旗舰解析 / 空间声场 / 人声原声 / 模拟律动），新增 `静电极透`、`影院全景`、`男声磁性`、`原声器乐`、`深夜柔听` 并精修 `维也纳厅`、`万人现场` 与 `甲类胆机`，拆解此前重复偏暖听感，老用户覆盖安装自动平滑映射原有模式。
-- **继承 1.39 / 1.38 / 1.37 / 1.36 全部核心升级**：vivo 原子随身听 / 原子岛原生接入、晶透亮丽版「旗舰揭纱」、B 站 WBI 签名高码率拉流、R128 默认关闭释放动态、UAC 小尾巴音量防风暴/跨包淡入淡出/退出排空 URB 与零双份解码 `LiveFeed`。
+- **手势与交互全面顺手**：竖屏主界面与横屏影院模式全面支持 **左右滑动切歌**；主屏音质按钮精准显示 4 字大师模式名并支持 **长按一键秒切原声 A/B 对比**；4×4 调音台新增四大声学分区行标题与一键展开的 **低音/人声/空气感快速微调三滑块**，并修复「一键推荐」残留开启 R128 压响度的旧逻辑。
+- **继承 1.40 / 1.39 / 1.38 / 1.37 / 1.36 全部核心升级**：十六大师 4×4 声学矩阵、vivo 原子随身听 / 原子岛原生接入、晶透亮丽版「旗舰揭纱」、B 站 WBI 签名高码率拉流、UAC 小尾巴音量防风暴/跨包淡入淡出/退出排空 URB 与零双份解码 `LiveFeed`。
 
 完整历史变更见 [CHANGELOG.md](CHANGELOG.md)，静态主题格式说明见 [EXTENSIONS.md](EXTENSIONS.md)。
 
@@ -32,7 +32,7 @@
 sh build.sh
 ```
 
-构建产物位于 `build/G-music-1.40.apk`（版本号自动读取自 `AndroidManifest.xml`）。推送 `v*` 标签后 GitHub Actions 会自动编译 `arm64-v8a` 原生库、签名并发布到 GitHub Releases。
+构建产物位于 `build/G-music-1.41.apk`（版本号自动读取自 `AndroidManifest.xml`）。推送 `v*` 标签后 GitHub Actions 会自动编译 `arm64-v8a` 原生库、签名并发布到 GitHub Releases。
 
 > 签名私钥与密码绝不提交到仓库，构建脚本会严格校验 `signing-certificate.sha256`。
 

@@ -1,5 +1,15 @@
 # G music 更新日志
 
+## 1.41（手势切歌、主屏长按 A/B 对比与调音台细节打磨）
+
+- **主屏与横屏专注页交互升级**（[PulseView.java](src/cn/pulse/player/PulseView.java)、[MainActivity.java](src/cn/pulse/player/MainActivity.java)、[FocusActivity.java](src/cn/pulse/player/FocusActivity.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)）：
+  1. 竖屏主界面与横屏影院专注页的可视化区域全面支持 **左右滑动切歌**（带防误触水平判定与轻触震动反馈），横屏看旋转 CD 时不用退出全屏即可随手切上下首；
+  2. 主屏左下角音质按钮直接展示当前 4 字大师模式名（如「旗舰揭纱」「静电极透」「影院全景」），并支持 **长按一键秒切原声 A/B 对比**（开启时琥珀色高亮提示，无需进入调音台即可随时盲听对比）。
+- **4×4 十六大师调音台体验打磨**（[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)）：
+  1. 4×4 十六宫格按行补上四大声学分区标题（`旗舰解析 / 空间声场 / 人声原声 / 模拟律动`），视觉层级一目了然；
+  2. 调音台主界面新增一键展开的 **「快速微调（低音量感 / 人声距离 / 空气亮度）」** 实时三滑块，听歌时随手拉亮/加低音，不必再钻进二级专业菜单；
+  3. 修正「一键推荐配置」残留开启 R128 压响度与强制 2x 升频的旧逻辑（改为晶透「旗舰揭纱」+ 全动态直出），并完善 B 站登录凭证对免费账号稳拿高码率的说明。
+
 ## 1.40（十六大师 4×4 声学矩阵 · 去重升级）
 
 - **调音台升级为 4×4 十六大师声学矩阵**（[Convolver.java](src/cn/pulse/player/Convolver.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)）：

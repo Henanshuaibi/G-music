@@ -176,7 +176,9 @@ public class MainActivity extends Activity {
   });
   seek.setOnSeekListener(ms->{if(service!=null)service.seek(ms);dragging=false;refreshProgress();});
   FrameLayout timeline=new FrameLayout(this);playbackPanel.addView(timeline,new LinearLayout.LayoutParams(-1,dp(36)));
-  toneBtn=ghostIconButton("直通",R.drawable.ic_tune,14,0xddffffff,this::usbExclusiveDialog);toneBtn.setTextSize(11.5f);toneBtn.setPadding(dp(8),0,dp(8),0);toneBtn.setContentDescription("音质与调音台，点击快速调节");timeline.addView(toneBtn,new FrameLayout.LayoutParams(dp(96),dp(32),Gravity.LEFT|Gravity.CENTER_VERTICAL));
+  toneBtn=ghostIconButton("直通",R.drawable.ic_tune,14,0xddffffff,this::usbExclusiveDialog);toneBtn.setTextSize(11.5f);toneBtn.setSingleLine(true);toneBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);toneBtn.setPadding(dp(8),0,dp(8),0);toneBtn.setContentDescription("点击打开调音台，长按秒切原声 A/B 对比");toneBtn.setTooltipText("点击调音台 · 长按原声对比");
+  toneBtn.setOnLongClickListener(v->{boolean next=!HiFiDsp.isAbBypass();HiFiDsp.setAbBypass(next);v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);if(service!=null)service.refreshDsp();refresh();toast(next?"A/B 原声对比中（纯原声直通 · 长按切回）":"已切回当前调音方案");return true;});
+  timeline.addView(toneBtn,new FrameLayout.LayoutParams(dp(102),dp(32),Gravity.LEFT|Gravity.CENTER_VERTICAL));
   time=text("0:00  /  0:00",11,0xff999999);UiStyle.applyTabular(time);timeline.addView(time,new FrameLayout.LayoutParams(-2,-1,Gravity.CENTER));
   order=ghostIconButton("循环",R.drawable.repeat_all,14,0xddffffff,()->{if(service!=null){service.cyclePlaybackMode();refresh();}});order.setTextSize(11.5f);order.setPadding(dp(8),0,dp(8),0);timeline.addView(order,new FrameLayout.LayoutParams(dp(96),dp(32),Gravity.RIGHT|Gravity.CENTER_VERTICAL));
   LinearLayout controls=new LinearLayout(this);controls.setOrientation(LinearLayout.HORIZONTAL);controls.setGravity(Gravity.CENTER);controls.setPadding(0,dp(8),0,dp(10));playbackPanel.addView(controls);
@@ -195,7 +197,9 @@ public class MainActivity extends Activity {
   Button queueBtn=ghostIconButton("播放列表",R.drawable.ic_queue,16,0xddffffff,this::queueDialog);queueBtn.setTextSize(12.5f);addButton(library,queueBtn);
   Button moreBtn=ghostIconButton("更多",R.drawable.ic_more,16,0xddffffff,this::moreMenu);moreBtn.setTextSize(12.5f);addButton(library,moreBtn);
   applyAccentUi(pulse.accent);
-  pulse.setDoubleTapAction(()->startActivity(new Intent(this,FocusActivity.class)));applyTheme();themes.execute(()->ThemePack.removeLegacyPlugins(this));
+  pulse.setDoubleTapAction(()->startActivity(new Intent(this,FocusActivity.class)));
+  pulse.setSwipeActions(()->{if(service!=null && !service.tracks.isEmpty())service.next(1);},()->{if(service!=null && !service.tracks.isEmpty())service.next(-1);});
+  applyTheme();themes.execute(()->ThemePack.removeLegacyPlugins(this));
   bound=bindService(new Intent(this,PlayerService.class),connection,BIND_AUTO_CREATE);
   if(saved!=null && saved.getBoolean("visualAdjusting"))root.post(this::showVisualSettings);
   else if(saved!=null && saved.getBoolean("coverAdjusting"))root.post(this::showCoverSettings);
@@ -852,7 +856,11 @@ public class MainActivity extends Activity {
   if(play!=null){play.setImageResource(activeReq?R.drawable.ic_pause:R.drawable.ic_play);play.setContentDescription(playLabel);}
   if(visualPlay!=null)setText(visualPlay,playLabel);if(coverPlay!=null)setText(coverPlay,playLabel);
   applyCoverVisuals();
-  if(toneBtn!=null)setText(toneBtn,HiFiDsp.load(this).compactButtonLabel().replace("音质·",""));
+  if(toneBtn!=null){
+   boolean ab=HiFiDsp.isAbBypass();
+   setText(toneBtn,HiFiDsp.compactModeBadge(this));
+   toneBtn.setTextColor(ab?0xffe0b25c:0xe6ffffff);
+  }
   int pm=service.playbackMode();
   String mode=PlaybackOrder.label(pm);
   String shortMode=pm==PlaybackOrder.ONE?"单曲":pm==PlaybackOrder.SHUFFLE?"随机":"循环";
