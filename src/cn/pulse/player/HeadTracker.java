@@ -35,12 +35,97 @@ public final class HeadTracker implements SensorEventListener {
 
  private SensorManager sm;
  private Sensor activeSensor;
+ private SensorManager.DynamicSensorCallback dynamicCallback;
+ private boolean dynamicRegistered=false;
+ private volatile Runnable statusListener;
  private int mode=MODE_OFF;
  private boolean hasZero=false;
  private float zeroYawDeg=0f;
  private float smoothYawDeg=0f;
  private final float[] rotMat=new float[9];
  private final float[] orient=new float[3];
+
+ public void setStatusListener(Runnable listener){this.statusListener=listener;}
+
+ private void notifyStatus(){
+  Runnable r=statusListener;
+  if(r!=null)try{r.run();}catch(Throwable ignored){}
+ }
+
+ private boolean bindSensorLocked(Sensor preferred){
+  if(sm==null)return false;
+  if(activeSensor!=null){
+   try{sm.unregisterListener(this);}catch(Throwable ignored){}
+   activeSensor=null;trackerActive=false;
+  }
+  Sensor chosen=preferred;
+  String label="";
+  if(chosen!=null && chosen.getType()==TYPE_HEAD_TRACKER){
+   label="耳机 IMU 头追 · "+(chosen.getName()!=null?chosen.getName():"Spatial");
+  }else if(mode==MODE_HEADPHONE_IMU && Build.VERSION.SDK_INT>=33){
+   try{
+    List<Sensor> dyn=sm.getDynamicSensorList(TYPE_HEAD_TRACKER);
+    if(dyn!=null && !dyn.isEmpty()){
+     chosen=dyn.get(0);
+     label="耳机 IMU 头追 · "+(chosen.getName()!=null?chosen.getName():"Spatial");
+    }
+   }catch(Throwable ignored){}
+  }
+  if(chosen==null && (mode==MODE_PHONE_GYRO || mode==MODE_HEADPHONE_IMU)){
+   chosen=sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+   if(chosen==null)chosen=sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+   if(chosen!=null){
+    label=(mode==MODE_HEADPHONE_IMU)?"陀螺仪头追（未检测到支持头追的耳机，已切换机身传感器）":"机身 60Hz 陀螺仪空间锚定";
+   }
+  }
+  if(chosen==null){
+   activeSensorLabel="当前设备无可用姿态传感器";
+   return false;
+  }
+  hasZero=false;smoothYawDeg=0f;liveYawDeg=0f;
+  try{
+   if(sm.registerListener(this,chosen,SensorManager.SENSOR_DELAY_GAME)){
+    activeSensor=chosen;
+    activeSensorLabel=label;
+    trackerActive=true;
+    return true;
+   }
+  }catch(Throwable ignored){
+   activeSensor=null;trackerActive=false;
+  }
+  return false;
+ }
+
+ private void ensureDynamicCallbackLocked(){
+  if(sm==null || dynamicRegistered || mode!=MODE_HEADPHONE_IMU || Build.VERSION.SDK_INT<33)return;
+  try{
+   if(!sm.isDynamicSensorDiscoverySupported())return;
+   if(dynamicCallback==null){
+    dynamicCallback=new SensorManager.DynamicSensorCallback(){
+     @Override public void onDynamicSensorConnected(Sensor sensor){
+      if(sensor==null || sensor.getType()!=TYPE_HEAD_TRACKER)return;
+      synchronized(HeadTracker.this){
+       if(mode!=MODE_HEADPHONE_IMU || sm==null)return;
+       bindSensorLocked(sensor);
+      }
+      notifyStatus();
+     }
+     @Override public void onDynamicSensorDisconnected(Sensor sensor){
+      if(sensor==null || sensor.getType()!=TYPE_HEAD_TRACKER)return;
+      synchronized(HeadTracker.this){
+       if(mode!=MODE_HEADPHONE_IMU || sm==null)return;
+       if(activeSensor!=null && activeSensor.getType()==TYPE_HEAD_TRACKER){
+        bindSensorLocked(null);
+       }
+      }
+      notifyStatus();
+     }
+    };
+   }
+   sm.registerDynamicSensorCallback(dynamicCallback);
+   dynamicRegistered=true;
+  }catch(Throwable ignored){}
+ }
 
  public synchronized void configure(Context ctx,int newMode){
   int m=Math.max(MODE_OFF,Math.min(MODE_PHONE_GYRO,newMode));
@@ -50,39 +135,8 @@ public final class HeadTracker implements SensorEventListener {
   if(m==MODE_OFF || ctx==null)return;
   sm=(SensorManager)ctx.getApplicationContext().getSystemService(Context.SENSOR_SERVICE);
   if(sm==null)return;
-
-  Sensor chosen=null;
-  String label="";
-  if(m==MODE_HEADPHONE_IMU && Build.VERSION.SDK_INT>=33){
-   try{
-    List<Sensor> dyn=sm.getDynamicSensorList(TYPE_HEAD_TRACKER);
-    if(dyn!=null && !dyn.isEmpty()){
-     chosen=dyn.get(0);
-     label="耳机 IMU 头追 · "+(chosen.getName()!=null?chosen.getName():"Spatial");
-    }
-   }catch(Throwable ignored){}
-  }
-  if(chosen==null && (m==MODE_PHONE_GYRO || m==MODE_HEADPHONE_IMU)){
-   chosen=sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
-   if(chosen==null)chosen=sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
-   if(chosen!=null){
-    label=(m==MODE_HEADPHONE_IMU)?"陀螺仪头追（未检测到支持头追的耳机，已切换机身传感器）":"机身 60Hz 陀螺仪空间锚定";
-   }
-  }
-  if(chosen==null){
-   activeSensorLabel="当前设备无可用姿态传感器";
-   return;
-  }
-  hasZero=false;smoothYawDeg=0f;liveYawDeg=0f;
-  try{
-   if(sm.registerListener(this,chosen,SensorManager.SENSOR_DELAY_GAME)){
-    activeSensor=chosen;
-    activeSensorLabel=label;
-    trackerActive=true;
-   }
-  }catch(Throwable ignored){
-   activeSensor=null;trackerActive=false;
-  }
+  ensureDynamicCallbackLocked();
+  bindSensorLocked(null);
  }
 
  public synchronized void recenter(){
@@ -92,6 +146,10 @@ public final class HeadTracker implements SensorEventListener {
  }
 
  public synchronized void stop(){
+  if(sm!=null && dynamicRegistered && dynamicCallback!=null){
+   try{sm.unregisterDynamicSensorCallback(dynamicCallback);}catch(Throwable ignored){}
+  }
+  dynamicRegistered=false;
   if(sm!=null && activeSensor!=null){
    try{sm.unregisterListener(this);}catch(Throwable ignored){}
   }

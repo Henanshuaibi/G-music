@@ -147,6 +147,9 @@ typedef struct {
     gm_sdm_ch_t sdm_l;
     gm_sdm_ch_t sdm_r;
     uint8_t dop_marker; /* alternates 0x05 / 0xFA */
+    int has_carry_pcm;  /* 1 when Raw DSD64/128 carries 1 odd intermediate stereo sample to next call */
+    float carry_pcm_l;
+    float carry_pcm_r;
     float *mid_pcm;     /* scratch stereo buffer for Poly-Sinc -> SDM */
     int mid_cap;
 } gm_hq_ctx_t;
@@ -238,6 +241,9 @@ static void gm_hq_reset(gm_hq_ctx_t *ctx) {
     ctx->sdm_l.rng = 0x9e3779b9u;
     ctx->sdm_r.rng = 0x7f4a7c15u;
     ctx->dop_marker = 0x05;
+    ctx->has_carry_pcm = 0;
+    ctx->carry_pcm_l = 0.0f;
+    ctx->carry_pcm_r = 0.0f;
 }
 
 static gm_hq_ctx_t *gm_hq_create(int in_rate, int pcm_out_rate, int dsd_mult, int apodizing) {
@@ -428,18 +434,26 @@ static int gm_hq_process_dsd(gm_hq_ctx_t *ctx, const float *in_interleaved, int 
      *           Raw DSD_U32 -> 1 PCM sample = 1 wire frame (at 352.8 kHz)
      */
     const int sub_bits = (ctx->dsd_mult >= 256) ? 32 : 16;
-    const int need_pcm = (pack_mode == 2 && sub_bits == 16) ? (max_out_frames * 2)
+    const int raw_pair_mode = (pack_mode == 2 && sub_bits == 16);
+    const int need_pcm = raw_pair_mode ? (max_out_frames * 2)
                        : (pack_mode != 2 && sub_bits == 32) ? (max_out_frames / 2)
                        : max_out_frames;
     if (need_pcm <= 0) return 0;
-    if (ctx->mid_cap < need_pcm * 2) {
-        int nc = need_pcm * 2 + 2048;
+    if (ctx->mid_cap < (need_pcm + 2) * 2) {
+        int nc = (need_pcm + 2) * 2 + 2048;
         float *nm = (float *)realloc(ctx->mid_pcm, (size_t)nc * sizeof(float));
         if (!nm) return 0;
         ctx->mid_pcm = nm; ctx->mid_cap = nc;
     }
 
-    int pcm_n = gm_hq_process_pcm(ctx, in_interleaved, in_frames, ctx->mid_pcm, need_pcm);
+    int carry = (raw_pair_mode && ctx->has_carry_pcm) ? 1 : 0;
+    if (carry) {
+        ctx->mid_pcm[0] = ctx->carry_pcm_l;
+        ctx->mid_pcm[1] = ctx->carry_pcm_r;
+    }
+    int max_new = need_pcm - carry;
+    int new_n = (max_new > 0) ? gm_hq_process_pcm(ctx, in_interleaved, in_frames, ctx->mid_pcm + carry * 2, max_new) : 0;
+    int pcm_n = carry + new_n;
     if (pcm_n <= 0) return 0;
 
     int out_frames = 0;
@@ -456,7 +470,7 @@ static int gm_hq_process_dsd(gm_hq_ctx_t *ctx, const float *in_interleaved, int 
                 dst += 8; out_frames++;
             }
         } else {
-            /* Combine 2 consecutive 16-bit PCM outputs into 32-bit Raw DSD wire frame */
+            /* Combine 2 consecutive 16-bit PCM outputs into 32-bit Raw DSD wire frame; carry odd remainder cleanly */
             int pairs = pcm_n & ~1;
             for (int i = 0; i < pairs && out_frames < max_out_frames; i += 2) {
                 uint32_t l0 = gm_sdm_modulate_pcm_sample(&ctx->sdm_l, ctx->mid_pcm[i * 2],       ctx->dsd_mult, 16);
@@ -469,19 +483,12 @@ static int gm_hq_process_dsd(gm_hq_ctx_t *ctx, const float *in_interleaved, int 
                 dst[4] = (uint8_t)(br >> 24); dst[5] = (uint8_t)(br >> 16); dst[6] = (uint8_t)(br >> 8); dst[7] = (uint8_t)br;
                 dst += 8; out_frames++;
             }
-            /* If odd sample remained, push back 1 sample? Wait: align by guaranteeing even need_pcm and handling tail next call.
-             * Actually if pcm_n was odd, modulate final sample paired with zero-hold so no DSD bits drop! */
-            if ((pcm_n & 1) && out_frames < max_out_frames) {
-                int i = pcm_n - 1;
-                uint32_t l0 = gm_sdm_modulate_pcm_sample(&ctx->sdm_l, ctx->mid_pcm[i * 2],     ctx->dsd_mult, 16);
-                uint32_t r0 = gm_sdm_modulate_pcm_sample(&ctx->sdm_r, ctx->mid_pcm[i * 2 + 1], ctx->dsd_mult, 16);
-                uint32_t l1 = gm_sdm_modulate_pcm_sample(&ctx->sdm_l, ctx->mid_pcm[i * 2],     ctx->dsd_mult, 16);
-                uint32_t r1 = gm_sdm_modulate_pcm_sample(&ctx->sdm_r, ctx->mid_pcm[i * 2 + 1], ctx->dsd_mult, 16);
-                uint32_t bl = (l0 << 16) | (l1 & 0xffffu);
-                uint32_t br = (r0 << 16) | (r1 & 0xffffu);
-                dst[0] = (uint8_t)(bl >> 24); dst[1] = (uint8_t)(bl >> 16); dst[2] = (uint8_t)(bl >> 8); dst[3] = (uint8_t)bl;
-                dst[4] = (uint8_t)(br >> 24); dst[5] = (uint8_t)(br >> 16); dst[6] = (uint8_t)(br >> 8); dst[7] = (uint8_t)br;
-                out_frames++;
+            if (pcm_n & 1) {
+                ctx->carry_pcm_l = ctx->mid_pcm[(pcm_n - 1) * 2];
+                ctx->carry_pcm_r = ctx->mid_pcm[(pcm_n - 1) * 2 + 1];
+                ctx->has_carry_pcm = 1;
+            } else {
+                ctx->has_carry_pcm = 0;
             }
         }
     } else {

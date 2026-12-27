@@ -60,8 +60,9 @@ final class HiResPlayer implements AudioPlayer {
  private Context sourceContext;private String uri;private Map<String,String> headers=Collections.emptyMap();
  private volatile List<String> backupUrls=Collections.emptyList();
  private volatile String trackKey="";
+ private static volatile boolean sessionAaudioDisabled;
  private volatile AudioPlayer fallback;private volatile AudioTrack track;private volatile AAudioOutput aaudio;private Thread worker;
- private volatile boolean prepared,released,wantPlay,fadingPause,hqDsdActive;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0,hintedBitrateKbps=0;
+ private volatile boolean prepared,released,wantPlay,fadingPause,hqDsdActive,aaudioRouteLost;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0,hintedBitrateKbps=0;
  private volatile long writtenFrames,trackFrameOrigin,headZero,meterClipCount;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f,listeningVolLevel=0.5f,meterPeakDb=-96f,meterMaxPeakDb=-96f;private volatile boolean usbBitPerfect,btOutputActive,speakerSafeActive,r128Applied,lowBitrateActive;
  private volatile HttpAudioSource activeHttp,preWarmedHttp;
  private volatile HttpAudioSource.UrlRefresher urlRefresher;
@@ -95,6 +96,9 @@ final class HiResPlayer implements AudioPlayer {
  void setListeningVolume(float level){this.listeningVolLevel=Math.max(0f,Math.min(1f,level));}
  void setAnalysisActive(boolean on){liveAnalysis.setActive(on);}
  boolean isDopActive(){return dopActive;}
+ boolean isAaudioActive(){return aaudio!=null;}
+ boolean consumeAaudioRouteLost(){boolean v=aaudioRouteLost;aaudioRouteLost=false;return v;}
+ static void disableAaudioForSession(){sessionAaudioDisabled=true;}
  boolean feedAnalysis(AudioReaction reaction,long now){
   if(!prepared || released || fallback!=null || outSampleRate<=0 || dopActive)return false;
   UsbDacDriver.Session uac=uacSession;AAudioOutput aa=aaudio;
@@ -795,7 +799,7 @@ final class HiResPlayer implements AudioPlayer {
      if(hqMode==HqUpsamplerEngine.MODE_SINC_1024)wantRate=HqUpsamplerEngine.preferredSincRate(inRate,false);
      else if(osMode>0)wantRate=UsbDacDriver.desiredOutputRate(inRate,osMode);
     }
-    if(UsbExclusive.aaudioExclusive(app) && !btOutputActive && !bpTrack){
+    if(!sessionAaudioDisabled && UsbExclusive.aaudioExclusive(app) && !btOutputActive && !bpTrack){
      int devId=(usbTarget!=null && usbTarget.device!=null)?usbTarget.device.getId():0;
      builtAa=AAudioOutput.open(wantRate,outCh,devId);
      if(builtAa==null && wantRate!=inRate)builtAa=AAudioOutput.open(inRate,outCh,devId);
@@ -867,7 +871,7 @@ final class HiResPlayer implements AudioPlayer {
 
    while(!released){
     if(useUac && !uac.healthy())throw new IllegalStateException("USB DAC disconnected");
-    if(useAa && !builtAa.healthy())throw new IllegalStateException("AAudio disconnected");
+    if(useAa && !builtAa.healthy()){aaudioRouteLost=true;throw new IllegalStateException("AAudio disconnected");}
     // Commit queued gapless UI/metadata cutover at the EXACT millisecond hardware finishes Track A's last frame
     PendingTransition ptNow=pendingTransition;
     if(ptNow!=null){
@@ -904,20 +908,21 @@ final class HiResPlayer implements AudioPlayer {
      rampTotal=Math.max(1,dspRate*(seekTarget>0?18:6)/1000);rampPos=0;
      extractor.seekTo(seekTarget*1000L,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);codec.flush();
      skipUntilUs=seekTarget*1000L;
-     if(wantPlay){if(useUac)uac.setPlaying(true);else if(useAa)builtAa.setPlaying(true);else builtTrack.play();}
+     if(wantPlay){if(useUac)uac.setPlaying(true);else if(useAa){builtAa.setPlaying(true);if(builtAa.syncPower()<0){aaudioRouteLost=true;throw new IllegalStateException("AAudio disconnected");}}else builtTrack.play();}
      main.post(()->{if(!released)listener.seekCompleted();});
      continue;
     }
     if(!wantPlay){
      drainDeadline=0L;drainTailUntilMs=0L;
+     int aaPwr=0;
      if(useUac)uac.setPlaying(false);
-     else if(useAa)builtAa.setPlaying(false);
+     else if(useAa){builtAa.setPlaying(false);aaPwr=builtAa.syncPower();if(aaPwr<0){aaudioRouteLost=true;throw new IllegalStateException("AAudio disconnected");}}
      else if(!fadingPause && builtTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)builtTrack.pause();
-     synchronized(lock){if(!released && !wantPlay && pendingSeek<0)try{lock.wait(50);}catch(InterruptedException ignored){}}
+     synchronized(lock){if(!released && !wantPlay && pendingSeek<0)try{lock.wait(useAa && aaPwr>0?12:50);}catch(InterruptedException ignored){}}
      continue;
     }
     if(useUac){uac.setPlaying(true);}
-    else if(useAa){builtAa.setPlaying(true);}
+    else if(useAa){builtAa.setPlaying(true);if(builtAa.syncPower()<0){aaudioRouteLost=true;throw new IllegalStateException("AAudio disconnected");}}
     else if(builtTrack.getPlayState()!=AudioTrack.PLAYSTATE_PLAYING){
      builtTrack.play();
     }
@@ -1041,7 +1046,7 @@ final class HiResPlayer implements AudioPlayer {
        dspDone=wantDspEnd;
       }
       int wf=builtAa.writeFloats(pending,floatOff,chunkFrames);
-      if(wf<0)throw new IllegalStateException("AAudio write error");
+      if(wf<0){aaudioRouteLost=true;throw new IllegalStateException("AAudio write error");}
       if(wf>0){floatOff+=wf*outCh;writtenFrames+=wf;}
       else{synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(8);}catch(InterruptedException ignored){}}}
      }else{
@@ -1490,7 +1495,7 @@ final class HiResPlayer implements AudioPlayer {
      if(hqMode==HqUpsamplerEngine.MODE_SINC_1024)wantRate=HqUpsamplerEngine.preferredSincRate(inRate,false);
      else if(osMode>0)wantRate=UsbDacDriver.desiredOutputRate(inRate,osMode);
     }
-    if(UsbExclusive.aaudioExclusive(app) && !btOutputActive && !bpTrack){
+    if(!sessionAaudioDisabled && UsbExclusive.aaudioExclusive(app) && !btOutputActive && !bpTrack){
      int devId=(usbTarget!=null && usbTarget.device!=null)?usbTarget.device.getId():0;
      builtAa=AAudioOutput.open(wantRate,outCh,devId);
      if(builtAa==null && wantRate!=inRate)builtAa=AAudioOutput.open(inRate,outCh,devId);
@@ -1559,7 +1564,7 @@ final class HiResPlayer implements AudioPlayer {
 
    while(!released){
     if(useUac && !uac.healthy())throw new IllegalStateException("USB DAC disconnected");
-    if(useAa && !builtAa.healthy())throw new IllegalStateException("AAudio disconnected");
+    if(useAa && !builtAa.healthy()){aaudioRouteLost=true;throw new IllegalStateException("AAudio disconnected");}
     int seekTarget;
     synchronized(lock){seekTarget=pendingSeek;if(seekTarget>=0)pendingSeek=-1;}
     if(seekTarget>=0){
@@ -1571,20 +1576,21 @@ final class HiResPlayer implements AudioPlayer {
      drainDeadline=0L;drainTailUntilMs=0L;
      rampTotal=Math.max(1,dspRate*(seekTarget>0?18:6)/1000);rampPos=0;
      dec.seekToMs(seekTarget);
-     if(wantPlay){if(useUac)uac.setPlaying(true);else if(useAa)builtAa.setPlaying(true);else builtTrack.play();}
+     if(wantPlay){if(useUac)uac.setPlaying(true);else if(useAa){builtAa.setPlaying(true);if(builtAa.syncPower()<0){aaudioRouteLost=true;throw new IllegalStateException("AAudio disconnected");}}else builtTrack.play();}
      main.post(()->{if(!released)listener.seekCompleted();});
      continue;
     }
     if(!wantPlay){
      drainDeadline=0L;drainTailUntilMs=0L;
+     int aaPwr=0;
      if(useUac)uac.setPlaying(false);
-     else if(useAa)builtAa.setPlaying(false);
+     else if(useAa){builtAa.setPlaying(false);aaPwr=builtAa.syncPower();if(aaPwr<0){aaudioRouteLost=true;throw new IllegalStateException("AAudio disconnected");}}
      else if(!fadingPause && builtTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)builtTrack.pause();
-     synchronized(lock){if(!released && !wantPlay && pendingSeek<0)try{lock.wait(50);}catch(InterruptedException ignored){}}
+     synchronized(lock){if(!released && !wantPlay && pendingSeek<0)try{lock.wait(useAa && aaPwr>0?12:50);}catch(InterruptedException ignored){}}
      continue;
     }
     if(useUac)uac.setPlaying(true);
-    else if(useAa)builtAa.setPlaying(true);
+    else if(useAa){builtAa.setPlaying(true);if(builtAa.syncPower()<0){aaudioRouteLost=true;throw new IllegalStateException("AAudio disconnected");}}
     else if(builtTrack.getPlayState()!=AudioTrack.PLAYSTATE_PLAYING)builtTrack.play();
 
     if(floatOff<floatLim){
@@ -1683,7 +1689,7 @@ final class HiResPlayer implements AudioPlayer {
        dspDone=wantDspEnd;
       }
       int wf=builtAa.writeFloats(pending,floatOff,chunkFrames);
-      if(wf<0)throw new IllegalStateException("AAudio write error");
+      if(wf<0){aaudioRouteLost=true;throw new IllegalStateException("AAudio write error");}
       if(wf>0){floatOff+=wf*outCh;writtenFrames+=wf;}
       else{synchronized(lock){if(!released && wantPlay && pendingSeek<0)try{lock.wait(8);}catch(InterruptedException ignored){}}}
      }else{

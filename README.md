@@ -2,10 +2,10 @@
 
 极简、零第三方依赖的 Android Hi-Fi 音乐播放器（Java 8 + 纯 C / ARM64 NEON 原生音频引擎），仅 **~565 KB** 安装包体积，却集成了 **手机端 HQPlayer（1024 阶升频 + 实时 PCM→DSD256）、UAC2 原生 Raw DSD 与 AAudio MMAP 双硬件独占、4 秒真脉冲卷积 + 4096 阶线性相位、0 MB 实时四轨物理分轨、AES69 `.sofa` + 60 Hz 360° 空间头追、十六大师 4×4 声学矩阵、护耳听力保护、WebDAV / NAS 无损曲库与 vivo 原子随身听原生接入**。
 
-- **当前版本**：`v2.00`（`versionCode 200`，包名 `cn.pulse.player`）
+- **当前版本**：`v2.01`（`versionCode 201`，包名 `cn.pulse.player`）
 - **系统支持**：Android 8.0 – Android 15（`minSdk 26` / `targetSdk 35`，16 KB 页对齐 `arm64-v8a` 原生库）
 - **依赖体积**：0 第三方运行时依赖，纯 Android Framework + 自研 [`libgmusic_uac.so`](jni/gmusic_uac.c)
-- **直接下载**：前往 [Releases](https://github.com/Henanshuaibi/G-music/releases/latest) 获取最新已签名 `G-music-2.00.apk`
+- **直接下载**：前往 [Releases](https://github.com/Henanshuaibi/G-music/releases/latest) 获取最新已签名 `G-music-2.01.apk`
 
 ## v2.00 次世代原生声学引擎
 

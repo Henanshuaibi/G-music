@@ -250,7 +250,7 @@ public class MainActivity extends Activity {
  private void moreMenu(){
   MoreMenuSheet.show(this,pulse!=null?pulse.accent:0xffeeeeee,
    new MoreMenuSheet.Section("声音与播放",
-    new MoreMenuSheet.Item("Hi-Fi 独占与音质","UAC/DoP 直驱 · 16路FDN · HRTF · 耳道校准",this::usbExclusiveDialog),
+    new MoreMenuSheet.Item("Hi-Fi 独占与音质","HQPlayer/AAudio 独占 · 物理分轨 · 空间头追",this::usbExclusiveDialog),
     new MoreMenuSheet.Item("定时停止播放","渐弱停播 · 自动断电小尾巴",this::sleepTimerDialog),
     new MoreMenuSheet.Item("音频分析与诊断","采样状态与暂停原因记录",this::analysisInfo)
    ),

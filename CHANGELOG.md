@@ -1,5 +1,21 @@
 # G music 更新日志
 
+## 2.01（v2.00 底层稳定性与能效专项精修）
+
+- **AAudio MMAP 独占完善：5ms 防爆音包络 + 暂停硬件休眠 + 静默切路由**（[jni/gmusic_aaudio.h](jni/gmusic_aaudio.h)、[AAudioOutput.java](src/cn/pulse/player/AAudioOutput.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：
+  1. 在 AAudio 实时回调内加入 5ms C¹ 平滑淡入/淡出包络及欠载尾部衰减，高敏入耳（如 IE 200）暂停/恢复零“咔哒”声；
+  2. 暂停淡出完成后在音频工作线程自动调用 `AAudioStream_requestPause()` 休眠硬件 MMAP 流（恢复播放即时唤醒），显著降低后台暂停耗电并避免长期占住低延迟通道；
+  3. 拔耳机/连蓝牙触发 AAudio 断开时走 80ms 静默路由重建（且拔耳机 `BECOMING_NOISY` 会安全刹停不外放），彻底消除误报“网络波动重连”，连续异常时自动本会话回落 `AudioTrack`。
+- **48kHz 系列音源走 USB 原盘 DSD64/128 零漂移精确衔接**（[jni/gmusic_hq.h](jni/gmusic_hq.h)）：
+  - 当 48/96/192 kHz 升频至 176.4/352.8 kHz 产出奇数个中间采样用于 `DSD_U32_BE`（DSD64/128）打包时，改用 1 帧立体声跨包暂存衔接，彻底消除末尾重样与长曲时基漂移。
+- **HPSS 物理分轨 ARM64 NEON 向量化 + 曲尾 2048 帧延迟精确对齐**（[jni/gmusic_hpss.h](jni/gmusic_hpss.h)、[StemMixerEngine.java](src/cn/pulse/player/StemMixerEngine.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)）：
+  1. 以 ARM64 NEON 4 路并行硬件 `vsqrtq_f32`、无分支 19 步中值排序网络 `gm_median9_x4`、分段连续旋转因子 FFT 蝶形及 NEON 窗函数/重叠相加替换原标量双精度循环，大幅降低分轨算力与发热；
+  2. 在 `HiFiDsp.latencyFrames()` 补计分轨引擎的 2048 帧 STFT 缓冲延迟，确保开启分轨时曲尾最后 ~43ms 余音完整播完不截断。
+- **空间耳机热插拔头追自动接管**（[HeadTracker.java](src/cn/pulse/player/HeadTracker.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：
+  - 在 Android 13+ 注册 `SensorManager.DynamicSensorCallback`，先开开关再连空间耳机可自动升格接管耳机 IMU，断开后平滑回落机身陀螺仪并实时刷新界面状态。
+- **标签与菜单副标题同步修正**（[LocalSongReader.java](src/cn/pulse/player/LocalSongReader.java)、[MainActivity.java](src/cn/pulse/player/MainActivity.java)）：
+  - 修正本地导入 DSD256 母带被误标为 `"DSD128 母带"` 的问题，并同步更新「更多」面板的 Hi-Fi 副标题。
+
 ## 2.00（次世代原生声学大版本：手机 HQPlayer / 4s 卷积与 4096 阶线性相位 / AAudio MMAP + 蓝牙编码 / 0MB 四轨分轨 / `.sofa` + 60Hz 头追）
 
 - **手机端 HQPlayer 引擎与 UAC2 原生 Raw DSD 直通**（[jni/gmusic_hq.h](jni/gmusic_hq.h)、[HqUpsamplerEngine.java](src/cn/pulse/player/HqUpsamplerEngine.java)、[UsbDacDriver.java](src/cn/pulse/player/UsbDacDriver.java)、[NativeLosslessDecoder.java](src/cn/pulse/player/NativeLosslessDecoder.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：

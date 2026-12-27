@@ -24,7 +24,7 @@ final class LocalSongReader implements SongImportTask.Reader {
    try(NativeLosslessDecoder dsd=NativeLosslessDecoder.tryOpen(context,source,null,false)){
     if(dsd!=null && dsd.isDsd()){
      if(dsd.durationMs>0)duration=dsd.durationMs;
-     if("本地音乐".equals(artist))artist=dsd.dsdBitRate>=5644800?"DSD128 母带":"DSD64 母带";
+     if("本地音乐".equals(artist))artist=dsd.dsdBitRate>=11289600?"DSD256 母带":(dsd.dsdBitRate>=5644800?"DSD128 母带":"DSD64 母带");
     }
    }catch(Exception ignored){}
    int dot=name.lastIndexOf('.');

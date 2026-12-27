@@ -124,6 +124,8 @@ static int gm_aa_load_api(void) {
     return 1;
 }
 
+#define GM_AA_ERROR_DISCONNECTED           (-899)
+
 #define GM_AA_RING_FRAMES 32768 /* power of 2: ~682ms @ 48kHz, ~341ms @ 96kHz */
 #define GM_AA_RING_MASK   (GM_AA_RING_FRAMES - 1)
 
@@ -143,9 +145,61 @@ typedef struct {
     _Atomic uint64_t played; /* real audio frames emitted */
     _Atomic uint64_t underruns;
     _Atomic int playing;
+    _Atomic int stream_started; /* 1 while AAudio stream is started, 0 while paused */
+    _Atomic int cb_idle;        /* 1 once fade-out finished and callback is silent */
+    _Atomic int reset_ramp;     /* set by flush so callback resets envelope cleanly */
     _Atomic int error_code;
     _Atomic float gain;
+
+    /* Callback-thread-only 5ms de-click envelope state */
+    int ramp_len;
+    int fade_in_pos;
+    int fade_out_pos;
+    int was_streaming;
+    float last_out[2];
 } gm_aa_ctx_t;
+
+static inline float gm_aa_smoothstep(float t) {
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static inline void gm_aa_emit_frame(void *audioData, int format, int ch, int32_t f, const float *vals) {
+    if (format == GM_AA_FORMAT_PCM_FLOAT) {
+        float *dst = (float *)audioData + (size_t)f * (size_t)ch;
+        for (int k = 0; k < ch; k++) dst[k] = vals[k];
+    } else {
+        int16_t *dst = (int16_t *)audioData + (size_t)f * (size_t)ch;
+        for (int k = 0; k < ch; k++) {
+            float v = vals[k];
+            if (v > 1.0f) v = 1.0f;
+            else if (v < -1.0f) v = -1.0f;
+            dst[k] = (int16_t)(v * 32767.0f);
+        }
+    }
+}
+
+static inline void gm_aa_zero_frames(void *audioData, int format, int ch, int32_t startFrame, int32_t count) {
+    if (count <= 0) return;
+    size_t elem = (format == GM_AA_FORMAT_PCM_FLOAT) ? sizeof(float) : sizeof(int16_t);
+    memset((uint8_t *)audioData + (size_t)startFrame * (size_t)ch * elem, 0, (size_t)count * (size_t)ch * elem);
+}
+
+static inline int32_t gm_aa_decay_tail(gm_aa_ctx_t *c, void *audioData, int32_t startFrame, int32_t maxFrames) {
+    int32_t n = maxFrames < 64 ? maxFrames : 64;
+    if (n <= 0) return 0;
+    const int ch = c->channels;
+    float vals[2];
+    for (int32_t f = 0; f < n; f++) {
+        float env = gm_aa_smoothstep(1.0f - (float)(f + 1) / (float)n);
+        for (int k = 0; k < ch; k++) vals[k] = c->last_out[k] * env;
+        gm_aa_emit_frame(audioData, c->format, ch, startFrame + f, vals);
+    }
+    c->last_out[0] = 0.0f;
+    c->last_out[1] = 0.0f;
+    return n;
+}
 
 static int32_t gm_aa_data_cb(gm_aa_stream_t *stream, void *userData, void *audioData, int32_t numFrames) {
     (void)stream;
@@ -153,49 +207,125 @@ static int32_t gm_aa_data_cb(gm_aa_stream_t *stream, void *userData, void *audio
     if (!c || !audioData || numFrames <= 0) return GM_AA_CALLBACK_CONTINUE;
     const int ch = c->channels;
     const float g = atomic_load_explicit(&c->gain, memory_order_relaxed);
-    if (!atomic_load_explicit(&c->playing, memory_order_acquire)) {
-        size_t bytes = (size_t)numFrames * (size_t)ch * (c->format == GM_AA_FORMAT_PCM_FLOAT ? sizeof(float) : sizeof(int16_t));
-        memset(audioData, 0, bytes);
+
+    if (atomic_exchange_explicit(&c->reset_ramp, 0, memory_order_acq_rel)) {
+        c->fade_in_pos = 0;
+        c->fade_out_pos = -1;
+        c->was_streaming = 0;
+        c->last_out[0] = 0.0f;
+        c->last_out[1] = 0.0f;
+    }
+
+    const int is_playing = atomic_load_explicit(&c->playing, memory_order_acquire);
+    const uint64_t wp = atomic_load_explicit(&c->wpos, memory_order_acquire);
+    const uint64_t rp = atomic_load_explicit(&c->rpos, memory_order_relaxed);
+    const uint64_t avail = (wp >= rp) ? (wp - rp) : 0;
+
+    if (is_playing) {
+        atomic_store_explicit(&c->cb_idle, 0, memory_order_relaxed);
+        if (c->fade_out_pos >= 0) {
+            c->fade_in_pos = (c->fade_out_pos < c->ramp_len) ? (c->ramp_len - 1 - c->fade_out_pos) : 0;
+            c->fade_out_pos = -1;
+        }
+        int32_t take = (avail < (uint64_t)numFrames) ? (int32_t)avail : numFrames;
+        const int underrun = (take < numFrames);
+        const int32_t ur_fade = (underrun && take > 1) ? (take < 64 ? take : 64) : 0;
+        const int32_t ur_start = take - ur_fade;
+
+        float vals[2];
+        for (int32_t f = 0; f < take; f++) {
+            float env = 1.0f;
+            if (c->fade_in_pos < c->ramp_len) {
+                env = gm_aa_smoothstep((float)(c->fade_in_pos + 1) / (float)c->ramp_len);
+                c->fade_in_pos++;
+            }
+            if (ur_fade > 0 && f >= ur_start) {
+                env *= gm_aa_smoothstep(1.0f - (float)(f - ur_start + 1) / (float)ur_fade);
+            }
+            size_t idx = (size_t)((rp + (uint64_t)f) & GM_AA_RING_MASK) * (size_t)ch;
+            for (int k = 0; k < ch; k++) {
+                float v = c->ring[idx + (size_t)k] * g * env;
+                vals[k] = v;
+                c->last_out[k] = v;
+            }
+            gm_aa_emit_frame(audioData, c->format, ch, f, vals);
+        }
+
+        if (take > 0) {
+            atomic_store_explicit(&c->rpos, rp + (uint64_t)take, memory_order_release);
+            atomic_fetch_add_explicit(&c->played, (uint64_t)take, memory_order_relaxed);
+        }
+        if (underrun) {
+            int32_t zstart = take;
+            if (take == 0 && c->was_streaming) {
+                zstart += gm_aa_decay_tail(c, audioData, 0, numFrames);
+            }
+            gm_aa_zero_frames(audioData, c->format, ch, zstart, numFrames - zstart);
+            c->last_out[0] = 0.0f;
+            c->last_out[1] = 0.0f;
+            c->fade_in_pos = 0;
+            c->fade_out_pos = -1;
+            c->was_streaming = 0;
+            atomic_fetch_add_explicit(&c->underruns, 1, memory_order_relaxed);
+        } else {
+            c->was_streaming = 1;
+        }
         return GM_AA_CALLBACK_CONTINUE;
     }
 
-    uint64_t wp = atomic_load_explicit(&c->wpos, memory_order_acquire);
-    uint64_t rp = atomic_load_explicit(&c->rpos, memory_order_relaxed);
-    uint64_t avail = (wp >= rp) ? (wp - rp) : 0;
-    int32_t take = (avail < (uint64_t)numFrames) ? (int32_t)avail : numFrames;
+    /* Paused: complete smooth 5ms de-click fade-out before signaling cb_idle=1 for hardware pause */
+    if (c->was_streaming && avail > 0) {
+        if (c->fade_out_pos < 0) c->fade_out_pos = 0;
+        int rem_fade = c->ramp_len - c->fade_out_pos;
+        int32_t take = (avail < (uint64_t)numFrames) ? (int32_t)avail : numFrames;
+        if (rem_fade <= 0) take = 0;
+        else if (take > rem_fade) take = rem_fade;
 
-    if (c->format == GM_AA_FORMAT_PCM_FLOAT) {
-        float *dst = (float *)audioData;
+        float vals[2];
         for (int32_t f = 0; f < take; f++) {
-            size_t idx = (size_t)((rp + (uint64_t)f) & GM_AA_RING_MASK) * (size_t)ch;
-            for (int k = 0; k < ch; k++) dst[(size_t)f * (size_t)ch + (size_t)k] = c->ring[idx + (size_t)k] * g;
-        }
-        if (take < numFrames) {
-            memset(dst + (size_t)take * (size_t)ch, 0, (size_t)(numFrames - take) * (size_t)ch * sizeof(float));
-        }
-    } else {
-        int16_t *dst = (int16_t *)audioData;
-        for (int32_t f = 0; f < take; f++) {
+            float env = gm_aa_smoothstep(1.0f - (float)(c->fade_out_pos + 1) / (float)c->ramp_len);
+            c->fade_out_pos++;
             size_t idx = (size_t)((rp + (uint64_t)f) & GM_AA_RING_MASK) * (size_t)ch;
             for (int k = 0; k < ch; k++) {
-                float v = c->ring[idx + (size_t)k] * g;
-                if (v > 1.0f) v = 1.0f;
-                else if (v < -1.0f) v = -1.0f;
-                dst[(size_t)f * (size_t)ch + (size_t)k] = (int16_t)(v * 32767.0f);
+                float v = c->ring[idx + (size_t)k] * g * env;
+                vals[k] = v;
+                c->last_out[k] = v;
             }
+            gm_aa_emit_frame(audioData, c->format, ch, f, vals);
         }
-        if (take < numFrames) {
-            memset(dst + (size_t)take * (size_t)ch, 0, (size_t)(numFrames - take) * (size_t)ch * sizeof(int16_t));
+        if (take > 0) {
+            atomic_store_explicit(&c->rpos, rp + (uint64_t)take, memory_order_release);
+            atomic_fetch_add_explicit(&c->played, (uint64_t)take, memory_order_relaxed);
         }
+        int32_t zstart = take;
+        int finished = (c->fade_out_pos >= c->ramp_len);
+        int ran_dry = (avail <= (uint64_t)take);
+        if (ran_dry && !finished && zstart < numFrames) {
+            zstart += gm_aa_decay_tail(c, audioData, zstart, numFrames - zstart);
+        }
+        gm_aa_zero_frames(audioData, c->format, ch, zstart, numFrames - zstart);
+        if (finished || ran_dry) {
+            c->was_streaming = 0;
+            c->fade_out_pos = -1;
+            c->fade_in_pos = 0;
+            c->last_out[0] = 0.0f;
+            c->last_out[1] = 0.0f;
+            atomic_store_explicit(&c->cb_idle, 1, memory_order_release);
+        }
+        return GM_AA_CALLBACK_CONTINUE;
+    }
+    if (c->was_streaming) {
+        int32_t n = gm_aa_decay_tail(c, audioData, 0, numFrames);
+        gm_aa_zero_frames(audioData, c->format, ch, n, numFrames - n);
+        c->was_streaming = 0;
+        c->fade_out_pos = -1;
+        c->fade_in_pos = 0;
+        atomic_store_explicit(&c->cb_idle, 1, memory_order_release);
+        return GM_AA_CALLBACK_CONTINUE;
     }
 
-    if (take > 0) {
-        atomic_store_explicit(&c->rpos, rp + (uint64_t)take, memory_order_release);
-        atomic_fetch_add_explicit(&c->played, (uint64_t)take, memory_order_relaxed);
-    }
-    if (take < numFrames) {
-        atomic_fetch_add_explicit(&c->underruns, 1, memory_order_relaxed);
-    }
+    gm_aa_zero_frames(audioData, c->format, ch, 0, numFrames);
+    atomic_store_explicit(&c->cb_idle, 1, memory_order_release);
     return GM_AA_CALLBACK_CONTINUE;
 }
 
@@ -218,8 +348,12 @@ static gm_aa_ctx_t *gm_aa_open(int sample_rate, int channels, int device_id) {
     atomic_init(&c->played, 0);
     atomic_init(&c->underruns, 0);
     atomic_init(&c->playing, 0);
+    atomic_init(&c->stream_started, 0);
+    atomic_init(&c->cb_idle, 1);
+    atomic_init(&c->reset_ramp, 0);
     atomic_init(&c->error_code, 0);
     atomic_init(&c->gain, 1.0f);
+    c->fade_out_pos = -1;
 
     /* Try FLOAT + EXCLUSIVE first; fallback to PCM_I16 + EXCLUSIVE if hardware MMAP requires I16 */
     const int formats[2] = { GM_AA_FORMAT_PCM_FLOAT, GM_AA_FORMAT_PCM_I16 };
@@ -265,6 +399,9 @@ static gm_aa_ctx_t *gm_aa_open(int sample_rate, int channels, int device_id) {
     c->frames_per_burst = gm_aa_api.getFramesPerBurst ? gm_aa_api.getFramesPerBurst(stream) : 192;
     c->mmap_used = gm_aa_api.isMMapUsed ? (gm_aa_api.isMMapUsed(stream) ? 1 : 0)
                                         : (c->sharing_mode == GM_AA_SHARING_MODE_EXCLUSIVE ? 1 : 0);
+    c->ramp_len = (c->sample_rate * 5) / 1000;
+    if (c->ramp_len < 64) c->ramp_len = 64;
+    if (c->ramp_len > 2048) c->ramp_len = 2048;
 
     if (gm_aa_api.setBufferSizeInFrames && c->frames_per_burst > 0) {
         /* 3 bursts gives rock-solid glitch-free playback while keeping hardware jitter minimal */
@@ -275,7 +412,44 @@ static gm_aa_ctx_t *gm_aa_open(int sample_rate, int channels, int device_id) {
         free(c->ring); free(c);
         return NULL;
     }
+    atomic_store_explicit(&c->stream_started, 1, memory_order_release);
     return c;
+}
+
+/* Called from audio worker thread (never UI/callback): pauses MMAP stream once 5ms fade finishes, restarts on play. */
+static int gm_aa_sync_power(gm_aa_ctx_t *c) {
+    if (!c || !c->stream) return -1;
+    if (atomic_load_explicit(&c->error_code, memory_order_acquire) != 0) return -1;
+    int want = atomic_load_explicit(&c->playing, memory_order_acquire);
+    int started = atomic_load_explicit(&c->stream_started, memory_order_acquire);
+    if (want && !started) {
+        gm_aa_result_t r = gm_aa_api.requestStart(c->stream);
+        if (r == GM_AA_OK) {
+            atomic_store_explicit(&c->stream_started, 1, memory_order_release);
+            return 1;
+        }
+        atomic_store_explicit(&c->error_code, (int)(r != 0 ? r : -1), memory_order_release);
+        return -1;
+    }
+    if (!want && started) {
+        if (!atomic_load_explicit(&c->cb_idle, memory_order_acquire)) {
+            return 1; /* Wait one burst (~4-10ms) for 5ms smoothstep fade-out to reach exact zero */
+        }
+        gm_aa_result_t r = gm_aa_api.requestPause ? gm_aa_api.requestPause(c->stream) : -1;
+        if (r != GM_AA_OK && gm_aa_api.requestStop) {
+            r = gm_aa_api.requestStop(c->stream);
+        }
+        if (r == GM_AA_OK) {
+            atomic_store_explicit(&c->stream_started, 0, memory_order_release);
+            return 0;
+        }
+        if (r == GM_AA_ERROR_DISCONNECTED) {
+            atomic_store_explicit(&c->error_code, (int)r, memory_order_release);
+            return -1;
+        }
+        return 1;
+    }
+    return started;
 }
 
 static void gm_aa_close(gm_aa_ctx_t *c) {
@@ -340,7 +514,18 @@ JNIEXPORT jint JNICALL Java_cn_pulse_player_AAudioOutput_nativeWrite(
 JNIEXPORT void JNICALL Java_cn_pulse_player_AAudioOutput_nativeSetPlaying(JNIEnv *env, jclass cls, jlong handle, jboolean play) {
     (void)env; (void)cls;
     gm_aa_ctx_t *c = (gm_aa_ctx_t *)(uintptr_t)handle;
-    if (c) atomic_store_explicit(&c->playing, play ? 1 : 0, memory_order_release);
+    if (!c) return;
+    if (play) {
+        atomic_store_explicit(&c->cb_idle, 0, memory_order_release);
+        atomic_store_explicit(&c->playing, 1, memory_order_release);
+    } else {
+        atomic_store_explicit(&c->playing, 0, memory_order_release);
+    }
+}
+
+JNIEXPORT jint JNICALL Java_cn_pulse_player_AAudioOutput_nativeSyncPower(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    return gm_aa_sync_power((gm_aa_ctx_t *)(uintptr_t)handle);
 }
 
 JNIEXPORT void JNICALL Java_cn_pulse_player_AAudioOutput_nativeSetGain(JNIEnv *env, jclass cls, jlong handle, jfloat gain) {
@@ -356,6 +541,7 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_AAudioOutput_nativeFlush(JNIEnv *env
     uint64_t wp = atomic_load_explicit(&c->wpos, memory_order_acquire);
     atomic_store_explicit(&c->rpos, wp, memory_order_release);
     atomic_store_explicit(&c->played, 0, memory_order_release);
+    atomic_store_explicit(&c->reset_ramp, 1, memory_order_release);
 }
 
 JNIEXPORT jlong JNICALL Java_cn_pulse_player_AAudioOutput_nativePlayedFrames(JNIEnv *env, jclass cls, jlong handle) {

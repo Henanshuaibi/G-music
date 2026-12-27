@@ -18,6 +18,10 @@
 #include <string.h>
 #include <jni.h>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #define GM_HPSS_N     1024
 #define GM_HPSS_HOP   256
 #define GM_HPSS_BINS  513   /* N/2 + 1 */
@@ -27,9 +31,28 @@
 
 static int gm_hpss_tbl_ready = 0;
 static uint16_t gm_hpss_bitrev[GM_HPSS_N];
-static float gm_hpss_cos[GM_HPSS_N / 2];
-static float gm_hpss_sin[GM_HPSS_N / 2];
-static float gm_hpss_win[GM_HPSS_N]; /* sqrt-Hann for exact 75%-overlap COLA */
+static float gm_hpss_tw_re[GM_HPSS_N]; /* stage-contiguous twiddles at offset [half .. 2*half-1] */
+static float gm_hpss_tw_im[GM_HPSS_N];
+static float gm_hpss_win[GM_HPSS_N];      /* sqrt-Hann for exact 75%-overlap COLA */
+static float gm_hpss_win_half[GM_HPSS_N]; /* 0.5 * sqrt-Hann for COLA overlap-add */
+
+static inline float gm_hpss_sqrtf(float x) {
+    if (x <= 0.0f) return 0.0f;
+#if defined(__aarch64__)
+    return vget_lane_f32(vsqrt_f32(vdup_n_f32(x)), 0);
+#else
+    /* Zero-libm fast float sqrt: IEEE754 seed + 3 Newton-Raphson steps -> full 24-bit precision */
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof(bits));
+    bits = (bits >> 1) + 0x1fc00000u;
+    float y;
+    memcpy(&y, &bits, sizeof(y));
+    y = 0.5f * (y + x / y);
+    y = 0.5f * (y + x / y);
+    y = 0.5f * (y + x / y);
+    return y;
+#endif
+}
 
 static void gm_hpss_init_tables(void) {
     if (gm_hpss_tbl_ready) return;
@@ -38,12 +61,17 @@ static void gm_hpss_init_tables(void) {
         for (int b = 0; b < 10; b++) { r = (r << 1) | (x & 1); x >>= 1; }
         gm_hpss_bitrev[i] = (uint16_t)r;
         double h = 0.5 * (1.0 - gm_math_cos(2.0 * GM_HQ_PI * (double)i / (double)GM_HPSS_N));
-        gm_hpss_win[i] = (float)gm_math_sqrt(h);
+        float w = (float)gm_math_sqrt(h);
+        gm_hpss_win[i] = w;
+        gm_hpss_win_half[i] = w * 0.5f;
     }
-    for (int i = 0; i < GM_HPSS_N / 2; i++) {
-        double a = -2.0 * GM_HQ_PI * (double)i / (double)GM_HPSS_N;
-        gm_hpss_cos[i] = (float)gm_math_cos(a);
-        gm_hpss_sin[i] = (float)gm_math_sin(a);
+    for (int half = 1; half < GM_HPSS_N; half <<= 1) {
+        double scale = -GM_HQ_PI / (double)half;
+        for (int k = 0; k < half; k++) {
+            double a = scale * (double)k;
+            gm_hpss_tw_re[half + k] = (float)gm_math_cos(a);
+            gm_hpss_tw_im[half + k] = (float)gm_math_sin(a);
+        }
     }
     gm_hpss_tbl_ready = 1;
 }
@@ -59,13 +87,34 @@ static void gm_hpss_fft_1024(float *re, float *im, int inverse) {
     }
     for (int len = 2; len <= GM_HPSS_N; len <<= 1) {
         int half = len >> 1;
-        int step = GM_HPSS_N / len;
+        const float *tw_r = gm_hpss_tw_re + half;
+        const float *tw_i = gm_hpss_tw_im + half;
+#if defined(__aarch64__)
+        if (half >= 4) {
+            for (int i = 0; i < GM_HPSS_N; i += len) {
+                for (int k = 0; k < half; k += 4) {
+                    int u = i + k, v = u + half;
+                    float32x4_t vwr = vld1q_f32(tw_r + k);
+                    float32x4_t vwi = inverse ? vnegq_f32(vld1q_f32(tw_i + k)) : vld1q_f32(tw_i + k);
+                    float32x4_t ru = vld1q_f32(re + u);
+                    float32x4_t iu = vld1q_f32(im + u);
+                    float32x4_t rv = vld1q_f32(re + v);
+                    float32x4_t iv = vld1q_f32(im + v);
+                    float32x4_t tr = vfmsq_f32(vmulq_f32(rv, vwr), iv, vwi);
+                    float32x4_t ti = vfmaq_f32(vmulq_f32(rv, vwi), iv, vwr);
+                    vst1q_f32(re + u, vaddq_f32(ru, tr));
+                    vst1q_f32(im + u, vaddq_f32(iu, ti));
+                    vst1q_f32(re + v, vsubq_f32(ru, tr));
+                    vst1q_f32(im + v, vsubq_f32(iu, ti));
+                }
+            }
+            continue;
+        }
+#endif
         for (int i = 0; i < GM_HPSS_N; i += len) {
-            int idx = 0;
             for (int k = 0; k < half; k++) {
-                float wr = gm_hpss_cos[idx];
-                float wi = inverse ? -gm_hpss_sin[idx] : gm_hpss_sin[idx];
-                idx += step;
+                float wr = tw_r[k];
+                float wi = inverse ? -tw_i[k] : tw_i[k];
                 int u = i + k, v = u + half;
                 float tr = re[v] * wr - im[v] * wi;
                 float ti = re[v] * wi + im[v] * wr;
@@ -76,20 +125,50 @@ static void gm_hpss_fft_1024(float *re, float *im, int inverse) {
     }
     if (inverse) {
         const float inv = 1.0f / (float)GM_HPSS_N;
+#if defined(__aarch64__)
+        float32x4_t vinv = vdupq_n_f32(inv);
+        for (int i = 0; i < GM_HPSS_N; i += 4) {
+            vst1q_f32(re + i, vmulq_f32(vld1q_f32(re + i), vinv));
+            vst1q_f32(im + i, vmulq_f32(vld1q_f32(im + i), vinv));
+        }
+#else
         for (int i = 0; i < GM_HPSS_N; i++) { re[i] *= inv; im[i] *= inv; }
+#endif
     }
 }
 
-/* Fast exact median of 9 floats (optimal insertion network, ~20 comparisons) */
-static inline float gm_median9(float a[9]) {
-    for (int i = 1; i < 9; i++) {
-        float key = a[i];
-        int j = i - 1;
-        while (j >= 0 && a[j] > key) { a[j + 1] = a[j]; j--; }
-        a[j + 1] = key;
-    }
-    return a[4];
+/* Optimal branchless 19-comparator median-of-9 network (exact for all 9! permutations) */
+#define GM_SWAPF(a, b) do { float _lo = (a) < (b) ? (a) : (b); (b) = (a) < (b) ? (b) : (a); (a) = _lo; } while (0)
+static inline float gm_median9_vals(float p0, float p1, float p2,
+                                    float p3, float p4, float p5,
+                                    float p6, float p7, float p8) {
+    GM_SWAPF(p1, p2); GM_SWAPF(p0, p1); GM_SWAPF(p1, p2);
+    GM_SWAPF(p4, p5); GM_SWAPF(p3, p4); GM_SWAPF(p4, p5);
+    GM_SWAPF(p7, p8); GM_SWAPF(p6, p7); GM_SWAPF(p7, p8);
+    float max_min = p0 > p3 ? p0 : p3;
+    if (p6 > max_min) max_min = p6;
+    float min_max = p2 < p5 ? p2 : p5;
+    if (p8 < min_max) min_max = p8;
+    GM_SWAPF(p1, p4); GM_SWAPF(p4, p7); GM_SWAPF(p1, p4);
+    GM_SWAPF(max_min, p4); GM_SWAPF(p4, min_max); GM_SWAPF(max_min, p4);
+    return p4;
 }
+
+#if defined(__aarch64__)
+#define GM_VSWAP4(a, b) do { float32x4_t _lo = vminq_f32((a), (b)); (b) = vmaxq_f32((a), (b)); (a) = _lo; } while (0)
+static inline float32x4_t gm_median9_x4(float32x4_t p0, float32x4_t p1, float32x4_t p2,
+                                        float32x4_t p3, float32x4_t p4, float32x4_t p5,
+                                        float32x4_t p6, float32x4_t p7, float32x4_t p8) {
+    GM_VSWAP4(p1, p2); GM_VSWAP4(p0, p1); GM_VSWAP4(p1, p2);
+    GM_VSWAP4(p4, p5); GM_VSWAP4(p3, p4); GM_VSWAP4(p4, p5);
+    GM_VSWAP4(p7, p8); GM_VSWAP4(p6, p7); GM_VSWAP4(p7, p8);
+    float32x4_t max_min = vmaxq_f32(vmaxq_f32(p0, p3), p6);
+    float32x4_t min_max = vminq_f32(vminq_f32(p2, p5), p8);
+    GM_VSWAP4(p1, p4); GM_VSWAP4(p4, p7); GM_VSWAP4(p1, p4);
+    GM_VSWAP4(max_min, p4); GM_VSWAP4(p4, min_max); GM_VSWAP4(max_min, p4);
+    return p4;
+}
+#endif
 
 typedef struct {
     int sample_rate;
@@ -111,10 +190,11 @@ typedef struct {
     float stR_im[GM_HPSS_TIME][GM_HPSS_BINS];
     float mag[GM_HPSS_TIME][GM_HPSS_BINS];
 
-    /* Scratch FFT buffers */
+    /* Scratch FFT & median buffers */
     float fft_re[GM_HPSS_N], fft_im[GM_HPSS_N];
     float outL_re[GM_HPSS_BINS], outL_im[GM_HPSS_BINS];
     float outR_re[GM_HPSS_BINS], outR_im[GM_HPSS_BINS];
+    float mh_buf[GM_HPSS_BINS], mp_buf[GM_HPSS_BINS];
 } gm_hpss_ctx_t;
 
 static void gm_hpss_reset(gm_hpss_ctx_t *c) {
@@ -140,11 +220,19 @@ static void gm_hpss_destroy(gm_hpss_ctx_t *c) {
 
 static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, float g_perc, float back_width) {
     /* 1. Forward two-for-one real stereo FFT on windowed inL/inR */
+#if defined(__aarch64__)
+    for (int i = 0; i < GM_HPSS_N; i += 4) {
+        float32x4_t w = vld1q_f32(gm_hpss_win + i);
+        vst1q_f32(c->fft_re + i, vmulq_f32(vld1q_f32(c->inL + i), w));
+        vst1q_f32(c->fft_im + i, vmulq_f32(vld1q_f32(c->inR + i), w));
+    }
+#else
     for (int i = 0; i < GM_HPSS_N; i++) {
         float w = gm_hpss_win[i];
         c->fft_re[i] = c->inL[i] * w;
         c->fft_im[i] = c->inR[i] * w;
     }
+#endif
     gm_hpss_fft_1024(c->fft_re, c->fft_im, 0);
 
     int slot = c->ring_pos;
@@ -154,23 +242,36 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
 
     lre[0] = c->fft_re[0]; lim[0] = 0.0f;
     rre[0] = c->fft_im[0]; rim[0] = 0.0f;
-    mg[0]  = (float)gm_math_sqrt((double)(lre[0] * lre[0] + rre[0] * rre[0]) * 0.5);
 
     const int half = GM_HPSS_N >> 1;
     lre[half] = c->fft_re[half]; lim[half] = 0.0f;
     rre[half] = c->fft_im[half]; rim[half] = 0.0f;
-    mg[half]  = (float)gm_math_sqrt((double)(lre[half] * lre[half] + rre[half] * rre[half]) * 0.5);
 
     for (int k = 1; k < half; k++) {
         int m = GM_HPSS_N - k;
         float rk = c->fft_re[k], ik = c->fft_im[k];
         float rm = c->fft_re[m], im = c->fft_im[m];
-        float lr = 0.5f * (rk + rm), li = 0.5f * (ik - im);
-        float rr = 0.5f * (ik + im), ri = 0.5f * (rm - rk);
-        lre[k] = lr; lim[k] = li;
-        rre[k] = rr; rim[k] = ri;
-        mg[k]  = (float)gm_math_sqrt((double)(lr * lr + li * li + rr * rr + ri * ri) * 0.5);
+        lre[k] = 0.5f * (rk + rm);
+        lim[k] = 0.5f * (ik - im);
+        rre[k] = 0.5f * (ik + im);
+        rim[k] = 0.5f * (rm - rk);
     }
+
+#if defined(__aarch64__)
+    const float32x4_t vhalf = vdupq_n_f32(0.5f);
+    for (int k = 0; k < half; k += 4) {
+        float32x4_t vl = vld1q_f32(lre + k), vli = vld1q_f32(lim + k);
+        float32x4_t vr = vld1q_f32(rre + k), vri = vld1q_f32(rim + k);
+        float32x4_t p = vfmaq_f32(vfmaq_f32(vfmaq_f32(vmulq_f32(vl, vl), vli, vli), vr, vr), vri, vri);
+        vst1q_f32(mg + k, vsqrtq_f32(vmulq_f32(p, vhalf)));
+    }
+    mg[half] = gm_hpss_sqrtf((lre[half] * lre[half] + rre[half] * rre[half]) * 0.5f);
+#else
+    for (int k = 0; k < GM_HPSS_BINS; k++) {
+        float lr = lre[k], li = lim[k], rr = rre[k], ri = rim[k];
+        mg[k] = gm_hpss_sqrtf((lr * lr + li * li + rr * rr + ri * ri) * 0.5f);
+    }
+#endif
 
     /* 2. Analyze the CENTER frame (slot - GM_HPSS_HALF_T) with symmetric 9-frame temporal + 9-bin spectral median */
     int center = slot - GM_HPSS_HALF_T;
@@ -178,25 +279,65 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
     const float *cLr = c->stL_re[center], *cLi = c->stL_im[center];
     const float *cRr = c->stR_re[center], *cRi = c->stR_im[center];
     const float *cMg = c->mag[center];
+    float *mh_buf = c->mh_buf, *mp_buf = c->mp_buf;
+
+#if defined(__aarch64__)
+    for (int k = 0; k < half; k += 4) {
+        float32x4_t vmh = gm_median9_x4(
+            vld1q_f32(c->mag[0] + k), vld1q_f32(c->mag[1] + k), vld1q_f32(c->mag[2] + k),
+            vld1q_f32(c->mag[3] + k), vld1q_f32(c->mag[4] + k), vld1q_f32(c->mag[5] + k),
+            vld1q_f32(c->mag[6] + k), vld1q_f32(c->mag[7] + k), vld1q_f32(c->mag[8] + k));
+        vst1q_f32(mh_buf + k, vmh);
+    }
+    mh_buf[half] = gm_median9_vals(
+        c->mag[0][half], c->mag[1][half], c->mag[2][half],
+        c->mag[3][half], c->mag[4][half], c->mag[5][half],
+        c->mag[6][half], c->mag[7][half], c->mag[8][half]);
+
+    for (int k = 4; k <= GM_HPSS_BINS - 8; k += 4) {
+        float32x4_t vmp = gm_median9_x4(
+            vld1q_f32(cMg + k - 4), vld1q_f32(cMg + k - 3), vld1q_f32(cMg + k - 2),
+            vld1q_f32(cMg + k - 1), vld1q_f32(cMg + k),     vld1q_f32(cMg + k + 1),
+            vld1q_f32(cMg + k + 2), vld1q_f32(cMg + k + 3), vld1q_f32(cMg + k + 4));
+        vst1q_f32(mp_buf + k, vmp);
+    }
+    for (int k = 0; k < 4; k++) {
+        mp_buf[k] = gm_median9_vals(
+            cMg[0], cMg[k > 3 ? k - 3 : 0], cMg[k > 2 ? k - 2 : 0],
+            cMg[k > 1 ? k - 1 : 0], cMg[k], cMg[k + 1], cMg[k + 2], cMg[k + 3], cMg[k + 4]);
+    }
+    for (int k = GM_HPSS_BINS - 5; k < GM_HPSS_BINS; k++) {
+        int b1 = k + 1 < GM_HPSS_BINS ? k + 1 : GM_HPSS_BINS - 1;
+        int b2 = k + 2 < GM_HPSS_BINS ? k + 2 : GM_HPSS_BINS - 1;
+        int b3 = k + 3 < GM_HPSS_BINS ? k + 3 : GM_HPSS_BINS - 1;
+        int b4 = k + 4 < GM_HPSS_BINS ? k + 4 : GM_HPSS_BINS - 1;
+        mp_buf[k] = gm_median9_vals(
+            cMg[k - 4], cMg[k - 3], cMg[k - 2], cMg[k - 1], cMg[k], cMg[b1], cMg[b2], cMg[b3], cMg[b4]);
+    }
+#else
+    for (int k = 0; k < GM_HPSS_BINS; k++) {
+        mh_buf[k] = gm_median9_vals(
+            c->mag[0][k], c->mag[1][k], c->mag[2][k],
+            c->mag[3][k], c->mag[4][k], c->mag[5][k],
+            c->mag[6][k], c->mag[7][k], c->mag[8][k]);
+        int m4 = k - 4 < 0 ? 0 : k - 4;
+        int m3 = k - 3 < 0 ? 0 : k - 3;
+        int m2 = k - 2 < 0 ? 0 : k - 2;
+        int m1 = k - 1 < 0 ? 0 : k - 1;
+        int p1 = k + 1 >= GM_HPSS_BINS ? GM_HPSS_BINS - 1 : k + 1;
+        int p2 = k + 2 >= GM_HPSS_BINS ? GM_HPSS_BINS - 1 : k + 2;
+        int p3 = k + 3 >= GM_HPSS_BINS ? GM_HPSS_BINS - 1 : k + 3;
+        int p4 = k + 4 >= GM_HPSS_BINS ? GM_HPSS_BINS - 1 : k + 4;
+        mp_buf[k] = gm_median9_vals(cMg[m4], cMg[m3], cMg[m2], cMg[m1], cMg[k], cMg[p1], cMg[p2], cMg[p3], cMg[p4]);
+    }
+#endif
 
     const float bin_hz = (float)c->sample_rate / (float)GM_HPSS_N;
     const float bw = back_width < 0.0f ? 0.0f : (back_width > 1.0f ? 1.0f : back_width);
 
     for (int k = 0; k < GM_HPSS_BINS; k++) {
-        /* Temporal median across 9 frames -> Harmonic envelope H */
-        float tw[9];
-        for (int t = 0; t < GM_HPSS_TIME; t++) tw[t] = c->mag[t][k];
-        float mh = gm_median9(tw);
-
-        /* Frequency median across 9 bins -> Percussive envelope P */
-        float fw[9];
-        for (int d = -4; d <= 4; d++) {
-            int bi = k + d;
-            if (bi < 0) bi = 0;
-            else if (bi >= GM_HPSS_BINS) bi = GM_HPSS_BINS - 1;
-            fw[d + 4] = cMg[bi];
-        }
-        float mp = gm_median9(fw);
+        float mh = mh_buf[k];
+        float mp = mp_buf[k];
 
         /* Soft Wiener HPSS masks (p = 2, smooth musical separation with zero watery chirping) */
         float h2 = mh * mh, p2 = mp * mp;
@@ -210,7 +351,7 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
         float sid_r = 0.5f * (cLr[k] - cRr[k]);
         float sid_i = 0.5f * (cLi[k] - cRi[k]);
 
-        /* Vocal / Center-Lead probability mask inside 150 Hz .. 7600 Hz with smooth cosine edges */
+        /* Vocal / Center-Lead probability mask inside 150 Hz .. 7600 Hz with smooth edges */
         float f = (float)k * bin_hz;
         float f_band = 0.0f;
         if (f >= 150.0f && f <= 7600.0f) {
@@ -228,7 +369,7 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
 
         /* Recombine stems cleanly:
          * Mid = Vocal * g_vocal + MidHarmAccomp * g_harm + MidPerc * g_perc
-         * Side = SideHarm * g_harm * sideBoost + SidePerc * g_perc * (1 + 0.35*bw)
+         * Side = SideHarm * g_harm * sideBoost + SidePerc * g_perc * (1 + 0.25*bw)
          * Notice when g_vocal=g_harm=g_perc=1.0 and bw=0:
          *   MidGain = wV + (wH - wV) + wP = 1.000000 exact!
          *   SideGain = wH + wP = 1.000000 exact!
@@ -260,11 +401,19 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
     }
     gm_hpss_fft_1024(c->fft_re, c->fft_im, 1);
 
+#if defined(__aarch64__)
+    for (int i = 0; i < GM_HPSS_N; i += 4) {
+        float32x4_t w = vld1q_f32(gm_hpss_win_half + i);
+        vst1q_f32(c->synL + i, vfmaq_f32(vld1q_f32(c->synL + i), vld1q_f32(c->fft_re + i), w));
+        vst1q_f32(c->synR + i, vfmaq_f32(vld1q_f32(c->synR + i), vld1q_f32(c->fft_im + i), w));
+    }
+#else
     for (int i = 0; i < GM_HPSS_N; i++) {
-        float w = gm_hpss_win[i] * 0.5f; /* COLA normalization for 4x overlap */
+        float w = gm_hpss_win_half[i];
         c->synL[i] += c->fft_re[i] * w;
         c->synR[i] += c->fft_im[i] * w;
     }
+#endif
     memcpy(c->readyL, c->synL, GM_HPSS_HOP * sizeof(float));
     memcpy(c->readyR, c->synR, GM_HPSS_HOP * sizeof(float));
     memmove(c->synL, c->synL + GM_HPSS_HOP, (GM_HPSS_N - GM_HPSS_HOP) * sizeof(float));

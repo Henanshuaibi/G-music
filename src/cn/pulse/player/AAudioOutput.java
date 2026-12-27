@@ -10,6 +10,7 @@ public final class AAudioOutput {
  private static native long nativeOpen(int sampleRate,int channels,int deviceId,int[] infoOut);
  private static native int nativeWrite(long handle,float[] data,int offsetFloats,int frames);
  private static native void nativeSetPlaying(long handle,boolean play);
+ private static native int nativeSyncPower(long handle);
  private static native void nativeSetGain(long handle,float gain);
  private static native void nativeFlush(long handle);
  private static native long nativePlayedFrames(long handle);
@@ -60,11 +61,14 @@ public final class AAudioOutput {
   return nativeWrite(handle,buf,offsetFloats,frames);
  }
  public synchronized void setPlaying(boolean play){if(!closed && handle!=0)nativeSetPlaying(handle,play);}
+ /** Syncs hardware stream pause/start state on worker thread (1=running, 0=hardware-paused, -1=error/disconnected). */
+ public synchronized int syncPower(){return (closed || handle==0)?-1:nativeSyncPower(handle);}
  public synchronized void setGain(float gain){if(!closed && handle!=0)nativeSetGain(handle,gain);}
  public synchronized void flush(){if(!closed && handle!=0)nativeFlush(handle);}
  public synchronized long playedFrames(){return (closed || handle==0)?0L:nativePlayedFrames(handle);}
  public synchronized int bufferedFrames(){return (closed || handle==0)?0:nativeBufferedFrames(handle);}
  public synchronized long underruns(){return (closed || handle==0)?0L:nativeUnderruns(handle);}
+ public synchronized int errorCode(){return (closed || handle==0)?-1:nativeStatus(handle);}
  public synchronized boolean healthy(){return !closed && handle!=0 && nativeStatus(handle)==0;}
  public synchronized void close(){
   if(closed)return;

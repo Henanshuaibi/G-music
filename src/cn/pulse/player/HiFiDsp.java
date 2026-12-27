@@ -822,9 +822,11 @@ public final class HiFiDsp {
    xfadePos+=todo;
   }
 
-  /** Exact active pipeline latency in frames (convolver block + lookahead limiter ring). */
+  /** Exact active pipeline latency in frames (convolver block + lookahead limiter ring + HPSS STFT). */
   public int latencyFrames(){
-   return (convolver.isReady()?convolver.latencyFrames():0)+(lastUsedLookahead?mastering.lookaheadFrames():0);
+   return (convolver.isReady()?convolver.latencyFrames():0)
+    +(lastUsedLookahead?mastering.lookaheadFrames():0)
+    +(stemWasActive?StemMixerEngine.LATENCY_FRAMES:0);
   }
 
   /** True while transitioning into pure bypass (so real playback completes 12ms cosine zero-click ramp, then returns to 0-op passthrough). */

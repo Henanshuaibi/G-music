@@ -39,6 +39,8 @@ public final class StemMixerEngine {
   }
  }
 
+ public static final int LATENCY_FRAMES=2048; // 4-hop median lookahead (1024) + 1024-pt STFT COLA window
+
  public static boolean isActive(int vocalDbX10,int harmDbX10,int percDbX10,int backWidthPct){
   return vocalDbX10!=0 || harmDbX10!=0 || percDbX10!=0 || backWidthPct>0;
  }

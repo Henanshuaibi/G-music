@@ -38,7 +38,8 @@ public class PlayerService extends MediaBrowserService {
  private android.net.wifi.WifiManager.WifiLock netWifiLock;
  private AudioFocusRequest focus;
  private boolean ready=false,loading=false,seeking=false,playWhenReady=false,foreground=false,resumeFocus=false;
- private int savedPosition=0,savedDuration=0,seekTarget=0,autoRecoverCount=0;
+ private int savedPosition=0,savedDuration=0,seekTarget=0,autoRecoverCount=0,aaRouteRebuildCount=0;
+ private long aaRouteWindowMs=0L;
  private long stablePlaySinceElapsed=0L;
  private String activeResolveKey="";
  private final Runnable checkpoint=new Runnable(){public void run(){if(playing()){if(autoRecoverCount>0 && stablePlaySinceElapsed>0L && SystemClock.elapsedRealtime()-stablePlaySinceElapsed>=60000L)autoRecoverCount=0;syncPowerLocks();savePlayback();preProbeNext();main.postDelayed(this,5000);}}};
@@ -162,6 +163,7 @@ public class PlayerService extends MediaBrowserService {
   hadUsbOutput=UsbExclusive.hasUsbOutput(audio);
   hadExternalAudio=hasAnyExternalOutput(audio);
   syncProfileForCurrentOutput();
+  headTracker.setStatusListener(()->main.post(this::update));
   syncHeadTracker();
   audio.registerAudioDeviceCallback(usbDeviceCallback,main);
   PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
@@ -242,6 +244,28 @@ public class PlayerService extends MediaBrowserService {
        update();
        return;
       }
+     }
+     if(player instanceof HiResPlayer && ((HiResPlayer)player).consumeAaudioRouteLost()){
+      syncProfileForCurrentOutput();
+      if(audio!=null)BluetoothInspector.refresh();
+      long nowMs=SystemClock.elapsedRealtime();
+      if(nowMs-aaRouteWindowMs>6000L){aaRouteWindowMs=nowMs;aaRouteRebuildCount=0;}
+      if(++aaRouteRebuildCount>=3)HiResPlayer.disableAaudioForSession();
+      boolean continuing=playWhenReady;
+      int keepLen=duration();
+      resetPlayer();
+      savedPosition=Math.max(0,at);savedDuration=keepLen;
+      if(!continuing){
+       status="音频输出已切换，点播放继续";
+       savePlayback();update();
+       return;
+      }
+      loading=true;playWhenReady=true;
+      status="音频输出已切换，正在无缝衔接…";
+      ensureForeground();update();
+      final int retryGen=generation;
+      main.postDelayed(()->{if(retryGen==generation && playWhenReady)load(index,savedPosition);},80L);
+      return;
      }
      if(audio!=null && ready && playWhenReady && autoRecoverCount<5){
       autoRecoverCount++;
@@ -909,6 +933,7 @@ public class PlayerService extends MediaBrowserService {
    BluetoothInspector.attach(PlayerService.this);BluetoothInspector.refresh();
    syncProfileForCurrentOutput();
    if(now && !hadUsbOutput){hadUsbOutput=true;if(UsbExclusive.enabled(PlayerService.this)){if(UsbDacDriver.requestPermission(PlayerService.this) && current()!=null && (ready || loading))outputModeChanged();else refreshDsp();}else refreshDsp();}
+   else if(!now && !hasWiredOrUsbOutput(audio) && UsbExclusive.hasBluetoothOutput(audio) && player instanceof HiResPlayer && ((HiResPlayer)player).isAaudioActive() && current()!=null && (ready || loading)){outputModeChanged();}
    else refreshDsp();
    if(freshlyPlugged)maybeAutoResumeOnPlug();
   }
