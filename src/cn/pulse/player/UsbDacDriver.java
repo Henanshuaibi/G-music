@@ -40,16 +40,17 @@ public final class UsbDacDriver {
 
  public static final class AltProfile {
   public final int acInterface,asInterface,altSetting,uacVersion,channels,subframeBytes,bitResolution;
-  public final boolean isFloat,epFreqControl;
+  public final boolean isFloat,epFreqControl,isRawDsd;
   public final int epOut,epFeedbackIn,maxPacketBytes,bInterval,terminalLink;
   public final int[] discreteRates;public final int minRate,maxRate;
-  AltProfile(int acIf,int asIf,int alt,int uacVer,int ch,int subBytes,int bitRes,boolean flt,boolean epFreq,int epOut,int epFb,int maxPkt,int interval,int termLink,int[] discrete,int minR,int maxR){
+  AltProfile(int acIf,int asIf,int alt,int uacVer,int ch,int subBytes,int bitRes,boolean flt,boolean epFreq,int epOut,int epFb,int maxPkt,int interval,int termLink,int[] discrete,int minR,int maxR,boolean rawDsd){
    this.acInterface=acIf;this.asInterface=asIf;this.altSetting=alt;this.uacVersion=uacVer;this.channels=ch;
-   this.subframeBytes=subBytes;this.bitResolution=bitRes;this.isFloat=flt;this.epFreqControl=epFreq;
+   this.subframeBytes=subBytes;this.bitResolution=bitRes;this.isFloat=flt;this.epFreqControl=epFreq;this.isRawDsd=rawDsd;
    this.epOut=epOut;this.epFeedbackIn=epFb;this.maxPacketBytes=maxPkt;this.bInterval=interval;this.terminalLink=termLink;
    this.discreteRates=discrete==null?new int[0]:discrete;this.minRate=minR;this.maxRate=maxR;
   }
   public int pcmEncoding(){
+   if(isRawDsd)return AudioFormat.ENCODING_PCM_32BIT;
    if(isFloat && subframeBytes==4)return AudioFormat.ENCODING_PCM_FLOAT;
    if(subframeBytes==2)return AudioFormat.ENCODING_PCM_16BIT;
    if(subframeBytes==3)return AudioFormat.ENCODING_PCM_24BIT_PACKED;
@@ -69,13 +70,17 @@ public final class UsbDacDriver {
    this.acInterface=acIf;this.uacVersion=uacVer;this.featureUnitId=fuId;this.featureHasMute=fuMute;this.featureHasMasterVol=fuVol;
    this.terminalClockMap=termClocks;this.clockSources=clocks;this.clockSelectorId=selId;this.clockSelectorPins=selPins;this.profiles=profiles;
   }
+  public boolean hasRawDsd(){
+   for(AltProfile p:profiles)if(p.isRawDsd)return true;
+   return false;
+  }
  }
 
  private static int u16(byte[] b,int p){return (b[p]&255)|((b[p+1]&255)<<8);}
  private static int u24(byte[] b,int p){return (b[p]&255)|((b[p+1]&255)<<8)|((b[p+2]&255)<<16);}
  private static int i32(byte[] b,int p){return (b[p]&255)|((b[p+1]&255)<<8)|((b[p+2]&255)<<16)|((b[p+3]&255)<<24);}
 
- /** Parses raw USB descriptors for both UAC 1.0 and UAC 2.0 playback interfaces. */
+ /** Parses raw USB descriptors for both UAC 1.0 and UAC 2.0 playback interfaces (including UAC2 Native Raw DSD). */
  public static ParsedDac parseDescriptors(byte[] raw){
   if(raw==null || raw.length<18)return null;
   int acIf=-1,acVer=1,fuId=-1,selId=-1;boolean fuMute=false,fuVol=false;
@@ -87,7 +92,7 @@ public final class UsbDacDriver {
 
   int curClass=-1,curSub=-1,curProto=0,curIf=-1,curAlt=0;
   int asTermLink=-1,asChannels=2,asSubBytes=0,asBitRes=0,asMinRate=0,asMaxRate=0;
-  boolean asFloat=false,asValidFormat=false,epFreqCtrl=true;
+  boolean asFloat=false,asValidFormat=false,asRawDsd=false,epFreqCtrl=true;
   int[] asDiscrete=new int[0];
   int epOut=0,epFb=0,maxPkt=0,interval=1,lastEpDirOut=-1;
 
@@ -96,10 +101,10 @@ public final class UsbDacDriver {
    if(len<2 || pos+len>raw.length)break;
    if(type==0x04 && len>=9){
     if(curClass==1 && curSub==2 && curAlt>0 && epOut>0 && asValidFormat && asSubBytes>=2 && asSubBytes<=4 && acIf>=0){
-     profiles.add(new AltProfile(acIf,curIf,curAlt,curProto==0x20?2:1,asChannels,asSubBytes,asBitRes,asFloat,epFreqCtrl,epOut,epFb,maxPkt,interval,asTermLink,asDiscrete,asMinRate,asMaxRate));
+     profiles.add(new AltProfile(acIf,curIf,curAlt,curProto==0x20?2:1,asChannels,asSubBytes,asBitRes,asFloat,epFreqCtrl,epOut,epFb,maxPkt,interval,asTermLink,asDiscrete,asMinRate,asMaxRate,asRawDsd));
     }
     curIf=raw[pos+2]&255;curAlt=raw[pos+3]&255;curClass=raw[pos+5]&255;curSub=raw[pos+6]&255;curProto=raw[pos+7]&255;
-    asTermLink=-1;asChannels=2;asSubBytes=0;asBitRes=0;asMinRate=0;asMaxRate=0;asFloat=false;asValidFormat=false;epFreqCtrl=true;asDiscrete=new int[0];
+    asTermLink=-1;asChannels=2;asSubBytes=0;asBitRes=0;asMinRate=0;asMaxRate=0;asFloat=false;asValidFormat=false;asRawDsd=false;epFreqCtrl=true;asDiscrete=new int[0];
     epOut=0;epFb=0;maxPkt=0;interval=1;lastEpDirOut=-1;
     if(curClass==1 && curSub==1 && acIf<0){acIf=curIf;acVer=curProto==0x20?2:1;}
    }else if(curClass==1 && curSub==1 && type==0x24 && len>=4){
@@ -119,10 +124,15 @@ public final class UsbDacDriver {
      if(sub==0x01){
       if(curProto==0x20 && len>=11){
        asTermLink=raw[pos+3]&255;int fmtType=raw[pos+5]&255,bmFmt=i32(raw,pos+6);asChannels=Math.max(1,raw[pos+10]&255);
-       asValidFormat=fmtType==1 && ((bmFmt&1)!=0 || (bmFmt&4)!=0);asFloat=(bmFmt&1)==0 && (bmFmt&4)!=0;
+       boolean pcmOk=(fmtType==1) && ((bmFmt&1)!=0 || (bmFmt&4)!=0);
+       // UAC 2.0 Native Raw DSD (XMOS / Savitech / CS43131 / AKM / ESS standard): bFormatType=1, bmFormats bit 31 (RAW_DATA)
+       boolean rawDsdOk=(fmtType==1) && ((bmFmt&0x80000000)!=0) && (bmFmt&1)==0;
+       asValidFormat=pcmOk || rawDsdOk;
+       asRawDsd=rawDsdOk;
+       asFloat=pcmOk && (bmFmt&1)==0 && (bmFmt&4)!=0;
       }else if(curProto!=0x20 && len>=7){
        asTermLink=raw[pos+3]&255;int wTag=u16(raw,pos+5);
-       asValidFormat=(wTag==0x0001 || wTag==0x0003);asFloat=(wTag==0x0003);
+       asValidFormat=(wTag==0x0001 || wTag==0x0003);asFloat=(wTag==0x0003);asRawDsd=false;
       }
      }else if(sub==0x02 && len>=6 && (raw[pos+3]&255)==0x01){
       if(curProto==0x20){
@@ -148,7 +158,7 @@ public final class UsbDacDriver {
    pos+=len;
   }
   if(curClass==1 && curSub==2 && curAlt>0 && epOut>0 && asValidFormat && asSubBytes>=2 && asSubBytes<=4 && acIf>=0){
-   profiles.add(new AltProfile(acIf,curIf,curAlt,curProto==0x20?2:1,asChannels,asSubBytes,asBitRes,asFloat,epFreqCtrl,epOut,epFb,maxPkt,interval,asTermLink,asDiscrete,asMinRate,asMaxRate));
+   profiles.add(new AltProfile(acIf,curIf,curAlt,curProto==0x20?2:1,asChannels,asSubBytes,asBitRes,asFloat,epFreqCtrl,epOut,epFb,maxPkt,interval,asTermLink,asDiscrete,asMinRate,asMaxRate,asRawDsd));
   }
   return profiles.isEmpty()?null:new ParsedDac(acIf,acVer,fuId,fuMute,fuVol,termClocks,clocks,selId,selPins,profiles);
  }
@@ -191,7 +201,8 @@ public final class UsbDacDriver {
  }
 
  public static final class Session {
-  public final UsbDevice device;public final AltProfile profile;public final int sampleRate,channels,encoding,frameBytes;
+  public final UsbDevice device;public final AltProfile profile;public final int sampleRate,channels,encoding,frameBytes,dsdRateHz;
+  public final boolean isRawDsd;
   public final String summary;
   private final UsbDeviceConnection conn;private final int fd;private long handle;private boolean closed;
   // Native stream memory is freed by nativeClose; readers hold rd so close() cannot free it mid-call (lock order: monitor -> rw).
@@ -205,9 +216,10 @@ public final class UsbDacDriver {
   private int hwVolFailStreak=0;
   private volatile boolean hwVolActive;
   private volatile float lastSwGain=1f;
-  Session(UsbDevice dev,UsbDeviceConnection conn,int fd,AltProfile prof,int rate,long handle,String summary,FeatureVol fv){
+  Session(UsbDevice dev,UsbDeviceConnection conn,int fd,AltProfile prof,int rate,long handle,String summary,FeatureVol fv,int dsdRateHz){
    this.device=dev;this.conn=conn;this.fd=fd;this.profile=prof;this.sampleRate=rate;this.channels=prof.channels;
    this.encoding=prof.pcmEncoding();this.frameBytes=prof.channels*prof.subframeBytes;this.handle=handle;this.summary=summary;
+   this.isRawDsd=prof.isRawDsd;this.dsdRateHz=dsdRateHz;
    this.hwVolSupported=fv!=null && fv.supported;
    this.hwVolWIndex=fv==null?0:fv.wIndex;
    this.hwVolMaster=fv==null || fv.master;
@@ -270,7 +282,11 @@ public final class UsbDacDriver {
    }finally{rd.unlock();}
   }
   public synchronized boolean matches(int wantRate,int wantBits){
+   return matches(wantRate,wantBits,false);
+  }
+  public synchronized boolean matches(int wantRate,int wantBits,boolean wantRawDsd){
    rd.lock();try{if(closed || handle==0 || nativeStatus(handle)<0)return false;}finally{rd.unlock();}
+   if(isRawDsd!=wantRawDsd)return false;
    if(wantRate>0 && sampleRate!=wantRate)return false;
    int need=wantBits>16?24:16;
    return profile.bitResolution>=need;
@@ -524,7 +540,7 @@ public final class UsbDacDriver {
    int targetBits=oversampleMode>0?Math.max(24,wantBits):wantBits;
    AltProfile bestProf=null;int bestRate=0,bestScore=Integer.MIN_VALUE;
    for(AltProfile p:dac.profiles){
-    if(p.asInterface!=claimedAs)continue;
+    if(p.asInterface!=claimedAs || p.isRawDsd)continue;
     for(int r:profileRates(conn,dac,p,clockCache)){
      // When oversampling is requested, strictly prefer exact integer multiples of sourceRate (never 44.1k->48k cross-family!)
      int sc=scoreCandidate(r,p.bitResolution,p.subframeBytes,p.isFloat,p.channels,targetRate,targetBits);
@@ -544,7 +560,92 @@ public final class UsbDacDriver {
    long handle=nativeOpen(fd,bestProf.epOut,bestProf.epFeedbackIn,bestRate,frameBytes,bestProf.maxPacketBytes,pktsPerSec,fbBaseHz,bestProf.channels,bestProf.isFloat);
    if(handle==0){if(statusOut!=null)statusOut[0]="启动 USB 等时音频流失败";return null;}
    String summary="UAC "+bestProf.uacVersion+".0 硬件独占 · "+UsbExclusive.rateName(bestRate)+" / "+bestProf.bitResolution+"bit · "+productLabel(dev);
-   Session session=new Session(dev,conn,fd,bestProf,bestRate,handle,summary,fv);
+   Session session=new Session(dev,conn,fd,bestProf,bestRate,handle,summary,fv,0);
+   session.applyVolume(UsbExclusive.uacVolume(context),UsbExclusive.uacHwVolume(context));
+   if(statusOut!=null)statusOut[0]=summary;
+   ok=true;
+   return session;
+  }finally{
+   if(!ok){
+    if(claimedAs>=0)nativeRelease(fd,claimedAc,claimedAs);
+    try{conn.close();}catch(Exception ignored){}
+   }
+  }
+ }
+
+ /**
+  * Opens a UAC hardware DSD session for DSD64 (2.8224M), DSD128 (5.6448M), or DSD256 (11.2896M).
+  * Priority 1: UAC2 Native Raw DSD_U32_BE AltSetting (carrier = dsdRateHz/32: 88.2/176.4/352.8 kHz) when preferRawDsd is true.
+  * Priority 2: Universal DoP v1.1 over 24/32-bit PCM (carrier = dsdRateHz/16: 176.4/352.8/705.6 kHz).
+  */
+ public static Session openSessionForDsd(Context context,int dsdRateHz,boolean preferRawDsd,String[] statusOut){
+  if(!nativeLoaded){if(statusOut!=null)statusOut[0]="原生 UAC 驱动模块未加载";return null;}
+  UsbManager usb=(UsbManager)context.getSystemService(Context.USB_SERVICE);
+  UsbDevice dev=findDac(usb);
+  if(dev==null){if(statusOut!=null)statusOut[0]="未检测到 USB 解码器 / 小尾巴";return null;}
+  if(!usb.hasPermission(dev)){
+   requestPermission(context);
+   if(statusOut!=null)statusOut[0]="请在弹出的系统窗口点击「确定」，授权访问 "+productLabel(dev);
+   return null;
+  }
+  UsbDeviceConnection conn=usb.openDevice(dev);
+  if(conn==null){if(statusOut!=null)statusOut[0]="无法打开 USB 设备连接";return null;}
+  int fd=conn.getFileDescriptor();
+  boolean ok=false;int claimedAc=-1,claimedAs=-1;
+  try{
+   ParsedDac dac=parseDescriptors(conn.getRawDescriptors());
+   if(dac==null || dac.profiles.isEmpty()){if(statusOut!=null)statusOut[0]="未识别到标准 UAC 音频输出接口";return null;}
+   claimedAc=dac.acInterface;claimedAs=dac.profiles.get(0).asInterface;
+   if(nativeClaim(fd,claimedAc,claimedAs)<0){if(statusOut!=null)statusOut[0]="无法接管 USB 音频接口";return null;}
+   Map<Integer,TreeSet<Integer>> clockCache=new HashMap<>();
+
+   AltProfile bestProf=null;int bestRate=0;
+   // 1. Try True UAC2 Native Raw DSD (32-bit DSD_U32_BE at dsdRateHz / 32)
+   if(preferRawDsd){
+    int rawCarrier=dsdRateHz/32;
+    for(AltProfile p:dac.profiles){
+     if(p.asInterface!=claimedAs || !p.isRawDsd || p.subframeBytes!=4 || p.channels!=2)continue;
+     for(int r:profileRates(conn,dac,p,clockCache)){
+      if(r==rawCarrier){bestProf=p;bestRate=r;break;}
+     }
+     if(bestProf!=null)break;
+    }
+   }
+   // 2. Fallback to universal DoP v1.1 (24/32-bit PCM at dsdRateHz / 16)
+   if(bestProf==null){
+    int dopCarrier=dsdRateHz/16;
+    int bestSc=Integer.MIN_VALUE;
+    for(AltProfile p:dac.profiles){
+     if(p.asInterface!=claimedAs || p.isRawDsd || p.isFloat || p.bitResolution<24 || p.channels!=2)continue;
+     for(int r:profileRates(conn,dac,p,clockCache)){
+      if(r==dopCarrier){
+       int sc=(p.subframeBytes==4?800:750);
+       if(sc>bestSc){bestSc=sc;bestProf=p;bestRate=r;}
+      }
+     }
+    }
+   }
+   if(bestProf==null || bestRate<=0){
+    if(statusOut!=null)statusOut[0]="当前小尾巴不支持该 DSD 档位时钟（自动回落高精度 PCM）";
+    return null;
+   }
+   if(!programClockAndAlt(conn,fd,dac,bestProf,bestRate,clockCache)){
+    if(statusOut!=null)statusOut[0]="切换 USB 解码器 DSD 时钟失败";
+    return null;
+   }
+   FeatureVol fv=probeAndInitFeatureUnit(conn,dac);
+   int speed=nativeGetSpeed(fd);
+   boolean highSpeed=speed>=3 || (speed==0 && bestProf.uacVersion==2);
+   int uframes=1<<Math.max(0,Math.min(10,bestProf.bInterval-1));
+   int fbBaseHz=highSpeed?8000:1000;
+   int pktsPerSec=Math.max(125,fbBaseHz/uframes);
+   int frameBytes=bestProf.channels*bestProf.subframeBytes;
+   long handle=nativeOpen(fd,bestProf.epOut,bestProf.epFeedbackIn,bestRate,frameBytes,bestProf.maxPacketBytes,pktsPerSec,fbBaseHz,bestProf.channels,false);
+   if(handle==0){if(statusOut!=null)statusOut[0]="启动 USB DSD 等时音频流失败";return null;}
+   String dsdLbl=dsdRateHz>=11289600?"DSD256":(dsdRateHz>=5644800?"DSD128":"DSD64");
+   String modeLbl=bestProf.isRawDsd?("UAC2 原生 Raw "+dsdLbl):("DoP v1.1 "+dsdLbl+" 硬件直通");
+   String summary=modeLbl+" · "+UsbExclusive.rateName(bestRate)+" · "+productLabel(dev);
+   Session session=new Session(dev,conn,fd,bestProf,bestRate,handle,summary,fv,dsdRateHz);
    session.applyVolume(UsbExclusive.uacVolume(context),UsbExclusive.uacHwVolume(context));
    if(statusOut!=null)statusOut[0]=summary;
    ok=true;
@@ -566,6 +667,11 @@ public final class UsbDacDriver {
   b.append("USB 硬件设备：").append(productLabel(d)).append(String.format(Locale.US," (%04x:%04x)",d.getVendorId(),d.getProductId())).append("\n");
   b.append("硬件独占状态：").append(active!=null && active.healthy()?("正在直驱 · "+active.summary):(perm?"已授权（UAC 硬件直驱就绪，完全绕过安卓系统）":"待授权（点下方按钮或开启独占后在系统弹窗点「确定」）")).append("\n");
   if(active!=null && active.healthy()){
+   if(active.isRawDsd){
+    b.append("DSD 硬件通道：UAC2 原生 Raw DSD_U32 源码直通（已绕过芯片内部 PCM 调制器）\n");
+   }else if(active.dsdRateHz>0){
+    b.append("DSD 硬件通道：DoP v1.1 1-bit 硬件直通（零软件降采样）\n");
+   }
    b.append("硬件音量直控：").append(active.hardwareVolumeActive()?"已启用（DAC 芯片级调音 · PCM 满幅零衰减）":(active.hardwareVolumeSupported()?"已关闭（当前使用 32bit 浮点软件控音）":"此小尾巴未开放 UAC 硬件音量，已自动使用浮点控音")).append("\n");
    int fbX10=active.feedbackRateX10();long ur=active.underruns();
    b.append("异步晶振时钟：").append(fbX10>0?String.format(Locale.US,"已锁频 %.1f Hz（DAC 晶振牵引）",fbX10/10.0):"标称时钟同步").append(" · 欠载 ").append(ur).append(" 次\n");
@@ -576,8 +682,10 @@ public final class UsbDacDriver {
     try{
      ParsedDac dac=parseDescriptors(conn.getRawDescriptors());
      if(dac!=null){
-      TreeSet<Integer> bits=new TreeSet<>();for(AltProfile p:dac.profiles)bits.add(p.bitResolution);
-      b.append("硬件规格：UAC ").append(dac.uacVersion).append(".0 · 原生位深 ").append(bits).append(" bit\n");
+      TreeSet<Integer> bits=new TreeSet<>();for(AltProfile p:dac.profiles)if(!p.isRawDsd)bits.add(p.bitResolution);
+      b.append("硬件规格：UAC ").append(dac.uacVersion).append(".0 · 原生位深 ").append(bits).append(" bit");
+      if(dac.hasRawDsd())b.append(" · 支持 UAC2 原生 Raw DSD");
+      b.append("\n");
      }
     }catch(Exception ignored){}finally{try{conn.close();}catch(Exception ignored){}}
    }

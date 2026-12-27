@@ -817,4 +817,7 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_UsbDacDriver_nativeClose(JNIEnv *env
 }
 
 #include "gmusic_dec.h"
-
+#include "gmusic_hq.h"
+#include "gmusic_conv.h"
+#include "gmusic_hpss.h"
+#include "gmusic_aaudio.h"

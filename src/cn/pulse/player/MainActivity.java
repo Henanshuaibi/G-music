@@ -27,7 +27,7 @@ public class MainActivity extends Activity {
  private Runnable pendingBlurTask;
  private LinearLayout root;private FrameLayout screen;private PlayerService.Track pendingDownload;
  private AlertDialog themeInputDialog,importDialog;private ProgressDialog recommendationProgress;private java.util.concurrent.atomic.AtomicBoolean recommendationCanceled;
- private SongImportTask songImport;private ArrayList<String> pendingImport;private Runnable pendingIrRefresh,pendingAutoEqRefresh;
+ private SongImportTask songImport;private ArrayList<String> pendingImport;private Runnable pendingIrRefresh,pendingAutoEqRefresh,pendingSofaRefresh,pendingBtRefresh;
  private final ExecutorService imports=Executors.newSingleThreadExecutor();
  private LinearLayout batteryRow,sleepRow,earCareRow;
  private PulseView pulse;private TextView title,artist,state,time,lyricView,nextLyricView,batteryBanner,sleepBanner,earCareBanner;private Button order,toneBtn;private ImageButton play,like;private SlimProgressBar seek;private int lastUiAccent=0;
@@ -105,6 +105,20 @@ public class MainActivity extends Activity {
  void pickAutoEqFile(Runnable onDone){
   pendingAutoEqRefresh=onDone;
   startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),13);
+ }
+ void pickSofaFile(Runnable onDone){
+  pendingSofaRefresh=onDone;
+  startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),14);
+ }
+ void requestBluetoothInspectPermission(Runnable onDone){
+  pendingBtRefresh=onDone;
+  if(Build.VERSION.SDK_INT>=31 && checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+   requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT},21);
+   return;
+  }
+  if(service!=null)service.refreshBluetoothCodec();
+  else BluetoothInspector.refresh();
+  if(onDone!=null)onDone.run();
  }
  void openWebDavBrowser(){
   WebDavBrowserUi.show(this,service,network,handler);
@@ -214,7 +228,7 @@ public class MainActivity extends Activity {
   else if(saved!=null && saved.getBoolean("coverAdjusting"))root.post(this::showCoverSettings);
   if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},11);
  }
- public void onRequestPermissionsResult(int request,String[] p,int[] results){super.onRequestPermissionsResult(request,p,results);if(request==12){PlayerService.Track track=pendingDownload;pendingDownload=null;if(results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED && track!=null)TrackDownloads.start(this,track);else toast("未获得保存权限，下载未开始");}refresh();}
+ public void onRequestPermissionsResult(int request,String[] p,int[] results){super.onRequestPermissionsResult(request,p,results);if(request==12){PlayerService.Track track=pendingDownload;pendingDownload=null;if(results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED && track!=null)TrackDownloads.start(this,track);else toast("未获得保存权限，下载未开始");}else if(request==21){Runnable cb=pendingBtRefresh;pendingBtRefresh=null;if(results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED){if(service!=null)service.refreshBluetoothCodec();else{BluetoothInspector.attach(this);BluetoothInspector.refresh();}handler.postDelayed(()->{if(service!=null)service.refreshBluetoothCodec();if(cb!=null)cb.run();},450L);toast("已开启蓝牙真实编码监测");}else toast("未授予蓝牙连接权限，暂无法读取 LDAC/LHDC 实时码率");}refresh();}
  boolean batteryRestricted(){
   PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
   return pm!=null && !pm.isIgnoringBatteryOptimizations(getPackageName());
@@ -930,9 +944,30 @@ public class MainActivity extends Activity {
   i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"audio/*","application/octet-stream","application/x-flac"});
   startActivityForResult(i,1);
  }
- protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==12){if(result==RESULT_OK && data!=null && data.getData()!=null)importCustomIrUri(data.getData());return;}if(req==13){if(result==RESULT_OK && data!=null && data.getData()!=null)importAutoEqUri(data.getData());return;}if(req==4 || req==5){if(result==RESULT_OK && data!=null && data.getData()!=null){if(req==4)exportBackup(data.getData());else importBackup(data.getData());}return;}if(req!=1 || result!=RESULT_OK || data==null)return;
+ protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==12){if(result==RESULT_OK && data!=null && data.getData()!=null)importCustomIrUri(data.getData());return;}if(req==13){if(result==RESULT_OK && data!=null && data.getData()!=null)importAutoEqUri(data.getData());return;}if(req==14){if(result==RESULT_OK && data!=null && data.getData()!=null)importSofaUri(data.getData());return;}if(req==4 || req==5){if(result==RESULT_OK && data!=null && data.getData()!=null){if(req==4)exportBackup(data.getData());else importBackup(data.getData());}return;}if(req!=1 || result!=RESULT_OK || data==null)return;
   ArrayList<String> sources=new ArrayList<>();if(data.getClipData()!=null){for(int i=0;i<data.getClipData().getItemCount();i++){Uri uri=data.getClipData().getItemAt(i).getUri();if(uri!=null)sources.add(uri.toString());}}else if(data.getData()!=null)sources.add(data.getData().toString());
   if(service==null){pendingImport=sources;toast("正在连接播放器，随后开始导入");}else startSongImport(sources);
+ }
+ private void importSofaUri(Uri uri){
+  imports.execute(()->{
+   String name="";
+   try(android.database.Cursor cur=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
+    if(cur!=null && cur.moveToFirst())name=cur.getString(0);
+   }catch(Exception ignored){}
+   try{
+    SofaHrtf.Table t=SofaHrtf.importUri(this,uri,name);
+    UsbExclusive.setHrtfMode(this,HrtfEngine.MODE_CUSTOM_SOFA);
+    handler.post(()->{
+     if(service!=null)service.refreshDsp();
+     if(pendingSofaRefresh!=null)pendingSofaRefresh.run();
+     refresh();
+     toast("已导入个人 .sofa 头模："+t.name+"（"+t.count()+" 个方位角 · "+t.irLen+" 阶）");
+    });
+   }catch(Exception e){
+    String msg=e.getMessage()==null?"SOFA 文件解析失败":e.getMessage();
+    handler.post(()->toast("SOFA 导入失败："+msg));
+   }
+  });
  }
  private void importAutoEqUri(Uri uri){
   imports.execute(()->{

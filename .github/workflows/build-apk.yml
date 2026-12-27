@@ -70,7 +70,7 @@ jobs:
             -Wl,--no-undefined \
             -Wl,-z,max-page-size=16384 \
             -o build/native/lib/arm64-v8a/libgmusic_uac.so \
-            jni/gmusic_uac.c
+            jni/gmusic_uac.c -ldl
 
       - name: Compile resources, Java & DEX
         run: |

@@ -128,10 +128,14 @@ final class SoundConsoleUi {
    act.toast(next?"正在听纯原声（再点切回调音）":"已切回当前听感方案");
   });
   Button pureBtn=act.button("纯原声直通",()->{
-   boolean wasOs=UsbExclusive.oversampleMode(act)!=UsbExclusive.OVERSAMPLE_OFF;
+   boolean wasOut=UsbExclusive.oversampleMode(act)!=UsbExclusive.OVERSAMPLE_OFF || UsbExclusive.hqMode(act)!=HqUpsamplerEngine.MODE_OFF;
    HiFiDsp.resetBitPerfect(act);
    UsbExclusive.setOversampleMode(act,UsbExclusive.OVERSAMPLE_OFF);
-   if(service!=null){if(wasOs)service.outputModeChanged();else service.refreshDsp();}
+   UsbExclusive.setHqMode(act,HqUpsamplerEngine.MODE_OFF);
+   UsbExclusive.setStemPreset(act,StemMixerEngine.PRESET_OFF);
+   UsbExclusive.setPhaseLinearMode(act,false);
+   UsbExclusive.setHeadTrackingMode(act,HeadTracker.MODE_OFF);
+   if(service!=null){service.syncHeadTracker();if(wasOut)service.outputModeChanged();else service.refreshDsp();}
    refreshUi[0].run();act.refresh();
    act.toast("已切为纯 Bit-Perfect 无染色直通");
   });
@@ -291,12 +295,34 @@ final class SoundConsoleUi {
 
   box.addView(act.hairlineDivider());
 
-  TextView refTitle=act.text("3. 参考级声学架构（真·厅堂 FDN / KEMAR 双耳 / 反削波 / 个人校准）",12,0xffaaaaaa);
+  TextView refTitle=act.text("3. 次世代原生声学引擎（HQPlayer / 分轨 / 4s卷积 / .sofa头追）",12,0xffaaaaaa);
   refTitle.setGravity(Gravity.LEFT);refTitle.setPadding(act.dp(6),act.dp(2),act.dp(6),act.dp(4));box.addView(refTitle);
+
+  Button hqBtn=act.button("",()->{
+   int cur=UsbExclusive.hqMode(act);
+   act.showStyled(new AlertDialog.Builder(act).setTitle("HQPlayer 级 C+NEON 升频与实时 DSD 调制")
+    .setSingleChoiceItems(HqUpsamplerEngine.MODE_NAMES,cur,(d,w)->{
+     UsbExclusive.setHqMode(act,w);
+     if(service!=null)service.outputModeChanged();
+     d.dismiss();refreshUi[0].run();act.refresh();
+     act.toast("HQPlayer 引擎已设为："+HqUpsamplerEngine.MODE_SHORT[w]);
+    }).setNegativeButton("取消",null).create());
+  });
+  Button stemBtn=act.button("",()->showStemMixer(act,service,()->{refreshUi[0].run();act.refresh();}));
+  CheckedTextView phaseRow=(CheckedTextView)act.getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,box,false);
+  phaseRow.setText("4096 阶耳机线性相位校正（零相移通透）\n使用 4096 阶对称线性相位 FIR 替代最小相位卷积，消除分频相位滞后");
+  phaseRow.setTextColor(Color.WHITE);phaseRow.setTextSize(12.5f);phaseRow.setPadding(act.dp(8),act.dp(6),act.dp(8),act.dp(6));
+  phaseRow.setOnClickListener(v->{
+   boolean next=!UsbExclusive.phaseLinearMode(act);
+   UsbExclusive.setPhaseLinearMode(act,next);
+   if(service!=null)service.refreshDsp();
+   refreshUi[0].run();act.refresh();
+   act.toast(next?"已开启 4096 阶零相移线性相位卷积":"已切回标准最小相位卷积");
+  });
 
   Button fdnBtn=act.button("",()->{
    int cur=UsbExclusive.hallFdnMode(act);
-   act.showStyled(new AlertDialog.Builder(act).setTitle("16 路 FDN 厅堂余韵（突破 0.34s 卷积上限）")
+   act.showStyled(new AlertDialog.Builder(act).setTitle("16 路 FDN 厅堂余韵（4 秒真脉冲已解锁）")
     .setSingleChoiceItems(HallFdnEngine.MODE_NAMES,cur+1,(d,w)->{
      UsbExclusive.setHallFdnMode(act,w-1);
      if(service!=null)service.refreshDsp();
@@ -306,12 +332,18 @@ final class SoundConsoleUi {
   });
   Button hrtfBtn=act.button("",()->{
    int cur=UsbExclusive.hrtfMode(act);
-   act.showStyled(new AlertDialog.Builder(act).setTitle("KEMAR 真双耳颅外声场（HRTF）")
+   act.showStyled(new AlertDialog.Builder(act).setTitle("KEMAR / 个人 .sofa 360° 空间外化")
     .setSingleChoiceItems(HrtfEngine.MODE_NAMES,cur,(d,w)->{
+     if(w==HrtfEngine.MODE_CUSTOM_SOFA && !SofaHrtf.hasCustom(act)){
+      d.dismiss();
+      act.pickSofaFile(()->{refreshUi[0].run();act.refresh();});
+      act.toast("请选择手机中的标准 AES69 .sofa / .json / .wav 个人头模文件");
+      return;
+     }
      UsbExclusive.setHrtfMode(act,w);
      if(service!=null)service.refreshDsp();
      d.dismiss();refreshUi[0].run();act.refresh();
-     act.toast("KEMAR 真双耳已设为："+HrtfEngine.MODE_SHORT[w]);
+     act.toast("空间双耳已设为："+HrtfEngine.MODE_SHORT[w]);
     }).setNegativeButton("取消",null).create());
   });
   Button dynBtn=act.button("",()->{
@@ -325,6 +357,9 @@ final class SoundConsoleUi {
     }).setNegativeButton("取消",null).create());
   });
 
+  box.addView(hqBtn,new LinearLayout.LayoutParams(-1,act.dp(40)){{setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(4));}});
+  box.addView(stemBtn,new LinearLayout.LayoutParams(-1,act.dp(40)){{setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(4));}});
+  box.addView(phaseRow);
   LinearLayout.LayoutParams refBtnLp=new LinearLayout.LayoutParams(-1,act.dp(40));refBtnLp.setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(4));
   box.addView(fdnBtn,refBtnLp);
   box.addView(hrtfBtn,new LinearLayout.LayoutParams(-1,act.dp(40)){{setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(4));}});
@@ -335,6 +370,8 @@ final class SoundConsoleUi {
   hrtfTuneBox.setBackground(UiStyle.roundedStrokeBg(act,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,12));
   LinearLayout.LayoutParams htLp=new LinearLayout.LayoutParams(-1,-2);htLp.setMargins(act.dp(4),act.dp(0),act.dp(4),act.dp(6));
   box.addView(hrtfTuneBox,htLp);
+  final TextView sofaInfoLabel=act.text("",12,0xffb8e6ff);sofaInfoLabel.setGravity(Gravity.LEFT);sofaInfoLabel.setPadding(act.dp(2),0,act.dp(2),act.dp(4));
+  hrtfTuneBox.addView(sofaInfoLabel);
   final TextView headLabel=act.text("",12,0xffd4d4dc);headLabel.setGravity(Gravity.LEFT);UiStyle.applyTabular(headLabel);
   hrtfTuneBox.addView(headLabel);
   final SeekBar headBar=new SeekBar(act);headBar.setMax(45);
@@ -367,6 +404,36 @@ final class SoundConsoleUi {
   });
   hrtfTuneBox.addView(pinnaBar,new LinearLayout.LayoutParams(-1,act.dp(32)));
 
+  LinearLayout spatialRow=new LinearLayout(act);
+  Button sofaPickBtn=act.button("导入 .sofa 头模",()->act.pickSofaFile(()->{refreshUi[0].run();act.refresh();}));
+  Button htBtn=act.button("",()->{
+   int cur=UsbExclusive.headTrackingMode(act);
+   act.showStyled(new AlertDialog.Builder(act).setTitle("60 Hz 360° 空间头部追踪")
+    .setSingleChoiceItems(HeadTracker.MODE_NAMES,cur,(d,w)->{
+     UsbExclusive.setHeadTrackingMode(act,w);
+     if(service!=null){service.syncHeadTracker();service.refreshDsp();}
+     d.dismiss();refreshUi[0].run();act.refresh();
+     act.toast("头部追踪已设为："+HeadTracker.MODE_SHORT[w]);
+    }).setNegativeButton("取消",null).create());
+  });
+  sofaPickBtn.setTextSize(11.5f);htBtn.setTextSize(11.5f);
+  act.addButton(spatialRow,sofaPickBtn);act.addButton(spatialRow,htBtn);
+  hrtfTuneBox.addView(spatialRow,new LinearLayout.LayoutParams(-1,-2));
+
+  final LinearLayout recenterRow=new LinearLayout(act);
+  recenterRow.setOrientation(LinearLayout.HORIZONTAL);
+  recenterRow.setGravity(Gravity.CENTER_VERTICAL);
+  final TextView yawLabel=act.text("",12,0xff9ee8c7);yawLabel.setGravity(Gravity.LEFT);UiStyle.applyTabular(yawLabel);
+  Button recenterBtn=act.button("一键归中回正",()->{
+   if(service!=null)service.recenterHeadTracker();
+   refreshUi[0].run();
+   act.toast("空间声场正前方已归中回正");
+  });
+  recenterBtn.setTextSize(11.5f);
+  recenterRow.addView(yawLabel,new LinearLayout.LayoutParams(0,-2,1f));
+  recenterRow.addView(recenterBtn,new LinearLayout.LayoutParams(-2,act.dp(34)));
+  hrtfTuneBox.addView(recenterRow,new LinearLayout.LayoutParams(-1,-2){{topMargin=act.dp(4);}});
+
   box.addView(dynBtn,new LinearLayout.LayoutParams(-1,act.dp(40)){{setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(6));}});
 
   LinearLayout labRow=new LinearLayout(act);
@@ -383,10 +450,10 @@ final class SoundConsoleUi {
   LinearLayout.LayoutParams subLp=new LinearLayout.LayoutParams(-1,act.dp(42));subLp.setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(4));
   box.addView(biliSessBtn,subLp);
 
-  Button advTuneBtn=act.button("专业精细调音（卷积 / 10段PEQ / 虚拟低音炮 / 均衡器…）",()->showAdvancedTuning(act,service,()->{refreshUi[0].run();act.refresh();}));
+  Button advTuneBtn=act.button("专业精细调音（4s卷积 / 10段PEQ / 虚拟低音炮 / 均衡器…）",()->showAdvancedTuning(act,service,()->{refreshUi[0].run();act.refresh();}));
   box.addView(advTuneBtn,new LinearLayout.LayoutParams(-1,act.dp(42)){{setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(4));}});
 
-  Button advPlayBtn=act.button("USB 高级设置与播放偏好（原生硬解 / DoP / 升频 / 滤波…）",()->showAdvancedPlayback(act,service,()->{refreshUi[0].run();act.refresh();}));
+  Button advPlayBtn=act.button("硬件直通与播放偏好（AAudio独占 / Raw DSD / 升频 / 滤波…）",()->showAdvancedPlayback(act,service,()->{refreshUi[0].run();act.refresh();}));
   box.addView(advPlayBtn,new LinearLayout.LayoutParams(-1,act.dp(42)){{setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(2));}});
 
   final Runnable syncEarCareMeta=()->{
@@ -396,6 +463,13 @@ final class SoundConsoleUi {
    if(lim>0)em.append(" / ").append(lim).append(" 分钟提醒");
    em.append(" · 摘下暂停 5 分钟自动清零");
    earCareMeta.setText(em.toString());
+  };
+  final Runnable syncYawLabel=()->{
+   int htm=UsbExclusive.headTrackingMode(act);
+   if(htm>HeadTracker.MODE_OFF){
+    String lbl=HeadTracker.sensorLabel();
+    yawLabel.setText(String.format(Locale.US,"当前偏航 %+.1f°%s",HeadTracker.currentYawDeg(),lbl.isEmpty()?"":(" · "+lbl)));
+   }
   };
 
   refreshUi[0]=()->{
@@ -462,17 +536,44 @@ final class SoundConsoleUi {
      restBtns[i].setBackground(sel?UiStyle.roundedBg(act,mint,10):UiStyle.roundedStrokeBg(act,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,10));
     }
    }
+   int hqM=UsbExclusive.hqMode(act);
+   hqBtn.setText("HQPlayer 升频与 DSD："+HqUpsamplerEngine.MODE_SHORT[hqM]);
+   int stP=UsbExclusive.stemPreset(act);
+   int sv=UsbExclusive.stemVocalDbX10(act),sh=UsbExclusive.stemHarmonicDbX10(act),sp=UsbExclusive.stemPercussiveDbX10(act),sw=UsbExclusive.stemBackingWidth(act);
+   String stText=StemMixerEngine.isActive(sv,sh,sp,sw)
+    ?(stP==StemMixerEngine.PRESET_CUSTOM?String.format(Locale.US,"人声%+.1f 和声%+.1f 鼓%+.1f 宽%d%%",sv/10f,sh/10f,sp/10f,sw):StemMixerEngine.PRESET_SHORT[stP])
+    :"关（点开四轨拉杆）";
+   stemBtn.setText("实时物理分轨调音台："+stText);
+   phaseRow.setChecked(UsbExclusive.phaseLinearMode(act));
+
    int fdnU=UsbExclusive.hallFdnMode(act),effFdn=HallFdnEngine.resolveEffectiveMode(fdnU,dc.convolver);
    fdnBtn.setText("16 路 FDN 厅堂："+(fdnU==HallFdnEngine.MODE_AUTO?("自动（当前 "+HallFdnEngine.modeLabel(effFdn)+"）"):HallFdnEngine.modeLabel(fdnU)));
    int hm=UsbExclusive.hrtfMode(act);
-   hrtfBtn.setText("KEMAR 真双耳外化："+HrtfEngine.MODE_SHORT[hm]);
+   String sofaN=SofaHrtf.savedName(act);
+   hrtfBtn.setText("360° 双耳空间："+(hm==HrtfEngine.MODE_CUSTOM_SOFA && !sofaN.isEmpty()?("个人 "+sofaN):HrtfEngine.MODE_SHORT[hm]));
    hrtfTuneBox.setVisibility(hm>HrtfEngine.MODE_OFF?View.VISIBLE:View.GONE);
    if(hm>HrtfEngine.MODE_OFF){
-    int hs=UsbExclusive.hrtfHeadScale(act),pd=UsbExclusive.hrtfPinnaDepth(act);
-    headLabel.setText(String.format(Locale.US,"头围 ITD 校准  %d%%（双耳时差 %.0f μs）",hs,HrtfEngine.computeItdUs(hm,hs)));
-    pinnaLabel.setText("耳廓外化轮廓深度  "+pd+"%");
-    if(!headBar.isPressed() && headBar.getProgress()!=hs-80)headBar.setProgress(hs-80);
-    if(!pinnaBar.isPressed() && pinnaBar.getProgress()!=pd-50)pinnaBar.setProgress(pd-50);
+    boolean isSofa=(hm==HrtfEngine.MODE_CUSTOM_SOFA);
+    SofaHrtf.Table st=SofaHrtf.current();
+    sofaInfoLabel.setVisibility(isSofa?View.VISIBLE:View.GONE);
+    if(isSofa){
+     sofaInfoLabel.setText(st!=null?("已载入个人 .sofa："+st.name+"（"+st.count()+" 个方位角 · "+st.irLen+" 阶 · "+UsbExclusive.rateName(st.sampleRate)+"）"):"尚未载入 .sofa 文件，点下方按钮导入");
+    }
+    int kemarVis=isSofa?View.GONE:View.VISIBLE;
+    headLabel.setVisibility(kemarVis);headBar.setVisibility(kemarVis);
+    pinnaLabel.setVisibility(kemarVis);pinnaBar.setVisibility(kemarVis);
+    if(!isSofa){
+     int hs=UsbExclusive.hrtfHeadScale(act),pd=UsbExclusive.hrtfPinnaDepth(act);
+     headLabel.setText(String.format(Locale.US,"头围 ITD 校准  %d%%（双耳时差 %.0f μs）",hs,HrtfEngine.computeItdUs(hm,hs)));
+     pinnaLabel.setText("耳廓外化轮廓深度  "+pd+"%");
+     if(!headBar.isPressed() && headBar.getProgress()!=hs-80)headBar.setProgress(hs-80);
+     if(!pinnaBar.isPressed() && pinnaBar.getProgress()!=pd-50)pinnaBar.setProgress(pd-50);
+    }
+    sofaPickBtn.setText(sofaN.isEmpty()?"导入个人 .sofa":"更换 .sofa 头模");
+    int htm=UsbExclusive.headTrackingMode(act);
+    htBtn.setText("60Hz 头追："+HeadTracker.MODE_SHORT[htm]);
+    recenterRow.setVisibility(htm>HeadTracker.MODE_OFF?View.VISIBLE:View.GONE);
+    syncYawLabel.run();
    }
    int dm=UsbExclusive.dynRestoreMode(act);
    dynBtn.setText("反削波与微动态重建："+DynamicRestorer.MODE_SHORT[dm]);
@@ -487,14 +588,15 @@ final class SoundConsoleUi {
    if(act.isFinishing() || act.isDestroyed() || dlgRef[0]==null || !dlgRef[0].isShowing())return;
    statusInfo.setText(UsbExclusive.compactSummary(act,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.engineNote(),service==null?"":service.audioTelemetry())+"\n点此查看完整硬件链路与峰值诊断 ›");
    if(earCareBox.getVisibility()==View.VISIBLE)syncEarCareMeta.run();
-   handler.postDelayed(meterTick[0],1000L);
+   if(recenterRow.getVisibility()==View.VISIBLE)syncYawLabel.run();
+   handler.postDelayed(meterTick[0],600L);
   };
   if(service!=null)service.addListener(liveSync);
   AlertDialog dlg=new AlertDialog.Builder(act).setTitle("Hi-Fi 音质").setView(scroll).setPositiveButton("完成",null).create();
   dlgRef[0]=dlg;
   dlg.setOnDismissListener(d->{handler.removeCallbacks(meterTick[0]);if(service!=null)service.removeListener(liveSync);});
   act.showStyled(dlg);
-  handler.postDelayed(meterTick[0],1000L);
+  handler.postDelayed(meterTick[0],600L);
  }
 
  private static void showDiagnostics(MainActivity act,PlayerService service,Handler handler,android.media.AudioManager audio){
@@ -502,6 +604,9 @@ final class SoundConsoleUi {
   TextView detail=act.text("",12,0xffd4d4dc);detail.setGravity(Gravity.LEFT);detail.setLineSpacing(0,1.25f);UiStyle.applyTabular(detail);box.addView(detail);
   Runnable fill=()->detail.setText(UsbExclusive.describe(act,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.usbStatus(),service==null?"":service.engineNote(),service==null?"":service.sleepTimerSummary(),service==null?"":service.uacKeepAliveNote(),service==null?"":service.lastPauseReason(),service==null?"":service.audioTelemetry()));
   fill.run();
+  Button btInspectBtn=act.button("读取蓝牙真实编码与码率（LDAC / LHDC / aptX / AAC）",()->act.requestBluetoothInspectPermission(fill));
+  btInspectBtn.setTextSize(12f);
+  box.addView(btInspectBtn,new LinearLayout.LayoutParams(-1,act.dp(40)){{setMargins(act.dp(2),act.dp(10),act.dp(2),act.dp(2));}});
   final AlertDialog[] dRef=new AlertDialog[1];
   final Runnable[] tickDiag=new Runnable[1];
   tickDiag[0]=()->{if(act.isFinishing()||act.isDestroyed()||dRef[0]==null||!dRef[0].isShowing())return;fill.run();handler.postDelayed(tickDiag[0],1000L);};
@@ -523,9 +628,12 @@ final class SoundConsoleUi {
  }
 
  private static void applyRecommendedOutput(MainActivity act,PlayerService service,Runnable onUpdated){
-  boolean outChanged=UsbExclusive.oversampleMode(act)!=UsbExclusive.OVERSAMPLE_OFF;
+  boolean outChanged=UsbExclusive.oversampleMode(act)!=UsbExclusive.OVERSAMPLE_OFF
+   || !UsbExclusive.aaudioExclusive(act) || !UsbExclusive.usbRawDsdEnabled(act);
   UsbExclusive.setOversampleMode(act,UsbExclusive.OVERSAMPLE_OFF);
   UsbExclusive.setFilterMode(act,UsbExclusive.FILTER_MIN_PHASE);
+  UsbExclusive.setAaudioExclusive(act,true);
+  UsbExclusive.setUsbRawDsdEnabled(act,true);
   UsbExclusive.setLoudnessMatch(act,false);
   UsbExclusive.setUacHwVolume(act,true);
   UsbExclusive.setIgnoreFocusLoss(act,true);
@@ -536,7 +644,7 @@ final class SoundConsoleUi {
    else{service.refreshUacVolume();service.restoreUnityVolume();service.refreshDsp();}
   }
   if(onUpdated!=null)onUpdated.run();
-  act.toast("已一键配好推荐无损直出与防打扰设置");
+  act.toast("已一键配好 AAudio / Raw DSD 直通与防打扰设置");
  }
 
  private static void showAdvancedTuning(MainActivity act,PlayerService service,Runnable onUpdated){
@@ -569,10 +677,14 @@ final class SoundConsoleUi {
     }).setNegativeButton("取消",null).create());
   });
   Button resetPureBtn=act.button("恢复纯原声",()->{
-   boolean wasOs=UsbExclusive.oversampleMode(act)!=UsbExclusive.OVERSAMPLE_OFF;
+   boolean wasOut=UsbExclusive.oversampleMode(act)!=UsbExclusive.OVERSAMPLE_OFF || UsbExclusive.hqMode(act)!=HqUpsamplerEngine.MODE_OFF;
    HiFiDsp.resetBitPerfect(act);
    UsbExclusive.setOversampleMode(act,UsbExclusive.OVERSAMPLE_OFF);
-   if(service!=null){if(wasOs)service.outputModeChanged();else service.refreshDsp();}
+   UsbExclusive.setHqMode(act,HqUpsamplerEngine.MODE_OFF);
+   UsbExclusive.setStemPreset(act,StemMixerEngine.PRESET_OFF);
+   UsbExclusive.setPhaseLinearMode(act,false);
+   UsbExclusive.setHeadTrackingMode(act,HeadTracker.MODE_OFF);
+   if(service!=null){service.syncHeadTracker();if(wasOut)service.outputModeChanged();else service.refreshDsp();}
    sync[0].run();if(onUpdated!=null)onUpdated.run();
    act.toast("已清空全部调音并关闭升频，恢复纯原声");
   });
@@ -664,7 +776,7 @@ final class SoundConsoleUi {
    int mixVis=dc.convolver>0?View.VISIBLE:View.GONE;convMixLabel.setVisibility(mixVis);convMixBar.setVisibility(mixVis);
    convMixLabel.setText("卷积脉冲混合度（干湿比）  "+dc.convMix+"%");
    if(!convMixBar.isPressed() && convMixBar.getProgress()!=dc.convMix)convMixBar.setProgress(dc.convMix);
-   irsBtn.setText(irName.isEmpty()?"导入外部脉冲（.irs / .wav · 兼容蝰蛇）":("更换外部脉冲（"+irName+"）"));
+   irsBtn.setText(irName.isEmpty()?"导入外部脉冲（.irs / .wav · 支持 4 秒 24MB 真脉冲）":("更换外部脉冲（"+irName+"）"));
    clarityBtn.setText("瞬态揭纱："+HiFiDsp.CLARITY_NAMES[dc.clarity]);
    subBassBtn.setText("虚拟低音炮："+HiFiDsp.SUBBASS_NAMES[dc.subBass]);
    eqBtn.setText("均衡预设："+HiFiDsp.EQ_NAMES[dc.eqPreset]);
@@ -698,7 +810,7 @@ final class SoundConsoleUi {
   autoOutBtn.setTextColor(0xff0a0a0c);autoOutBtn.setTextSize(14);
   autoOutBtn.setBackground(UiStyle.roundedBg(act,accent,14));
   box.addView(autoOutBtn,new LinearLayout.LayoutParams(-1,act.dp(44)){{setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(4));}});
-  TextView outHint=act.text("自动配置原生零重采样直出、原生 C 无损硬解、硬件音量直控、后台防抢焦点、纯净焦点与蓝牙增强。",12,0xffa1a1aa);
+  TextView outHint=act.text("自动开启 AAudio MMAP 低抖动直通、UAC2 原生 Raw DSD 优先、纯 C 无损硬解、硬件音量直控与防打扰设置。",12,0xffa1a1aa);
   outHint.setGravity(Gravity.LEFT);outHint.setLineSpacing(0,1.25f);outHint.setPadding(act.dp(6),act.dp(0),act.dp(6),act.dp(4));box.addView(outHint);
   box.addView(act.hairlineDivider());
   Button osBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("整数倍软件升频").setSingleChoiceItems(UsbExclusive.OVERSAMPLE_NAMES,UsbExclusive.oversampleMode(act),(d,w)->{UsbExclusive.setOversampleMode(act,w);if(service!=null)service.outputModeChanged();d.dismiss();sync[0].run();if(onUpdated!=null)onUpdated.run();}).setNegativeButton("取消",null).create()));
@@ -719,8 +831,10 @@ final class SoundConsoleUi {
   for(Button b:new Button[]{osBtn,fltBtn,cacheBtn,bgBtn}){box.addView(b,new LinearLayout.LayoutParams(-1,act.dp(42)){{setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(4));}});}
 
   String[] pTitles={
+   "AAudio MMAP 硬件低抖动独占（有线/手机直推绕过系统混音器）",
+   "UAC2 原生 Raw DSD 硬件直通优先（支持 DSD64/128/256，不支持自动退 DoP）",
    "纯 C 原生无损硬解（24bit FLAC / WAV 绕过安卓 16bit 截断）",
-   "DSD64 / DSD128 DoP v1.1 硬件直通（纯原声 + USB 小尾巴直出）",
+   "DSD64 / 128 / 256 DoP v1.1 兜底直通（兼容无 Raw DSD 小尾巴）",
    "EBU R128 跨曲响度统一（默认关保满幅气势；开启后拉平各曲音量）",
    "USB 硬件音量直控（DAC 芯片级衰减，保持满幅位深）",
    "超精细音量键（0.5 dB/格 · 100 级，高敏入耳塞防跳响）",
@@ -728,22 +842,24 @@ final class SoundConsoleUi {
    "插上耳机 / 小尾巴自动续播（免亮屏盲听）",
    "后台防抢焦点（切微信/其他应用不自动暂停）",
    "纯净音频焦点（收到消息提示音不压低音量）",
-   "蓝牙耳机智能音质增强（连蓝牙自动生效）"
+   "蓝牙耳机智能音质增强（连蓝牙自动联动编码补偿）"
   };
   final CheckedTextView[] pRows=new CheckedTextView[pTitles.length];
   for(int i=0;i<pTitles.length;i++){
    final int idx=i;CheckedTextView r=(CheckedTextView)act.getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,box,false);
    r.setText(pTitles[i]);r.setTextColor(Color.WHITE);r.setTextSize(13);r.setPadding(act.dp(8),act.dp(8),act.dp(8),act.dp(8));
    r.setOnClickListener(v->{
-    if(idx==0){UsbExclusive.setNativeLosslessDecode(act,!UsbExclusive.nativeLosslessDecode(act));if(service!=null)service.outputModeChanged();}
-    else if(idx==1){UsbExclusive.setDsdDopEnabled(act,!UsbExclusive.dsdDopEnabled(act));if(service!=null)service.outputModeChanged();}
-    else if(idx==2){UsbExclusive.setLoudnessMatch(act,!UsbExclusive.loudnessMatch(act));if(service!=null)service.refreshDsp();}
-    else if(idx==3){boolean n=!UsbExclusive.uacHwVolume(act);UsbExclusive.setUacHwVolume(act,n);if(service!=null)service.refreshUacVolume();}
-    else if(idx==4){boolean n=!UsbExclusive.uacUltraFineVol(act);UsbExclusive.setUacUltraFineVol(act,n);if(service!=null)service.rebuildVolumeRouting();}
-    else if(idx==5){UsbExclusive.setSkipSilence(act,!UsbExclusive.skipSilence(act));}
-    else if(idx==6){UsbExclusive.setAutoResumeOnPlug(act,!UsbExclusive.autoResumeOnPlug(act));}
-    else if(idx==7){UsbExclusive.setIgnoreFocusLoss(act,!UsbExclusive.ignoreFocusLoss(act));}
-    else if(idx==8){boolean n=!UsbExclusive.pureFocus(act);UsbExclusive.setPureFocus(act,n);if(n && service!=null)service.restoreUnityVolume();}
+    if(idx==0){UsbExclusive.setAaudioExclusive(act,!UsbExclusive.aaudioExclusive(act));if(service!=null)service.outputModeChanged();}
+    else if(idx==1){UsbExclusive.setUsbRawDsdEnabled(act,!UsbExclusive.usbRawDsdEnabled(act));if(service!=null)service.outputModeChanged();}
+    else if(idx==2){UsbExclusive.setNativeLosslessDecode(act,!UsbExclusive.nativeLosslessDecode(act));if(service!=null)service.outputModeChanged();}
+    else if(idx==3){UsbExclusive.setDsdDopEnabled(act,!UsbExclusive.dsdDopEnabled(act));if(service!=null)service.outputModeChanged();}
+    else if(idx==4){UsbExclusive.setLoudnessMatch(act,!UsbExclusive.loudnessMatch(act));if(service!=null)service.refreshDsp();}
+    else if(idx==5){boolean n=!UsbExclusive.uacHwVolume(act);UsbExclusive.setUacHwVolume(act,n);if(service!=null)service.refreshUacVolume();}
+    else if(idx==6){boolean n=!UsbExclusive.uacUltraFineVol(act);UsbExclusive.setUacUltraFineVol(act,n);if(service!=null)service.rebuildVolumeRouting();}
+    else if(idx==7){UsbExclusive.setSkipSilence(act,!UsbExclusive.skipSilence(act));}
+    else if(idx==8){UsbExclusive.setAutoResumeOnPlug(act,!UsbExclusive.autoResumeOnPlug(act));}
+    else if(idx==9){UsbExclusive.setIgnoreFocusLoss(act,!UsbExclusive.ignoreFocusLoss(act));}
+    else if(idx==10){boolean n=!UsbExclusive.pureFocus(act);UsbExclusive.setPureFocus(act,n);if(n && service!=null)service.restoreUnityVolume();}
     else{UsbExclusive.setBtEnhance(act,!UsbExclusive.btEnhance(act));if(service!=null)service.refreshDsp();}
     sync[0].run();if(onUpdated!=null)onUpdated.run();
    });
@@ -753,19 +869,122 @@ final class SoundConsoleUi {
    osBtn.setText("整数升频："+UsbExclusive.OVERSAMPLE_NAMES[UsbExclusive.oversampleMode(act)]);
    fltBtn.setText("数字滤波："+UsbExclusive.FILTER_NAMES[UsbExclusive.filterMode(act)]);
    cacheBtn.setText(AudioDiskCache.summary(act));
-   pRows[0].setChecked(UsbExclusive.nativeLosslessDecode(act));
-   pRows[1].setChecked(UsbExclusive.dsdDopEnabled(act));
-   pRows[2].setChecked(UsbExclusive.loudnessMatch(act));
-   pRows[3].setChecked(UsbExclusive.uacHwVolume(act));
-   pRows[4].setChecked(UsbExclusive.uacUltraFineVol(act));
-   pRows[5].setChecked(UsbExclusive.skipSilence(act));
-   pRows[6].setChecked(UsbExclusive.autoResumeOnPlug(act));
-   pRows[7].setChecked(UsbExclusive.ignoreFocusLoss(act));
-   pRows[8].setChecked(UsbExclusive.pureFocus(act));
-   pRows[9].setChecked(UsbExclusive.btEnhance(act));
+   pRows[0].setChecked(UsbExclusive.aaudioExclusive(act));
+   pRows[1].setChecked(UsbExclusive.usbRawDsdEnabled(act));
+   pRows[2].setChecked(UsbExclusive.nativeLosslessDecode(act));
+   pRows[3].setChecked(UsbExclusive.dsdDopEnabled(act));
+   pRows[4].setChecked(UsbExclusive.loudnessMatch(act));
+   pRows[5].setChecked(UsbExclusive.uacHwVolume(act));
+   pRows[6].setChecked(UsbExclusive.uacUltraFineVol(act));
+   pRows[7].setChecked(UsbExclusive.skipSilence(act));
+   pRows[8].setChecked(UsbExclusive.autoResumeOnPlug(act));
+   pRows[9].setChecked(UsbExclusive.ignoreFocusLoss(act));
+   pRows[10].setChecked(UsbExclusive.pureFocus(act));
+   pRows[11].setChecked(UsbExclusive.btEnhance(act));
   };
   sync[0].run();
-  act.showStyled(new AlertDialog.Builder(act).setTitle("USB 高级设置与播放偏好").setView(scroll).setPositiveButton("完成",null).create());
+  act.showStyled(new AlertDialog.Builder(act).setTitle("硬件直通与播放偏好").setView(scroll).setPositiveButton("完成",null).create());
+ }
+
+ private static void showStemMixer(MainActivity act,PlayerService service,Runnable onUpdated){
+  ScrollView scroll=new ScrollView(act);
+  LinearLayout box=new LinearLayout(act);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(act.dp(16),act.dp(8),act.dp(16),act.dp(8));
+  scroll.addView(box);
+
+  TextView desc=act.text("纯 C 1024 点短时傅里叶 HPSS + 居中频谱分离，0 MB 模型体积，实时把任意立体声拆出人声、和声弦乐、鼓点瞬态与伴奏宽度。",12,0xffb4b4be);
+  desc.setGravity(Gravity.LEFT);desc.setLineSpacing(0,1.25f);
+  desc.setBackground(UiStyle.roundedStrokeBg(act,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,10));
+  desc.setPadding(act.dp(10),act.dp(8),act.dp(10),act.dp(8));
+  box.addView(desc,new LinearLayout.LayoutParams(-1,-2){{bottomMargin=act.dp(8);}});
+
+  final Runnable[] sync=new Runnable[1];
+  LinearLayout preRow1=new LinearLayout(act);
+  LinearLayout preRow2=new LinearLayout(act);
+  box.addView(preRow1,new LinearLayout.LayoutParams(-1,-2));
+  box.addView(preRow2,new LinearLayout.LayoutParams(-1,-2){{bottomMargin=act.dp(8);}});
+  final Button[] preBtns=new Button[5];
+  for(int i=0;i<5;i++){
+   final int pIdx=i;
+   Button pb=act.button(StemMixerEngine.PRESET_SHORT[i],()->{
+    UsbExclusive.setStemPreset(act,pIdx);
+    if(service!=null)service.refreshDsp();
+    sync[0].run();if(onUpdated!=null)onUpdated.run();
+   });
+   pb.setTextSize(11.5f);pb.setSingleLine(true);
+   preBtns[i]=pb;
+   act.addButton(i<3?preRow1:preRow2,pb);
+  }
+
+  final TextView vLab=act.text("",13,Color.WHITE);vLab.setGravity(Gravity.LEFT);UiStyle.applyTabular(vLab);
+  final SeekBar vBar=new SeekBar(act);vBar.setMax(36);
+  final TextView hLab=act.text("",13,Color.WHITE);hLab.setGravity(Gravity.LEFT);UiStyle.applyTabular(hLab);
+  final SeekBar hBar=new SeekBar(act);hBar.setMax(36);
+  final TextView pLab=act.text("",13,Color.WHITE);pLab.setGravity(Gravity.LEFT);UiStyle.applyTabular(pLab);
+  final SeekBar pBar=new SeekBar(act);pBar.setMax(36);
+  final TextView wLab=act.text("",13,Color.WHITE);wLab.setGravity(Gravity.LEFT);UiStyle.applyTabular(wLab);
+  final SeekBar wBar=new SeekBar(act);wBar.setMax(100);
+
+  for(SeekBar sb:new SeekBar[]{vBar,hBar,pBar,wBar}){
+   sb.setProgressTintList(ColorStateList.valueOf(Color.WHITE));
+   sb.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+  }
+  box.addView(vLab,new LinearLayout.LayoutParams(-1,-2){{topMargin=act.dp(4);}});box.addView(vBar,new LinearLayout.LayoutParams(-1,act.dp(34)));
+  box.addView(hLab,new LinearLayout.LayoutParams(-1,-2){{topMargin=act.dp(4);}});box.addView(hBar,new LinearLayout.LayoutParams(-1,act.dp(34)));
+  box.addView(pLab,new LinearLayout.LayoutParams(-1,-2){{topMargin=act.dp(4);}});box.addView(pBar,new LinearLayout.LayoutParams(-1,act.dp(34)));
+  box.addView(wLab,new LinearLayout.LayoutParams(-1,-2){{topMargin=act.dp(4);}});box.addView(wBar,new LinearLayout.LayoutParams(-1,act.dp(34)));
+
+  SeekBar.OnSeekBarChangeListener sl=new SeekBar.OnSeekBarChangeListener(){
+   public void onStartTrackingTouch(SeekBar s){}
+   public void onStopTrackingTouch(SeekBar s){sync[0].run();if(onUpdated!=null)onUpdated.run();}
+   public void onProgressChanged(SeekBar s,int progress,boolean user){
+    if(!user)return;
+    int vd=(vBar.getProgress()-24)*5;
+    int hd=(hBar.getProgress()-24)*5;
+    int pd=(pBar.getProgress()-24)*5;
+    int wd=wBar.getProgress();
+    UsbExclusive.setStemCustom(act,vd,hd,pd,wd);
+    vLab.setText(String.format(Locale.US,"居中人声 / 主唱   %+.1f dB",vd/10f));
+    hLab.setText(String.format(Locale.US,"和声 / 弦乐钢琴   %+.1f dB",hd/10f));
+    pLab.setText(String.format(Locale.US,"鼓点 / 打击瞬态   %+.1f dB",pd/10f));
+    wLab.setText("伴奏声场外扩      "+wd+"%");
+    if(service!=null)service.refreshDsp();
+   }
+  };
+  vBar.setOnSeekBarChangeListener(sl);hBar.setOnSeekBarChangeListener(sl);pBar.setOnSeekBarChangeListener(sl);wBar.setOnSeekBarChangeListener(sl);
+
+  sync[0]=()->{
+   int curP=UsbExclusive.stemPreset(act);
+   int vd=UsbExclusive.stemVocalDbX10(act),hd=UsbExclusive.stemHarmonicDbX10(act),pd=UsbExclusive.stemPercussiveDbX10(act),wd=UsbExclusive.stemBackingWidth(act);
+   int accent=act.uiAccentColor();
+   int luma=(Color.red(accent)*299+Color.green(accent)*587+Color.blue(accent)*114)/1000;
+   if(luma<145)accent=0xfff0f0f4;
+   for(int i=0;i<preBtns.length;i++){
+    boolean sel=(i==curP);
+    preBtns[i].setTextColor(sel?0xff0a0a0c:Color.WHITE);
+    preBtns[i].setBackground(sel?UiStyle.roundedBg(act,accent,12):UiStyle.roundedStrokeBg(act,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,12));
+   }
+   vLab.setText(String.format(Locale.US,"居中人声 / 主唱   %+.1f dB",vd/10f));
+   hLab.setText(String.format(Locale.US,"和声 / 弦乐钢琴   %+.1f dB",hd/10f));
+   pLab.setText(String.format(Locale.US,"鼓点 / 打击瞬态   %+.1f dB",pd/10f));
+   wLab.setText("伴奏声场外扩      "+wd+"%");
+   if(!vBar.isPressed())vBar.setProgress(Math.max(0,Math.min(36,vd/5+24)));
+   if(!hBar.isPressed())hBar.setProgress(Math.max(0,Math.min(36,hd/5+24)));
+   if(!pBar.isPressed())pBar.setProgress(Math.max(0,Math.min(36,pd/5+24)));
+   if(!wBar.isPressed())wBar.setProgress(Math.max(0,Math.min(100,wd)));
+  };
+  sync[0].run();
+
+  AlertDialog dlg=new AlertDialog.Builder(act)
+   .setTitle("实时物理分轨调音台（HPSS 四轨）")
+   .setView(scroll)
+   .setPositiveButton("完成",null)
+   .setNeutralButton("归零关闭",(d,w)->{
+    UsbExclusive.setStemPreset(act,StemMixerEngine.PRESET_OFF);
+    if(service!=null)service.refreshDsp();
+    if(onUpdated!=null)onUpdated.run();
+    act.toast("已关闭实时分轨调音台");
+   }).create();
+  act.showStyled(dlg);
  }
 
  private static void showBiliSessdata(MainActivity act,PlayerService service,Runnable onUpdated){

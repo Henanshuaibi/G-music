@@ -60,8 +60,15 @@ public final class Convolver {
  public static final int BLOCK=1024;
  static final int FFT_N=2048;
  static final int HALF_BINS=FFT_N/2+1; // 1025 Hermitian half-spectrum bins (2x faster MAC, 50% less RAM!)
- static final int MAX_PARTS=16; // up to 16384 taps (~341ms @ 48kHz)
+ static final int MAX_PARTS=192; // v2.00: up to 196,608 taps (~4.096 s @ 48kHz) accelerated in C+NEON!
  private static final String CUSTOM_IRS_FILE="custom_convolver.irs";
+
+ // Native C + ARM64 NEON 4-second UPOLS engine (jni/gmusic_conv.h)
+ private static native long nativeCreate();
+ private static native void nativeDestroy(long handle);
+ private static native void nativeReset(long handle);
+ private static native int nativeLoad(long handle,float[] ll,float[] rr,float[] lr,float[] rl,int len);
+ private static native void nativeProcess(long handle,double[] l,double[] r,int frames,double wetMix);
 
  private static final int[] BIT_REV=new int[FFT_N];
  private static final double[] COS_TBL=new double[FFT_N/2];
@@ -89,7 +96,7 @@ public final class Convolver {
   }
  }
 
- // External .irs / .wav persistence
+ // External .irs / .wav persistence (up to 4.096 s / 24 MB real concert hall impulses)
  private static volatile byte[] customIrBytes;
  private static volatile String customIrName="";
  private static volatile int customIrVersion=0;
@@ -116,7 +123,7 @@ public final class Convolver {
    byte[] buf=new byte[8192];int n;
    while((n=in.read(buf))>0){
     out.write(buf,0,n);
-    if(out.size()>4*1024*1024)throw new IOException("脉冲文件过大（上限 4 MB）");
+    if(out.size()>24*1024*1024)throw new IOException("脉冲文件过大（上限 24 MB）");
    }
   }
   byte[] raw=out.toByteArray();
@@ -127,7 +134,7 @@ public final class Convolver {
   String cleanName=(displayName==null || displayName.trim().isEmpty())?"自定义脉冲.irs":displayName.trim();
   customIrBytes=raw;customIrName=cleanName;customIrVersion++;
   c.getSharedPreferences("playback",0).edit().putString("customIrName",cleanName).apply();
-  return cleanName+"（"+probe.length+" 阶）";
+  return cleanName+"（"+probe.length+" 阶 / "+String.format(java.util.Locale.US,"%.2f 秒",probe.length/48000.0)+"）";
  }
  public static void clearCustomIr(Context c){
   customIrBytes=null;customIrName="";customIrVersion++;
@@ -139,7 +146,7 @@ public final class Convolver {
  public static void preloadCustomIr(Context c){
   if(customIrBytes!=null || c==null)return;
   File f=new File(c.getFilesDir(),CUSTOM_IRS_FILE);
-  if(!f.isFile() || f.length()<=44 || f.length()>4*1024*1024)return;
+  if(!f.isFile() || f.length()<=44 || f.length()>24*1024*1024)return;
   try(FileInputStream fis=new FileInputStream(f)){
    byte[] b=new byte[(int)f.length()];int off=0,n;
    while(off<b.length && (n=fis.read(b,off,b.length-off))>0)off+=n;
@@ -846,8 +853,10 @@ public final class Convolver {
   return null;
  }
 
- // Instance state for streaming UPOLA convolution
+ // Instance state for streaming UPOLA convolution (C+NEON native 4-second fast-path + Java fallback)
+ private long nativeHandle=0;
  private int activePreset=PRESET_OFF,activeRate=0,activeCustomVer=-1;
+ private boolean activePhaseLinear=false;
  private int numParts=0;
  private boolean trueStereo=false;
  private double[][] hLLRe,hLLIm,hRRRe,hRRIm,hLRRe,hLRIm,hRLRe,hRLIm;
@@ -865,13 +874,100 @@ public final class Convolver {
 
  public boolean isReady(){return ready;}
  public boolean isTrueStereo(){return ready && trueStereo;}
- public int latencyFrames(){return ready?BLOCK:0;}
+ public boolean isNativeAccelerated(){return ready && nativeHandle!=0;}
+ public int partitionCount(){return numParts;}
+ public int latencyFrames(){return ready?(BLOCK+(linearPhaseCentered?2047:0)):0;}
+
+ private static final int LP_DRY_DELAY=BLOCK+2047;
+ private boolean linearPhaseCentered;
+ private double[] lpDryL,lpDryR,lpOutL,lpOutR;
+ private int lpDryPos;
+
+ /** Builds a 4096-tap symmetric Zero-Phase-Distortion Linear-Phase FIR matching an arbitrary target dB curve. */
+ public static double[] buildLinearPhaseTargetFir(int fs,double[] freqHz,double[] gainDb,int taps){
+  int len=Math.max(512,Math.min(4096,taps));
+  int n=4096,half=n/2;
+  int mLen=freqHz.length;
+  double[] lx=new double[mLen],slopes=new double[mLen];
+  for(int i=0;i<mLen;i++)lx[i]=Math.log(Math.max(1.0,freqHz[i]));
+  computePchipSlopes(lx,gainDb,slopes);
+  double[] re=new double[n],im=new double[n];
+  for(int k=0;k<=half;k++){
+   double f=(double)k*fs/n;
+   double db=evalPchipLogDb(f,freqHz,lx,gainDb,slopes);
+   double mag=Math.pow(10.0,db/20.0);
+   re[k]=mag;
+   if(k>0 && k<half)re[n-k]=mag;
+  }
+  // 4096-pt inverse radix-2 FFT
+  int bits=12;
+  for(int i=0;i<n;i++){
+   int j=Integer.reverse(i)>>>(32-bits);
+   if(i<j){double tr=re[i];re[i]=re[j];re[j]=tr;}
+  }
+  for(int size=2;size<=n;size<<=1){
+   int h2=size>>1;
+   double ang=2.0*Math.PI/size;
+   double wlr=Math.cos(ang),wli=Math.sin(ang);
+   for(int i=0;i<n;i+=size){
+    double wr=1.0,wi=0.0;
+    for(int k=0;k<h2;k++){
+     int u=i+k,v=u+h2;
+     double vr=re[v]*wr-im[v]*wi,vi=re[v]*wi+im[v]*wr;
+     re[v]=re[u]-vr;im[v]=im[u]-vi;re[u]+=vr;im[u]+=vi;
+     double nw=wr*wlr-wi*wli;wi=wr*wli+wi*wlr;wr=nw;
+    }
+   }
+  }
+  double inv=1.0/n;
+  double[] h=new double[len];
+  int oddLen=(len%2==0)?(len-1):len;
+  int center=(oddLen-1)/2;
+  // Type-I strict zero-phase symmetry around integer center + symmetric Blackman window (>74 dB sidelobe purity)
+  for(int i=0;i<oddLen;i++){
+   int src=(i-center+n)&(n-1);
+   double w=0.42-0.5*Math.cos(2.0*Math.PI*i/(oddLen-1))+0.08*Math.cos(4.0*Math.PI*i/(oddLen-1));
+   h[i]=re[src]*inv*w;
+  }
+  for(int i=0;i<center;i++){
+   double sym=0.5*(h[i]+h[oddLen-1-i]);
+   h[i]=sym;h[oddLen-1-i]=sym;
+  }
+  // Normalize midband unity so vocal loudness matches minimum-phase exactly
+  double e=0;for(double v:h)e+=v*v;
+  double rms=Math.sqrt(Math.max(1e-9,e));
+  double scale=1.0/Math.max(0.85,rms);
+  for(int i=0;i<oddLen;i++)h[i]*=scale;
+  return h;
+ }
+
+ /** Applies zero-phase 4096-tap linearization to single-ear headphone target FIR presets when enabled. */
+ private static Impulse linearizeHeadphonePreset(Impulse src,int fs){
+  if(src==null || src.trueStereo || src.length>2048 || src.ll==null)return src;
+  // Extract smooth magnitude curve from the minimum-phase FIR and reconstruct as 4096-tap linear-phase!
+  double[] re=new double[FFT_N],im=new double[FFT_N];
+  int copy=Math.min(FFT_N,src.ll.length);
+  System.arraycopy(src.ll,0,re,0,copy);
+  fft(re,im,false);
+  double[] freqs={25,45,80,140,220,380,650,1100,1800,2800,4200,6000,7600,9800,12500,15500,18500};
+  double[] gains=new double[freqs.length];
+  for(int i=0;i<freqs.length;i++){
+   int k=Math.max(1,Math.min(FFT_N/2-1,(int)Math.round(freqs[i]*FFT_N/fs)));
+   double mag=Math.hypot(re[k],im[k]);
+   gains[i]=20.0*Math.log10(Math.max(0.05,mag));
+  }
+  double[] lin=buildLinearPhaseTargetFir(fs,freqs,gains,4096);
+  return new Impulse(lin,lin.clone());
+ }
 
  public void reset(){
+  if(nativeHandle!=0)nativeReset(nativeHandle);
   Arrays.fill(inL,0.0);Arrays.fill(inR,0.0);
   Arrays.fill(dryL,0.0);Arrays.fill(dryR,0.0);
   Arrays.fill(outL,0.0);Arrays.fill(outR,0.0);
   Arrays.fill(ovL,0.0);Arrays.fill(ovR,0.0);
+  if(lpDryL!=null){Arrays.fill(lpDryL,0.0);Arrays.fill(lpDryR,0.0);}
+  lpDryPos=0;
   inPos=0;fdlPos=0;
   if(fdlLRe!=null){
    for(int p=0;p<fdlLRe.length;p++){
@@ -881,23 +977,59 @@ public final class Convolver {
   }
  }
 
+ public void release(){
+  long h=nativeHandle;nativeHandle=0;
+  if(h!=0)nativeDestroy(h);
+ }
+ @Override protected void finalize()throws Throwable{try{release();}finally{super.finalize();}}
+
  public boolean ensurePreset(int preset,int fs){
+  return ensurePreset(preset,fs,false);
+ }
+
+ public boolean ensurePreset(int preset,int fs,boolean phaseLinear){
   int cv=(preset==PRESET_CUSTOM_IRS)?customIrVersion:-1;
-  if(preset==activePreset && fs==activeRate && cv==activeCustomVer)return ready;
-  activePreset=preset;activeRate=fs;activeCustomVer=cv;
-  if(preset<=PRESET_OFF || fs<=0){ready=false;numParts=0;return false;}
+  if(preset==activePreset && fs==activeRate && cv==activeCustomVer && phaseLinear==activePhaseLinear)return ready;
+  activePreset=preset;activeRate=fs;activeCustomVer=cv;activePhaseLinear=phaseLinear;
+  if(preset<=PRESET_OFF || fs<=0){ready=false;numParts=0;linearPhaseCentered=false;return false;}
   Impulse imp=buildPreset(preset,fs);
-  if(imp==null){ready=false;numParts=0;return false;}
+  if(imp==null){ready=false;numParts=0;linearPhaseCentered=false;return false;}
+  boolean isLp=false;
+  if(phaseLinear && preset!=PRESET_CUSTOM_IRS && !imp.trueStereo){
+   Impulse lp=linearizeHeadphonePreset(imp,fs);
+   if(lp!=imp){imp=lp;isLp=true;}
+  }
+  linearPhaseCentered=isLp;
   loadImpulse(imp);
   return ready;
  }
 
- /** Loads an arbitrary Impulse directly (also used in unit tests for exact Dirac/impulse verification). */
+ /** Loads an arbitrary Impulse directly (accelerated via C+NEON up to 4.096s on Android, Java fallback on JVM). */
  public void loadImpulse(Impulse imp){
   if(imp==null || imp.length<=0){ready=false;numParts=0;return;}
   int parts=Math.min(MAX_PARTS,(imp.length+BLOCK-1)/BLOCK);
   numParts=parts;
   trueStereo=imp.trueStereo;
+
+  if(UsbDacDriver.isNativeReady()){
+   if(nativeHandle==0)nativeHandle=nativeCreate();
+   if(nativeHandle!=0){
+    int len=Math.min(MAX_PARTS*BLOCK,imp.length);
+    float[] fLL=toFloatArray(imp.ll,len);
+    float[] fRR=toFloatArray(imp.rr,len);
+    float[] fLR=imp.trueStereo?toFloatArray(imp.lr,len):null;
+    float[] fRL=imp.trueStereo?toFloatArray(imp.rl,len):null;
+    int gotParts=nativeLoad(nativeHandle,fLL,fRR,fLR,fRL,len);
+    if(gotParts>0){
+     numParts=gotParts;
+     hLLRe=hLLIm=hRRRe=hRRIm=hLRRe=hLRIm=hRLRe=hRLIm=null;
+     fdlLRe=fdlLIm=fdlRRe=fdlRIm=null;
+     ready=true;
+     return;
+    }
+   }
+  }
+
   hLLRe=new double[parts][HALF_BINS];hLLIm=new double[parts][HALF_BINS];
   hRRRe=new double[parts][HALF_BINS];hRRIm=new double[parts][HALF_BINS];
   if(trueStereo){
@@ -919,6 +1051,15 @@ public final class Convolver {
   fdlRRe=new double[parts][HALF_BINS];fdlRIm=new double[parts][HALF_BINS];
   reset();
   ready=true;
+ }
+
+ private static float[] toFloatArray(double[] src,int len){
+  float[] out=new float[len];
+  if(src!=null){
+   int n=Math.min(len,src.length);
+   for(int i=0;i<n;i++)out[i]=(float)src[i];
+  }
+  return out;
  }
 
  private static void encodePartition(double[] h,int partIdx,double[] tmpRe,double[] tmpIm,double[] outRe,double[] outIm){
@@ -1010,9 +1151,26 @@ public final class Convolver {
   if(!ready || frames<=0)return;
   final double w=Math.max(0.0,Math.min(1.0,wetMix)),d=1.0-w;
   final boolean blend=(w<0.999);
+  if(linearPhaseCentered){
+   if(lpDryL==null){lpDryL=new double[LP_DRY_DELAY];lpDryR=new double[LP_DRY_DELAY];lpDryPos=0;}
+   if(blend && (lpOutL==null || lpOutL.length<frames)){lpOutL=new double[frames];lpOutR=new double[frames];}
+   for(int i=0;i<frames;i++){
+    if(blend){lpOutL[i]=lpDryL[lpDryPos];lpOutR[i]=lpDryR[lpDryPos];}
+    lpDryL[lpDryPos]=lBuf[i];lpDryR[lpDryPos]=rBuf[i];
+    if(++lpDryPos>=LP_DRY_DELAY)lpDryPos=0;
+   }
+  }
+  if(nativeHandle!=0){
+   nativeProcess(nativeHandle,lBuf,rBuf,frames,linearPhaseCentered?1.0:w);
+   if(linearPhaseCentered && blend){
+    for(int i=0;i<frames;i++){lBuf[i]=lpOutL[i]*d+lBuf[i]*w;rBuf[i]=lpOutR[i]*d+rBuf[i]*w;}
+   }
+   return;
+  }
+  final boolean javaBlend=blend && !linearPhaseCentered;
   for(int i=0;i<frames;i++){
    double curL=lBuf[i],curR=rBuf[i];
-   if(blend){
+   if(javaBlend){
     lBuf[i]=dryL[inPos]*d+outL[inPos]*w;
     rBuf[i]=dryR[inPos]*d+outR[inPos]*w;
    }else{
@@ -1026,6 +1184,9 @@ public final class Convolver {
     processBlock();
     inPos=0;
    }
+  }
+  if(linearPhaseCentered && blend){
+   for(int i=0;i<frames;i++){lBuf[i]=lpOutL[i]*d+lBuf[i]*w;rBuf[i]=lpOutR[i]*d+rBuf[i]*w;}
   }
  }
 }

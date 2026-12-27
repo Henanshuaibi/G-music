@@ -300,7 +300,7 @@ public final class NativeLosslessDecoder implements Closeable {
   int bps=(int)u32le(b,60); // 1 = LSB-first (standard DSF), 8 = MSB-first
   long sampleCount=u64le(b,64);
   int blockSize=(int)u32le(b,72);
-  if(ch!=2 || (dsdRate!=2822400 && dsdRate!=5644800) || blockSize<=0 || blockSize>65536)return null;
+  if(ch!=2 || (dsdRate!=2822400 && dsdRate!=5644800 && dsdRate!=11289600) || blockSize<=0 || blockSize>65536)return null;
   long fmtLen=u64le(b,32);
   long dataHdrPos=28L+fmtLen;
   byte[] dh=new byte[12];
@@ -310,9 +310,9 @@ public final class NativeLosslessDecoder implements Closeable {
   long dataStart=dataHdrPos+12;
   long dataEnd=dataStart+Math.max(0L,dataChunkLen-12);
   if(src.length()>0 && dataEnd>src.length())dataEnd=src.length();
-  int pcmRate=dsdRate/32; // DSD64 -> 88200, DSD128 -> 176400
+  int pcmRate=dsdRate/32; // DSD64 -> 88200, DSD128 -> 176400, DSD256 -> 352800
   long pcmFrames=sampleCount>0?(sampleCount/32L):((dataEnd-dataStart)/(2L*4L));
-  String codec=dsdRate>=5644800?"DSD128":"DSD64";
+  String codec=dsdRate>=11289600?"DSD256":(dsdRate>=5644800?"DSD128":"DSD64");
   UsbExclusive.SourceSpec sp=new UsbExclusive.SourceSpec(codec,pcmRate,1,2,dsdRate*2/1000,true);
   return new NativeLosslessDecoder(src,FMT_DSF,2,pcmRate,dsdRate,1,false,0,blockSize,bps==1,dataStart,dataEnd,pcmFrames,sp);
  }
@@ -349,11 +349,11 @@ public final class NativeLosslessDecoder implements Closeable {
    }
    pos+=12+csz+(csz&1L);
   }
-  if(!uncompressed || dataStart<0 || ch!=2 || (dsdRate!=2822400 && dsdRate!=5644800))return null;
+  if(!uncompressed || dataStart<0 || ch!=2 || (dsdRate!=2822400 && dsdRate!=5644800 && dsdRate!=11289600))return null;
   if(fileLen>0 && dataEnd>fileLen)dataEnd=fileLen;
   int pcmRate=dsdRate/32;
   long pcmFrames=Math.max(0L,(dataEnd-dataStart)/8L);
-  String codec=dsdRate>=5644800?"DSD128":"DSD64";
+  String codec=dsdRate>=11289600?"DSD256":(dsdRate>=5644800?"DSD128":"DSD64");
   UsbExclusive.SourceSpec sp=new UsbExclusive.SourceSpec(codec,pcmRate,1,2,dsdRate*2/1000,true);
   return new NativeLosslessDecoder(src,FMT_DFF,2,pcmRate,dsdRate,1,false,0,0,false,dataStart,dataEnd,pcmFrames,sp);
  }
@@ -423,6 +423,33 @@ public final class NativeLosslessDecoder implements Closeable {
   }
   // 2 DoP frames == 1 decimated PCM frame (32 DSD bits)
   curPcmFrame+=todo/2;
+  return todo;
+ }
+
+ /**
+  * Reads UAC2 Native Raw DSD_U32_BE stereo frames (8 bytes/frame: 4 MSB-first DSD bytes L + 4 MSB-first DSD bytes R).
+  * Each wire frame carries 32 DSD bits per channel (DSD64 @ 88.2kHz, DSD128 @ 176.4kHz, DSD256 @ 352.8kHz).
+  */
+ public int readRawDsdU32Bytes(byte[] outBytes,int maxWireFrames)throws IOException{
+  if(!isDsd() || maxWireFrames<=0)return -1;
+  int wantBytesPerCh=maxWireFrames*4;
+  ensureDsdPlanar(wantBytesPerCh);
+  int availFrames=dsdPlanarAvail/4;
+  if(availFrames<=0)return -1;
+  int todo=Math.min(maxWireFrames,availFrames);
+  int dst=0;
+  for(int f=0;f<todo;f++){
+   for(int k=0;k<4;k++){
+    int b=dsdPlanarL[dsdPlanarOff+k]&0xff;
+    outBytes[dst++]=(byte)(dsdLsbFirst?BITREV[b]:b);
+   }
+   for(int k=0;k<4;k++){
+    int b=dsdPlanarR[dsdPlanarOff+k]&0xff;
+    outBytes[dst++]=(byte)(dsdLsbFirst?BITREV[b]:b);
+   }
+   dsdPlanarOff+=4;dsdPlanarAvail-=4;
+  }
+  curPcmFrame+=todo;
   return todo;
  }
 

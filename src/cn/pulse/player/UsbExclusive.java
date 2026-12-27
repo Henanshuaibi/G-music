@@ -78,10 +78,10 @@ public final class UsbExclusive {
  }
  public static int hrtfMode(Context c){
   int v=c==null?HrtfEngine.MODE_OFF:c.getSharedPreferences("playback",0).getInt("hrtfMode",HrtfEngine.MODE_OFF);
-  return Math.max(HrtfEngine.MODE_OFF,Math.min(HrtfEngine.MODE_WIDE_40,v));
+  return Math.max(HrtfEngine.MODE_OFF,Math.min(HrtfEngine.MODE_CUSTOM_SOFA,v));
  }
  public static void setHrtfMode(Context c,int m){
-  if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("hrtfMode",Math.max(HrtfEngine.MODE_OFF,Math.min(HrtfEngine.MODE_WIDE_40,m))).apply();
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("hrtfMode",Math.max(HrtfEngine.MODE_OFF,Math.min(HrtfEngine.MODE_CUSTOM_SOFA,m))).apply();
  }
  public static int hrtfHeadScale(Context c){
   return HrtfEngine.clampHeadScale(c==null?100:c.getSharedPreferences("playback",0).getInt("hrtfHeadScale",100));
@@ -114,8 +114,72 @@ public final class UsbExclusive {
  public static void setDsdDopEnabled(Context c,boolean on){
   if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("dsdDopEnabled",on).apply();
  }
+
+ /** v2.00 Reference Native Engine preferences: HQPlayer SDM/Sinc, UAC2 Raw DSD, AAudio MMAP, 4096-tap Phase Linear, Physics Stem Mixer, 60Hz Head Tracking */
+ public static int hqMode(Context c){
+  int v=c==null?HqUpsamplerEngine.MODE_OFF:c.getSharedPreferences("playback",0).getInt("hqMode",HqUpsamplerEngine.MODE_OFF);
+  return Math.max(HqUpsamplerEngine.MODE_OFF,Math.min(HqUpsamplerEngine.MODE_DSD256,v));
+ }
+ public static void setHqMode(Context c,int m){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("hqMode",Math.max(HqUpsamplerEngine.MODE_OFF,Math.min(HqUpsamplerEngine.MODE_DSD256,m))).apply();
+ }
+ public static boolean usbRawDsdEnabled(Context c){
+  return c==null || c.getSharedPreferences("playback",0).getBoolean("usbRawDsdEnabled",true);
+ }
+ public static void setUsbRawDsdEnabled(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("usbRawDsdEnabled",on).apply();
+ }
+ public static boolean aaudioExclusive(Context c){
+  return c!=null && c.getSharedPreferences("playback",0).getBoolean("aaudioExclusive",true);
+ }
+ public static void setAaudioExclusive(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("aaudioExclusive",on).apply();
+ }
+ public static boolean phaseLinearMode(Context c){
+  return c!=null && c.getSharedPreferences("playback",0).getBoolean("phaseLinearMode",false);
+ }
+ public static void setPhaseLinearMode(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("phaseLinearMode",on).apply();
+ }
+ public static int headTrackingMode(Context c){
+  int v=c==null?HeadTracker.MODE_OFF:c.getSharedPreferences("playback",0).getInt("headTrackingMode",HeadTracker.MODE_OFF);
+  return Math.max(HeadTracker.MODE_OFF,Math.min(HeadTracker.MODE_PHONE_GYRO,v));
+ }
+ public static void setHeadTrackingMode(Context c,int m){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("headTrackingMode",Math.max(HeadTracker.MODE_OFF,Math.min(HeadTracker.MODE_PHONE_GYRO,m))).apply();
+ }
+ public static int stemPreset(Context c){
+  int v=c==null?StemMixerEngine.PRESET_OFF:c.getSharedPreferences("playback",0).getInt("stemPreset",StemMixerEngine.PRESET_OFF);
+  return Math.max(StemMixerEngine.PRESET_OFF,Math.min(StemMixerEngine.PRESET_CUSTOM,v));
+ }
+ public static int stemVocalDbX10(Context c){return clampStemDb(c==null?0:c.getSharedPreferences("playback",0).getInt("stemVocalDbX10",0));}
+ public static int stemHarmonicDbX10(Context c){return clampStemDb(c==null?0:c.getSharedPreferences("playback",0).getInt("stemHarmonicDbX10",0));}
+ public static int stemPercussiveDbX10(Context c){return clampStemDb(c==null?0:c.getSharedPreferences("playback",0).getInt("stemPercussiveDbX10",0));}
+ public static int stemBackingWidth(Context c){return Math.max(0,Math.min(100,c==null?0:c.getSharedPreferences("playback",0).getInt("stemBackingWidth",0)));}
+ private static int clampStemDb(int v){return Math.max(-120,Math.min(60,v));}
+ public static void setStemPreset(Context c,int preset){
+  if(c==null)return;
+  int p=Math.max(StemMixerEngine.PRESET_OFF,Math.min(StemMixerEngine.PRESET_CUSTOM,preset));
+  int[] vals=StemMixerEngine.presetParams(p);
+  c.getSharedPreferences("playback",0).edit()
+   .putInt("stemPreset",p)
+   .putInt("stemVocalDbX10",vals[0]).putInt("stemHarmonicDbX10",vals[1])
+   .putInt("stemPercussiveDbX10",vals[2]).putInt("stemBackingWidth",vals[3]).apply();
+ }
+ public static void setStemCustom(Context c,int vocalDbX10,int harmDbX10,int percDbX10,int backWidthPct){
+  if(c==null)return;
+  int v=clampStemDb(vocalDbX10),h=clampStemDb(harmDbX10),p=clampStemDb(percDbX10),w=Math.max(0,Math.min(100,backWidthPct));
+  int preset=StemMixerEngine.isActive(v,h,p,w)?StemMixerEngine.PRESET_CUSTOM:StemMixerEngine.PRESET_OFF;
+  c.getSharedPreferences("playback",0).edit()
+   .putInt("stemPreset",preset)
+   .putInt("stemVocalDbX10",v).putInt("stemHarmonicDbX10",h)
+   .putInt("stemPercussiveDbX10",p).putInt("stemBackingWidth",w).apply();
+ }
  public static HiFiDsp.AdvParams loadAdvParams(Context c){
-  return new HiFiDsp.AdvParams(hallFdnMode(c),hrtfMode(c),hrtfHeadScale(c),hrtfPinnaDepth(c),dynRestoreMode(c));
+  return new HiFiDsp.AdvParams(
+   hallFdnMode(c),hrtfMode(c),hrtfHeadScale(c),hrtfPinnaDepth(c),dynRestoreMode(c),
+   stemVocalDbX10(c),stemHarmonicDbX10(c),stemPercussiveDbX10(c),stemBackingWidth(c),
+   headTrackingMode(c),phaseLinearMode(c),SofaHrtf.version());
  }
 
  /** Continuous headphone listening exposure tracker (WHO 60/60 rule: resets automatically after >=5 min rest). */
@@ -423,15 +487,26 @@ public final class UsbExclusive {
   boolean spkSafe=!uacOn && audio!=null && !hasExternalOutput(audio);
   String modeName=spkSafe?"手机外放保护（插耳机秒恢复）":(HiFiDsp.isAbBypass()?"原声对比中（Bit-Perfect）":(mm>=0 && mm<HiFiDsp.MASTER_MODE_NAMES.length?HiFiDsp.MASTER_MODE_NAMES[mm]:(dsp.isBitPerfectBypass()?"纯原声直通":"自定义专业调音")));
   boolean fallback=engineDetail!=null && engineDetail.contains("回退兼容");
-  String out=fallback?"兼容引擎（当前曲目暂不走 DSP）":(uacOn?("USB 硬件独占 "+rateName(uacSession.sampleRate)+"/"+uacSession.profile.bitResolution+"bit"):(hasBluetoothOutput(audio)?("蓝牙 · "+bluetoothName(audio)):(hasUsbOutput(audio)?"USB 音频设备":(spkSafe?"手机外放":"Hi-Res 浮点直出"))));
+  boolean aaOn=engineDetail!=null && engineDetail.contains("AAudio");
+  BluetoothInspector.CodecInfo btInfo=(!uacOn && hasBluetoothOutput(audio))?BluetoothInspector.current():BluetoothInspector.CodecInfo.UNKNOWN;
+  String btTag=btInfo.known()?("蓝牙 · "+btInfo.shortBadge()):("蓝牙 · "+bluetoothName(audio));
+  String uacTag=uacOn?(uacSession.isRawDsd?("USB Raw DSD"+(uacSession.dsdRateHz/44100)):(uacSession.dsdRateHz>0?("USB DoP DSD"+(uacSession.dsdRateHz/44100)):("USB 硬件独占 "+rateName(uacSession.sampleRate)+"/"+uacSession.profile.bitResolution+"bit"))):"";
+  String out=fallback?"兼容引擎（当前曲目暂不走 DSP）":(uacOn?uacTag:(hasBluetoothOutput(audio)?btTag:(aaOn?"AAudio 硬件低抖动直通":(hasUsbOutput(audio)?"USB 音频设备":(spkSafe?"手机外放":"Hi-Res 浮点直出")))));
   String src=currentSpec==null||currentSpec==SourceSpec.UNKNOWN?"等待播放":currentSpec.badge();
   StringBuilder sb=new StringBuilder();
   sb.append(out).append("  ·  ").append(src).append("\n当前听感：").append(modeName);
   if(!spkSafe && !HiFiDsp.isAbBypass()){
+   int hqm=hqMode(context);
+   if(hqm>HqUpsamplerEngine.MODE_OFF)sb.append(" · ").append(HqUpsamplerEngine.MODE_SHORT[hqm]);
    int effFdn=HallFdnEngine.resolveEffectiveMode(hallFdnMode(context),dsp.convolver);
    if(effFdn>HallFdnEngine.MODE_OFF)sb.append(" · ").append(HallFdnEngine.modeLabel(effFdn));
    int hm=hrtfMode(context);
    if(hm>HrtfEngine.MODE_OFF)sb.append(" · ").append(HrtfEngine.MODE_SHORT[hm]);
+   if(headTrackingMode(context)>HeadTracker.MODE_OFF)sb.append(" · 60Hz头追");
+   if(StemMixerEngine.isActive(stemVocalDbX10(context),stemHarmonicDbX10(context),stemPercussiveDbX10(context),stemBackingWidth(context))){
+    sb.append(" · ").append(StemMixerEngine.PRESET_SHORT[stemPreset(context)]);
+   }
+   if(phaseLinearMode(context) && dsp.convolver>0)sb.append(" · 4096线性相位");
    int dm=dynRestoreMode(context);
    if(dm>DynamicRestorer.MODE_OFF)sb.append(" · 反削波");
    if(earCareEnabled(context))sb.append(" · 护耳");
@@ -458,10 +533,19 @@ public final class UsbExclusive {
   b.append("【B站无损】").append(BiliClient.hasUserSessdata(context)?"已填 SESSDATA（优先直拉 24bit/96kHz Hi-Res FLAC）":"游客模式（多为 128–204k AAC；下方填 SESSDATA 可解锁真无损）").append("\n");
   if(telemetry!=null && !telemetry.isEmpty())b.append("【实时监测】").append(telemetry).append("\n");
   int fdnU=hallFdnMode(context),effFdn=HallFdnEngine.resolveEffectiveMode(fdnU,dsp.convolver);
-  int hm=hrtfMode(context),dm=dynRestoreMode(context);
+  int hm=hrtfMode(context),dm=dynRestoreMode(context),hqm=hqMode(context),htm=headTrackingMode(context),sp=stemPreset(context);
+  b.append("【v2.00引擎】")
+   .append("HQ ").append(HqUpsamplerEngine.MODE_SHORT[hqm])
+   .append(" · RawDSD ").append(usbRawDsdEnabled(context)?"优先":"关")
+   .append(" · AAudio ").append(aaudioExclusive(context)?"MMAP独占":"关")
+   .append(" · 4096相位 ").append(phaseLinearMode(context)?"开":"关")
+   .append(" · 分轨 ").append(StemMixerEngine.PRESET_SHORT[sp])
+   .append(" · 头追 ").append(HeadTracker.MODE_SHORT[htm]);
+  if(HeadTracker.isActive())b.append(String.format(Locale.US,"(%.0f°)",HeadTracker.currentYawDeg()));
+  b.append("\n");
   b.append("【参考架构】")
    .append("厅堂FDN ").append(effFdn>0?HallFdnEngine.modeLabel(effFdn):(fdnU==HallFdnEngine.MODE_AUTO?"自动待命":"关"))
-   .append(" · HRTF ").append(hm>0?(HrtfEngine.MODE_SHORT[hm]+"(头围"+hrtfHeadScale(context)+"%/耳廓"+hrtfPinnaDepth(context)+"%)"):"关")
+   .append(" · HRTF ").append(hm>0?(HrtfEngine.MODE_SHORT[hm]+(hm==HrtfEngine.MODE_CUSTOM_SOFA && SofaHrtf.hasCustom(context)?("["+SofaHrtf.savedName(context)+"]"):("(头围"+hrtfHeadScale(context)+"%/耳廓"+hrtfPinnaDepth(context)+"%)"))):"关")
    .append(" · 反削波 ").append(DynamicRestorer.MODE_SHORT[dm])
    .append(" · 原生硬解 ").append(nativeLosslessDecode(context)?"开":"关")
    .append(" · DoP ").append(dsdDopEnabled(context)?"开":"关").append("\n");
@@ -470,9 +554,12 @@ public final class UsbExclusive {
   if(engineDetail!=null && !engineDetail.isEmpty())b.append("（").append(engineDetail).append("）");
   b.append("\n");
   int osMode=oversampleMode(context),fltMode=filterMode(context);
-  b.append("【升频滤波】").append(osMode==OVERSAMPLE_OFF?"关闭（原生采样率 Bit-Perfect）":((osMode==OVERSAMPLE_4X?"4x":"2x")+" 整数倍升频 · "+FILTER_NAMES[fltMode])).append("\n");
+  b.append("【升频滤波】").append(hqm>0?HqUpsamplerEngine.MODE_NAMES[hqm]:(osMode==OVERSAMPLE_OFF?"关闭（原生采样率 Bit-Perfect）":((osMode==OVERSAMPLE_4X?"4x":"2x")+" 整数倍升频 · "+FILTER_NAMES[fltMode]))).append("\n");
   b.append("【声学引擎】").append(btNow && btEnhance(context) && dsp.eqPreset==0 && dsp.convolver==0?("蓝牙智能增强已激活（"+btLabel+"）"+(dsp.shortTag().isEmpty()?"":" + "+dsp.shortTag())):(HiFiDsp.PROFILE_NAMES[HiFiDsp.activeProfile(context)]+" · "+(dsp.isBitPerfectBypass()?"纯 Bit-Perfect 源码直通":dsp.shortTag()))).append("\n");
-  if(btNow)b.append("【蓝牙链路】已连接 ").append(btLabel).append(" · 750ms 抗抖动浮点缓冲 + 防编码破音保护\n");
+  if(btNow){
+   BluetoothInspector.CodecInfo ci=BluetoothInspector.current();
+   b.append("【蓝牙链路】").append(ci.known()?ci.detailLine():("已连接 "+btLabel)).append(" · 750ms 抗抖动浮点缓冲 + 防编码破音保护\n");
+  }
   b.append("【后台保活】").append(bgOk?"电池无限制已放行":"受系统省电限制（请点上方按钮放行）").append(" · ").append(keepFocus?"防抢焦点已开启":"跟随系统焦点");
   if(keepAliveNote!=null && !keepAliveNote.isEmpty())b.append(" · ").append(keepAliveNote);
   b.append("\n");
