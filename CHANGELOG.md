@@ -1,5 +1,28 @@
 # G music 更新日志
 
+## 2.12（USB 小尾巴播歌关机根因根治 + 全仓库 11 组安全/稳定性大排查修复）
+
+- **P0 根治插 USB 小尾巴点击播放立即关机 / 硬件爆音风险**（[jni/gmusic_uac.c](jni/gmusic_uac.c)、[UsbDacDriver.java](src/cn/pulse/player/UsbDacDriver.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)）：
+  1. **切断保活轨与 UAC 抢占内核冲突**：`uacKeepAliveTrack` 严格绑定至手机内置扬声器（`TYPE_BUILTIN_SPEAKER`），绝不再路由到 USB 音频驱动；同时在 `uacOpening` 接管前与 `closeUacSession` 释放前立刻暂停保活轨，并加入插入 USB 小尾巴后的 `450ms` 枚举稳态等待，彻底避免与高通/联发科 `snd-usb-audio` / QMI USB Audio Offload 并发解绑引发内核崩溃或 PMIC 重启；
+  2. **移除对等时端点的非法 `USBDEVFS_CLEAR_HALT`**：遵循 USB 2.0/3.0 §9.4.5 规范，等时端点（ISO OUT / Feedback IN）无 STALL 语义，移除 `nativeOpen` 中非法 `CLEAR_HALT` ioctl，防止触发高通 xHCI 主控端点复位异常；
+  3. **消除小尾巴瞬态 0 dB 满幅功放浪涌与 EP0 并发风暴**：`UsbDacDriver.probeAndInitFeatureUnit()` 在启动 12-URB 数据线程前直接把 DAC 硬件音量写入安全目标值（不再先拉到 `0 dB` 最大值再二次下压），并按 `deviceId` 缓存描述符规格，彻底消除诊断页 1 秒轮询在主线程反复 `openDevice()`；
+  4. **禁止 AAudio MMAP Exclusive 误接管 USB 设备**：UAC 回落时若当前路由仍为 USB 设备，自动绕过 AAudio MMAP 独占，规避部分高通机型 USB ADSP MMAP 异常。
+- **修复高频崩溃、Android 12–15 合规与后台耗电**（[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[FloatingLyrics.java](src/cn/pulse/player/FloatingLyrics.java)、[AndroidManifest.xml](AndroidManifest.xml)、[UsbExclusive.java](src/cn/pulse/player/UsbExclusive.java)）：
+  1. **vivo 原子随身听红心防崩**：为 `VivoAtomicBridge.ARG_COMPAT_RATING` 解析增加 `RuntimeException` 兜底，防止跨进程 `BadParcelableException` 崩溃；
+  2. **Android 8–15 媒体按键前台服务合规**：`ACTION_MEDIA_BUTTON` 唤醒未起播时也完成 `startForeground()` 合约再安全退出，避免 `ForegroundServiceDidNotStartInTimeException`；
+  3. **Android 12–15 悬浮歌词锁定触摸穿透修复**：锁定态动态限制窗口 `alpha <= 0.8f`（并尊重系统 `InputManager.getMaximumObscuringOpacityForTouch()`），恢复切微信/其他 App 打字穿透；
+  4. **主屏单实例 + 冷启动异步预载 + 头追省电**：`MainActivity` 设为 `singleTop` 且通知/媒体会话 Intent 携带 `SINGLE_TOP | CLEAR_TOP`；`Convolver` / `SofaHrtf` 预载移出主线程消除冷启动掉帧；头追陀螺仪仅在开启 HRTF 且实际播放时启动，暂停自动休眠；状态文案仅在 HRTF 开启时显示 `· 60Hz头追`。
+- **修复局域网 WebDAV 备份丢失、WebDAV 安全漏洞与手动换源覆盖**（[LibraryBackup.java](src/cn/pulse/player/LibraryBackup.java)、[PlaylistStore.java](src/cn/pulse/player/PlaylistStore.java)、[ListeningHistory.java](src/cn/pulse/player/ListeningHistory.java)、[WebDavClient.java](src/cn/pulse/player/WebDavClient.java)、[HttpAudioSource.java](src/cn/pulse/player/HttpAudioSource.java)、[PlaylistImporter.java](src/cn/pulse/player/PlaylistImporter.java)、[CoverArt.java](src/cn/pulse/player/CoverArt.java)）：
+  1. 放行无内嵌凭据的局域网 `http://` WebDAV 曲目链接，同时本地歌单/历史加载改为逐条容错，彻底修复存了局域网歌曲后重启/云同步被整库清空的问题；
+  2. WebDAV 密码接入 `CloudAccount` Android Keystore 加密存储（旧明文自动无感迁移）；同源校验严格比对 `scheme + host + port`（防子域/异端口凭据泄漏）；TLS 增加主机名验证并禁止 `https→http` 降级跳转；PROPFIND/响应体在读循环内硬限 4 MB 防 OOM，支持含中文/Unicode 路径；
+  3. `HttpAudioSource` 改为手动 6 跳重定向（支持 Alist 常见的 `http→https` 跳转，跨源自动剥离 `Authorization`/`Cookie`，严禁同源 `https→http` 认证降级）；
+  4. 手动选定的自动音源增加 `manual:` 标记，不再因码率 `< 175k` 被自动重新解析覆盖；封面磁盘写入改用 `COVER_IO_LOCK` + 原子重命名，超限时做局部裁剪不再全量清库。
+- **修复缓存 OOM/误删、60 秒耳道校准与弹窗/构建收口**（[AudioDiskCache.java](src/cn/pulse/player/AudioDiskCache.java)、[SofaHrtf.java](src/cn/pulse/player/SofaHrtf.java)、[EarCalibrationUi.java](src/cn/pulse/player/EarCalibrationUi.java)、[MainActivity.java](src/cn/pulse/player/MainActivity.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)、[MoreMenuSheet.java](src/cn/pulse/player/MoreMenuSheet.java)、[UiStyle.java](src/cn/pulse/player/UiStyle.java)、[build.sh](build.sh)、[jni/gmusic_hq.h](jni/gmusic_hq.h)、[jni/gmusic_conv.h](jni/gmusic_conv.h)、[jni/gmusic_hpss.h](jni/gmusic_hpss.h)、[jni/gmusic_aaudio.h](jni/gmusic_aaudio.h)）：
+  1. 离线音频缓存写队列限定容量 1（`DiscardOldestPolicy` 防多首 48 MB 内存堆积 OOM），将 `.tmp` 写盘与 `fsync` 移出全局锁并保护正在播放/写入文件不被淘汰；`SofaHrtf.preload()` 修复 `FileInputStream` 句柄泄漏；
+  2. 60 秒耳道校准进入时主动释放 USB 独占归还给系统音轨，让 USB 耳机直接听到扫频纯音，并将测试音线程设为守护态且切后台/关闭瞬间立即刹停；
+  3. `MainActivity` 统一托管全部弹窗（含底部毛玻璃面板）、暂停清理钩子与导入回调，补齐 `isFinishing()/isDestroyed()` 防护，消除窗口泄漏与 `BadTokenException`；
+  4. `build.sh` 本机 freestanding 编译补齐 `/system/lib64/libdl.so` 链接，4 个原生头文件增加 `__has_include(<stdlib.h>)` 与 `realloc`/`memmove` 声明。
+
 ## 2.11（v2.10 智能调音与调音台全链路专项修 bug）
 
 - **修复无缝切歌（Gapless）与智能调音竞态**（[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：`armAutoTune` 与声学回调严格绑定目标曲目 `trackUrl`，无缝拼接切入下一首瞬间先停听上一首会话，`onAutoTuneResult` 校验 `trackUrl` 匹配当前曲目才生效写缓存，彻底杜绝跨曲污染缓存。

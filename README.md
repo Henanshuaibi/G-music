@@ -2,10 +2,10 @@
 
 极简、零第三方依赖的 Android Hi-Fi 音乐播放器（Java 8 + 纯 C / ARM64 NEON 原生音频引擎），仅 **~585 KB** 安装包体积，却集成了 **按歌自动智选调音（抗前奏静音误判）、八大零重叠 4×2 高对比声学矩阵、单层零弹窗调音面板、手机端 HQPlayer（1024 阶升频 + 实时 PCM→DSD256）、UAC2 原生 Raw DSD 与 AAudio MMAP 双硬件独占、4 秒真脉冲卷积 + 4096 阶线性相位、0 MB 实时四轨物理分轨、AES69 `.sofa` + 60 Hz 360° 空间头追、护耳听力保护、WebDAV / NAS 无损曲库与 vivo 原子随身听原生接入**。
 
-- **当前版本**：`v2.11`（`versionCode 211`，包名 `cn.pulse.player`）
+- **当前版本**：`v2.12`（`versionCode 212`，包名 `cn.pulse.player`）
 - **系统支持**：Android 8.0 – Android 15（`minSdk 26` / `targetSdk 35`，16 KB 页对齐 `arm64-v8a` 原生库）
 - **依赖体积**：0 第三方运行时依赖，纯 Android Framework + 自研 [`libgmusic_uac.so`](jni/gmusic_uac.c)
-- **直接下载**：前往 [Releases](https://github.com/Henanshuaibi/G-music/releases/latest) 获取最新已签名 `G-music-2.11.apk`
+- **直接下载**：前往 [Releases](https://github.com/Henanshuaibi/G-music/releases/latest) 获取最新已签名 `G-music-2.12.apk`
 
 ## v2.10 亮点与次世代原生声学引擎
 
@@ -47,7 +47,7 @@
 sh build.sh
 ```
 
-构建产物位于 `build/G-music-2.11.apk`（版本号自动读取自 `AndroidManifest.xml`）。推送 `v*` 标签后 GitHub Actions 会自动使用 NDK 编译 `arm64-v8a` NEON 原生库、签名验签并发布到 GitHub Releases。
+构建产物位于 `build/G-music-2.12.apk`（版本号自动读取自 `AndroidManifest.xml`）。推送 `v*` 标签后 GitHub Actions 会自动使用 NDK 编译 `arm64-v8a` NEON 原生库、签名验签并发布到 GitHub Releases。
 
 > 签名私钥与密码绝不提交到仓库，构建流程会严格校验 [`signing-certificate.sha256`](signing-certificate.sha256)。
 

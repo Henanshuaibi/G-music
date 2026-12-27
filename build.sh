@@ -42,10 +42,10 @@ if [ ! -d "$gmusic_jni_inc" ]; then
 fi
 if [ -x /usr/bin/gcc ]; then
  gmusic_cc_inc=$(/usr/bin/gcc -print-file-name=include)
- /usr/bin/gcc -shared -fPIC -O2 -Wall -mno-outline-atomics -ffreestanding -nostdinc -isystem "$gmusic_cc_inc" -Ijni -I"$gmusic_jni_inc" -I"$gmusic_jni_inc/linux" -nostdlib -Wl,-soname,libgmusic_uac.so -Wl,--no-undefined -Wl,-z,max-page-size=16384 -o build/native/lib/arm64-v8a/libgmusic_uac.so jni/gmusic_uac.c /system/lib64/libc.so
+ /usr/bin/gcc -shared -fPIC -O2 -Wall -mno-outline-atomics -ffreestanding -nostdinc -isystem "$gmusic_cc_inc" -Ijni -I"$gmusic_jni_inc" -I"$gmusic_jni_inc/linux" -nostdlib -Wl,-soname,libgmusic_uac.so -Wl,--no-undefined -Wl,-z,max-page-size=16384 -o build/native/lib/arm64-v8a/libgmusic_uac.so jni/gmusic_uac.c /system/lib64/libc.so /system/lib64/libdl.so
 else
  gmusic_cc_inc=$(clang -print-file-name=include)
- clang -shared -fPIC -O2 -Wall -mno-outline-atomics -ffreestanding -nostdinc -isystem "$gmusic_cc_inc" -Ijni -I"$gmusic_jni_inc" -I"$gmusic_jni_inc/linux" -nostdlib -Wl,-soname,libgmusic_uac.so -Wl,--no-undefined -Wl,-z,max-page-size=16384 -o build/native/lib/arm64-v8a/libgmusic_uac.so jni/gmusic_uac.c /system/lib64/libc.so
+ clang -shared -fPIC -O2 -Wall -mno-outline-atomics -ffreestanding -nostdinc -isystem "$gmusic_cc_inc" -Ijni -I"$gmusic_jni_inc" -I"$gmusic_jni_inc/linux" -nostdlib -Wl,-soname,libgmusic_uac.so -Wl,--no-undefined -Wl,-z,max-page-size=16384 -o build/native/lib/arm64-v8a/libgmusic_uac.so jni/gmusic_uac.c /system/lib64/libc.so /system/lib64/libdl.so
 fi
 aapt2 compile --dir res -o build/res.zip
 aapt2 link -I "$gmusic_tools/android-res.jar" --manifest AndroidManifest.xml --java build/generated -o build/resources.apk build/res.zip

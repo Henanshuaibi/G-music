@@ -513,8 +513,10 @@ public final class UsbExclusive {
    int effFdn=HallFdnEngine.resolveEffectiveMode(hallFdnMode(context),dsp.convolver);
    if(effFdn>HallFdnEngine.MODE_OFF)sb.append(" · ").append(HallFdnEngine.modeLabel(effFdn));
    int hm=hrtfMode(context);
-   if(hm>HrtfEngine.MODE_OFF)sb.append(" · ").append(HrtfEngine.MODE_SHORT[hm]);
-   if(headTrackingMode(context)>HeadTracker.MODE_OFF)sb.append(" · 60Hz头追");
+   if(hm>HrtfEngine.MODE_OFF){
+    sb.append(" · ").append(HrtfEngine.MODE_SHORT[hm]);
+    if(headTrackingMode(context)>HeadTracker.MODE_OFF)sb.append(" · 60Hz头追");
+   }
    if(StemMixerEngine.isActive(stemVocalDbX10(context),stemHarmonicDbX10(context),stemPercussiveDbX10(context),stemBackingWidth(context))){
     sb.append(" · ").append(StemMixerEngine.PRESET_SHORT[stemPreset(context)]);
    }
@@ -551,7 +553,7 @@ public final class UsbExclusive {
   b.append("【B站无损】").append(BiliClient.hasUserSessdata(context)?"已填 SESSDATA（优先直拉 24bit/96kHz Hi-Res FLAC）":"游客模式（多为 128–204k AAC；下方填 SESSDATA 可解锁真无损）").append("\n");
   if(telemetry!=null && !telemetry.isEmpty())b.append("【实时监测】").append(telemetry).append("\n");
   int fdnU=hallFdnMode(context),effFdn=HallFdnEngine.resolveEffectiveMode(fdnU,dsp.convolver);
-  int hm=hrtfMode(context),dm=dynRestoreMode(context),hqm=hqMode(context),htm=headTrackingMode(context),sp=stemPreset(context);
+  int hm=hrtfMode(context),dm=dynRestoreMode(context),hqm=hqMode(context),htm=hm>HrtfEngine.MODE_OFF?headTrackingMode(context):HeadTracker.MODE_OFF,sp=stemPreset(context);
   b.append("【核心引擎】")
    .append("HQ ").append(HqUpsamplerEngine.MODE_SHORT[hqm])
    .append(" · RawDSD ").append(usbRawDsdEnabled(context)?"优先":"关")
@@ -559,7 +561,7 @@ public final class UsbExclusive {
    .append(" · 4096相位 ").append(phaseLinearMode(context)?"开":"关")
    .append(" · 分轨 ").append(StemMixerEngine.PRESET_SHORT[sp])
    .append(" · 头追 ").append(HeadTracker.MODE_SHORT[htm]);
-  if(HeadTracker.isActive())b.append(String.format(Locale.US,"(%.0f°)",HeadTracker.currentYawDeg()));
+  if(hm>HrtfEngine.MODE_OFF && HeadTracker.isActive())b.append(String.format(Locale.US,"(%.0f°)",HeadTracker.currentYawDeg()));
   b.append("\n");
   b.append("【参考架构】")
    .append("厅堂FDN ").append(effFdn>0?HallFdnEngine.modeLabel(effFdn):(fdnU==HallFdnEngine.MODE_AUTO?"自动待命":"关"))

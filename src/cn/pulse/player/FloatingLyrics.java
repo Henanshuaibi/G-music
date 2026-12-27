@@ -145,6 +145,7 @@ public final class FloatingLyrics {
     );
     lp.gravity=Gravity.TOP|Gravity.CENTER_HORIZONTAL;
     lp.x=config.posX;lp.y=initY;
+    lp.alpha=overlayAlpha(service,config.locked);
 
     root=new LinearLayout(service);root.setOrientation(LinearLayout.VERTICAL);root.setGravity(Gravity.CENTER_HORIZONTAL);
     root.setPadding(dp(12),dp(7),dp(12),dp(7));
@@ -252,6 +253,18 @@ public final class FloatingLyrics {
    return locked?(base|WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE):base;
   }
 
+  static float overlayAlpha(Context c,boolean locked){
+   if(!locked || Build.VERSION.SDK_INT<31)return 1f;
+   float maxOp=0.8f;
+   if(c!=null){
+    try{
+     android.hardware.input.InputManager im=(android.hardware.input.InputManager)c.getSystemService(Context.INPUT_SERVICE);
+     if(im!=null)maxOp=Math.min(0.8f,im.getMaximumObscuringOpacityForTouch());
+    }catch(Throwable ignored){}
+   }
+   return Math.max(0.1f,Math.min(0.8f,maxOp));
+  }
+
   private void applyStyleAndFlags(){
    if(root==null || lp==null || config==null)return;
    ThemePack pack=ThemePack.active(service);
@@ -271,10 +284,11 @@ public final class FloatingLyrics {
    }
    if(config.locked && toolsRow!=null)toolsRow.setVisibility(View.GONE);
    int wantFlags=layoutFlags(config.locked);
+   float wantAlpha=overlayAlpha(service,config.locked);
    int defY=Math.max(dp(44),service.getResources().getDisplayMetrics().heightPixels/9);
    int wantY=config.posY>=0?config.posY:defY;
-   if(lp.flags!=wantFlags || lp.x!=config.posX || lp.y!=wantY){
-    lp.flags=wantFlags;lp.x=config.posX;lp.y=wantY;
+   if(lp.flags!=wantFlags || lp.x!=config.posX || lp.y!=wantY || Math.abs(lp.alpha-wantAlpha)>0.001f){
+    lp.flags=wantFlags;lp.x=config.posX;lp.y=wantY;lp.alpha=wantAlpha;
     if(attached && wm!=null)try{wm.updateViewLayout(root,lp);}catch(Exception ignored){}
    }
   }

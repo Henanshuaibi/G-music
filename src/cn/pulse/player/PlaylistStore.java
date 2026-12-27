@@ -9,7 +9,26 @@ public final class PlaylistStore {
   Playlist(String i,String n,List<PlayerService.Track> t){id=i;name=n;tracks=new ArrayList<>(t);}
  }
  private final Storage storage;private final LinkedHashMap<String,Playlist> lists=new LinkedHashMap<>();
- public PlaylistStore(Storage s){storage=s;try{for(Playlist p:decode(new JSONArray(s.read())))lists.put(p.id,p);}catch(Exception ignored){}}
+ public PlaylistStore(Storage s){
+  storage=s;
+  try{
+   JSONArray arr=new JSONArray(s.read());
+   try{for(Playlist p:decode(arr))lists.put(p.id,p);}
+   catch(Exception strictErr){
+    for(int i=0;i<arr.length() && lists.size()<100;i++){
+     try{
+      JSONObject o=arr.getJSONObject(i);String id=o.getString("id");
+      if(!id.matches("[A-Za-z0-9_-]{1,80}") || lists.containsKey(id))continue;
+      JSONArray ta=o.getJSONArray("tracks");ArrayList<PlayerService.Track> songs=new ArrayList<>();Set<String> seen=new HashSet<>();
+      for(int j=0;j<ta.length() && songs.size()<1000;j++){
+       try{JSONObject r=ta.getJSONObject(j);String u=r.getString("url");if(LibraryBackup.validSource(u) && seen.add(u))songs.add(new PlayerService.Track(r.getString("title"),r.getString("artist"),u,Math.max(0,r.optInt("duration",0))));}catch(Exception ignored){}
+      }
+      lists.put(id,new Playlist(id,name(o.getString("name")),songs));
+     }catch(Exception ignored){}
+    }
+   }
+  }catch(Exception ignored){}
+ }
  public ArrayList<Playlist> list(){ArrayList<Playlist> out=new ArrayList<>();for(Playlist p:lists.values())out.add(new Playlist(p.id,p.name,p.tracks));return out;}
  public void replaceAll(List<Playlist> items){lists.clear();for(Playlist p:items)if(p!=null && lists.size()<100)lists.put(p.id,new Playlist(p.id,p.name,p.tracks));persist();}
  public Playlist get(String id){Playlist p=lists.get(id);return p==null?null:new Playlist(p.id,p.name,p.tracks);}

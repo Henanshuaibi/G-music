@@ -74,20 +74,35 @@ public final class CoverArt {
   public Result(Bitmap square,int accentColor){this.square=square;this.accentColor=accentColor;}
  }
 
+ private static final Object COVER_IO_LOCK=new Object();
+ private static final int MAX_COVER_URLS=4000;
+
+ private static void pruneCoverUrlsIfNeeded(SharedPreferences p,SharedPreferences.Editor ed,int incoming){
+  Map<String,?> all=p.getAll();
+  int overflow=all.size()+incoming-MAX_COVER_URLS;
+  if(overflow<=0)return;
+  int toDrop=Math.max(overflow,Math.min(all.size(),500));
+  for(String k:all.keySet()){
+   if(toDrop--<=0)break;
+   ed.remove(k);
+  }
+ }
+
  public static void rememberCoverUrl(Context c,String trackUrl,String picUrl){
   if(c==null || trackUrl==null || trackUrl.isEmpty() || picUrl==null || picUrl.trim().isEmpty())return;
   String clean=normalizeImageUrl(picUrl);
   if(clean.isEmpty())return;
   SharedPreferences p=c.getSharedPreferences(URL_PREFS,0);
-  if(p.getAll().size()>2000)p.edit().clear().apply();
-  p.edit().putString(trackUrl,clean).apply();
+  SharedPreferences.Editor ed=p.edit();
+  pruneCoverUrlsIfNeeded(p,ed,1);
+  ed.putString(trackUrl,clean).apply();
  }
 
  public static void rememberCoverUrls(Context c,Map<String,String> urls){
   if(c==null || urls==null || urls.isEmpty())return;
   SharedPreferences p=c.getSharedPreferences(URL_PREFS,0);
   SharedPreferences.Editor ed=p.edit();
-  if(p.getAll().size()+urls.size()>2200)ed.clear();
+  pruneCoverUrlsIfNeeded(p,ed,urls.size());
   for(Map.Entry<String,String> e:urls.entrySet()){
    String k=e.getKey(),v=normalizeImageUrl(e.getValue());
    if(k!=null && !k.isEmpty() && !v.isEmpty())ed.putString(k,v);
@@ -129,8 +144,11 @@ public final class CoverArt {
   if(hit!=null && hit.square!=null && !hit.square.isRecycled())return hit;
 
   File cacheFile=cacheFileFor(context,track.url);
-  if(cacheFile!=null && cacheFile.isFile() && cacheFile.length()>256){
-   Bitmap b=decodeBounded(cacheFile.getAbsolutePath(),420);
+  if(cacheFile!=null){
+   Bitmap b=null;
+   synchronized(COVER_IO_LOCK){
+    if(cacheFile.isFile() && cacheFile.length()>256)b=decodeBounded(cacheFile.getAbsolutePath(),420);
+   }
    if(b!=null){
     Result r=new Result(b,extractAccentColor(b));
     memCache.put(track.url,r);
@@ -409,16 +427,22 @@ public final class CoverArt {
 
  private static void saveToDisk(Context c,File target,Bitmap bmp){
   if(target==null || bmp==null)return;
-  try{
-   File dir=target.getParentFile();
-   if(dir!=null && dir.isDirectory()){
-    File[] all=dir.listFiles();
-    if(all!=null && all.length>42){
-     Arrays.sort(all,(a,b)->Long.compare(a.lastModified(),b.lastModified()));
-     for(int i=0;i<all.length-30;i++)all[i].delete();
+  synchronized(COVER_IO_LOCK){
+   File tmp=new File(target.getParentFile(),target.getName()+".tmp");
+   try{
+    File dir=target.getParentFile();
+    if(dir!=null && dir.isDirectory()){
+     File[] all=dir.listFiles();
+     if(all!=null && all.length>42){
+      Arrays.sort(all,(a,b)->Long.compare(a.lastModified(),b.lastModified()));
+      for(int i=0;i<all.length-30;i++){
+       if(!all[i].equals(target) && !all[i].equals(tmp))all[i].delete();
+      }
+     }
     }
-   }
-   try(FileOutputStream fos=new FileOutputStream(target)){bmp.compress(Bitmap.CompressFormat.JPEG,86,fos);}
-  }catch(Exception ignored){}
+    try(FileOutputStream fos=new FileOutputStream(tmp)){bmp.compress(Bitmap.CompressFormat.JPEG,86,fos);}
+    if(!tmp.renameTo(target))tmp.delete();
+   }catch(Exception ignored){tmp.delete();}
+  }
  }
 }

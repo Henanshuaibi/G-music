@@ -91,9 +91,21 @@ public final class PlaylistImporter {
 
  // ---- Persistent resolved source cache for auto: tracks ----
 
+ private static final String MANUAL_SOURCE_PREFIX="manual:";
+
  public static String getCachedSource(Context c,String autoUrl){
+  String raw=getRawCachedSource(c,autoUrl);
+  return raw.startsWith(MANUAL_SOURCE_PREFIX)?raw.substring(MANUAL_SOURCE_PREFIX.length()):raw;
+ }
+
+ static String getRawCachedSource(Context c,String autoUrl){
   if(c==null || !isAutoSource(autoUrl))return "";
   return c.getSharedPreferences(CACHE_PREFS,0).getString(autoUrl,"");
+ }
+
+ public static void putManualSource(Context c,String autoUrl,String resolvedUrl){
+  if(c==null || !isAutoSource(autoUrl) || resolvedUrl==null || resolvedUrl.isEmpty())return;
+  putCachedSource(c,autoUrl,MANUAL_SOURCE_PREFIX+resolvedUrl);
  }
 
  public static void putCachedSource(Context c,String autoUrl,String resolvedUrl){
@@ -1333,10 +1345,13 @@ public final class PlaylistImporter {
   ResolvedMedia best=null;
   int bestScore=-1;
   if(!ignoreCache){
-   String cached=getCachedSource(ctx,track.url);
-   if(!cached.isEmpty()){
+   String rawCached=getRawCachedSource(ctx,track.url);
+   if(!rawCached.isEmpty()){
+    boolean isManual=rawCached.startsWith(MANUAL_SOURCE_PREFIX);
+    String cached=isManual?rawCached.substring(MANUAL_SOURCE_PREFIX.length()):rawCached;
     try{
      ResolvedMedia rm=openPlayableUrl(cached);
+     if(isManual)return rm; // Always respect explicit user "换音源" selection regardless of bitrate
      int sc=mediaQualityScore(rm);
      if(sc>=480)return rm; // already high-bitrate (>=175k AAC / >=96k Opus / Dolby / FLAC)
      best=rm;bestScore=sc;

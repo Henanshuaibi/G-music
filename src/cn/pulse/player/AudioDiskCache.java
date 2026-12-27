@@ -22,9 +22,22 @@ public final class AudioDiskCache {
  private static final long MAX_SINGLE_BYTES=48L*1024L*1024L;
  private static final long MIN_VALID_BYTES=4096L;
  private static final Object IO_LOCK=new Object();
- private static final ExecutorService writer=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"pulse-disk-cache");t.setDaemon(true);return t;});
+ private static final Set<String> pinnedFiles=Collections.newSetFromMap(new ConcurrentHashMap<>());
+ private static volatile String lastActiveFile="";
+ private static final ExecutorService writer=new ThreadPoolExecutor(
+  1,1,0L,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(1),
+  r->{Thread t=new Thread(r,"pulse-disk-cache");t.setDaemon(true);return t;},
+  new ThreadPoolExecutor.DiscardOldestPolicy()
+ );
 
  private AudioDiskCache(){}
+
+ public static void pinKey(String key){
+  if(isCacheableKey(key))pinnedFiles.add(hashKey(key)+".aud");
+ }
+ public static void unpinKey(String key){
+  if(isCacheableKey(key))pinnedFiles.remove(hashKey(key)+".aud");
+ }
 
  public static int limitMb(Context c){
   if(c==null)return 256;
@@ -72,9 +85,11 @@ public final class AudioDiskCache {
  static File getFromDir(File dir,String key){
   if(dir==null || !isCacheableKey(key))return null;
   synchronized(IO_LOCK){
-   File f=new File(dir,hashKey(key)+".aud");
+   String name=hashKey(key)+".aud";
+   File f=new File(dir,name);
    if(!f.isFile() || f.length()<MIN_VALID_BYTES)return null;
    f.setLastModified(System.currentTimeMillis());
+   lastActiveFile=name;
    return f;
   }
  }
@@ -88,14 +103,16 @@ public final class AudioDiskCache {
   if(c==null || key==null || key.isEmpty())return;
   final File dir=cacheDir(c);
   synchronized(IO_LOCK){
-   File f=new File(dir,hashKey(key)+".aud");
+   String name=hashKey(key)+".aud";
+   pinnedFiles.remove(name);
+   File f=new File(dir,name);
    if(f.exists())f.delete();
   }
  }
 
  public static void clearAll(Context c){
   if(c==null)return;
-  synchronized(IO_LOCK){clearDir(cacheDir(c));}
+  synchronized(IO_LOCK){pinnedFiles.clear();lastActiveFile="";clearDir(cacheDir(c));}
  }
 
  static void clearDir(File dir){
@@ -165,45 +182,56 @@ public final class AudioDiskCache {
    verified+=expect;
   }
   if(verified!=totalLen)return false;
+  String h=hashKey(key);
+  String dstName=h+".aud";
+  File dst=new File(dir,dstName);
   synchronized(IO_LOCK){
    if(!dir.exists() && !dir.mkdirs())return false;
-   String h=hashKey(key);
-   File dst=new File(dir,h+".aud");
    if(dst.isFile() && dst.length()==totalLen){dst.setLastModified(System.currentTimeMillis());return true;}
-   File tmp=new File(dir,h+".tmp");
-   try(FileOutputStream fos=new FileOutputStream(tmp)){
-    for(long pos=0L;pos<totalLen;pos+=blockSize){
-     byte[] b=blocks.get(pos);
-     int writeLen=(int)Math.min(blockSize,totalLen-pos);
-     fos.write(b,0,writeLen);
-    }
-    fos.getFD().sync();
-   }catch(IOException e){
-    tmp.delete();return false;
+  }
+  // Write and fsync the temp file OUTSIDE IO_LOCK so the UI thread never stalls behind a 48 MB flush.
+  File tmp=new File(dir,h+"."+System.nanoTime()+".tmp");
+  try(FileOutputStream fos=new FileOutputStream(tmp)){
+   for(long pos=0L;pos<totalLen;pos+=blockSize){
+    byte[] b=blocks.get(pos);
+    int writeLen=(int)Math.min(blockSize,totalLen-pos);
+    fos.write(b,0,writeLen);
    }
-   if(dst.exists())dst.delete();
+   fos.getFD().sync();
+  }catch(IOException e){
+   tmp.delete();return false;
+  }
+  synchronized(IO_LOCK){
    if(!tmp.renameTo(dst)){tmp.delete();return false;}
    dst.setLastModified(System.currentTimeMillis());
-   evictToLimit(dir,maxBytes);
+   evictToLimit(dir,maxBytes,dstName);
    return true;
   }
  }
 
- static void evictToLimit(File dir,long maxBytes){
+ static void evictToLimit(File dir,long maxBytes){evictToLimit(dir,maxBytes,"");}
+ static void evictToLimit(File dir,long maxBytes,String justCommittedName){
   if(dir==null || !dir.isDirectory())return;
   File[] all=dir.listFiles();
   if(all==null || all.length==0)return;
   ArrayList<File> auds=new ArrayList<>();
   long total=0L;
+  long now=System.currentTimeMillis();
   for(File f:all){
    if(!f.isFile())continue;
-   if(f.getName().endsWith(".tmp")){f.delete();continue;}
+   if(f.getName().endsWith(".tmp")){
+    if(now-f.lastModified()>60_000L)f.delete();
+    continue;
+   }
    if(f.getName().endsWith(".aud")){auds.add(f);total+=f.length();}
   }
   if(total<=maxBytes)return;
   Collections.sort(auds,(a,b)->Long.compare(a.lastModified(),b.lastModified()));
+  String active=lastActiveFile;
   for(File f:auds){
    if(total<=maxBytes)break;
+   String n=f.getName();
+   if(n.equals(justCommittedName) || n.equals(active) || pinnedFiles.contains(n))continue;
    long len=f.length();
    if(f.delete())total-=len;
   }

@@ -827,7 +827,8 @@ final class HiResPlayer implements AudioPlayer {
      if(hqMode==HqUpsamplerEngine.MODE_SINC_1024)wantRate=HqUpsamplerEngine.preferredSincRate(inRate,false);
      else if(osMode>0)wantRate=UsbDacDriver.desiredOutputRate(inRate,osMode);
     }
-    if(!sessionAaudioDisabled && UsbExclusive.aaudioExclusive(app) && !btOutputActive && !bpTrack){
+    boolean usbOutNow=(usbTarget!=null && usbTarget.device!=null && UsbExclusive.isUsb(usbTarget.device.getType())) || UsbExclusive.hasUsbOutput((AudioManager)app.getSystemService(Context.AUDIO_SERVICE));
+    if(!sessionAaudioDisabled && UsbExclusive.aaudioExclusive(app) && !btOutputActive && !bpTrack && !usbOutNow){
      int devId=(usbTarget!=null && usbTarget.device!=null)?usbTarget.device.getId():0;
      builtAa=AAudioOutput.open(wantRate,outCh,devId);
      if(builtAa==null && wantRate!=inRate)builtAa=AAudioOutput.open(inRate,outCh,devId);
@@ -1528,7 +1529,8 @@ final class HiResPlayer implements AudioPlayer {
      if(hqMode==HqUpsamplerEngine.MODE_SINC_1024)wantRate=HqUpsamplerEngine.preferredSincRate(inRate,false);
      else if(osMode>0)wantRate=UsbDacDriver.desiredOutputRate(inRate,osMode);
     }
-    if(!sessionAaudioDisabled && UsbExclusive.aaudioExclusive(app) && !btOutputActive && !bpTrack){
+    boolean usbOutNow=(usbTarget!=null && usbTarget.device!=null && UsbExclusive.isUsb(usbTarget.device.getType())) || UsbExclusive.hasUsbOutput((AudioManager)app.getSystemService(Context.AUDIO_SERVICE));
+    if(!sessionAaudioDisabled && UsbExclusive.aaudioExclusive(app) && !btOutputActive && !bpTrack && !usbOutNow){
      int devId=(usbTarget!=null && usbTarget.device!=null)?usbTarget.device.getId():0;
      builtAa=AAudioOutput.open(wantRate,outCh,devId);
      if(builtAa==null && wantRate!=inRate)builtAa=AAudioOutput.open(inRate,outCh,devId);

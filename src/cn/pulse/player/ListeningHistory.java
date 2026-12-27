@@ -6,7 +6,25 @@ public final class ListeningHistory {
  public interface Storage {String read();void write(String text);}
  public static final class Entry {public final PlayerService.Track track;public long millis,last;public int plays;Entry(PlayerService.Track t,long ms,int n,long at){track=t;millis=ms;plays=n;last=at;}}
  private final Storage storage;private final LinkedHashMap<String,Entry> rows=new LinkedHashMap<>();
- public ListeningHistory(Storage s){storage=s;try{for(Entry e:decode(new JSONArray(s.read())))rows.put(e.track.url,e);}catch(Exception ignored){}}
+ public ListeningHistory(Storage s){
+  storage=s;
+  try{
+   JSONArray arr=new JSONArray(s.read());
+   try{for(Entry e:decode(arr))rows.put(e.track.url,e);}
+   catch(Exception strictErr){
+    for(int i=0;i<arr.length() && rows.size()<300;i++){
+     try{
+      JSONObject o=arr.getJSONObject(i);JSONObject r=o.getJSONObject("track");String u=r.getString("url");
+      if(!LibraryBackup.validSource(u) || rows.containsKey(u))continue;
+      PlayerService.Track t=new PlayerService.Track(r.getString("title"),r.getString("artist"),u,Math.max(0,r.optInt("duration",0)));
+      long ms=Math.max(0,Math.min(315360000000L,o.optLong("millis",0))),last=Math.max(0,o.optLong("last",0));
+      int n=Math.max(0,Math.min(1000000,o.optInt("plays",0)));
+      rows.put(u,new Entry(t,ms,n,last));
+     }catch(Exception ignored){}
+    }
+   }
+  }catch(Exception ignored){}
+ }
  public ArrayList<Entry> ranked(long now){ArrayList<Entry> out=new ArrayList<>();for(Entry e:rows.values())if(e.plays>0)out.add(new Entry(e.track,e.millis,e.plays,e.last));out.sort((a,b)->Double.compare(score(b,now),score(a,now)));return out;}
  private static double score(Entry e,long now){double age=Math.max(0,now-e.last)/86400000.0;return (Math.log1p(e.plays)*3+Math.log1p(e.millis/60000.0))/(1+age/14);}
  public void record(PlayerService.Track t,long delta,boolean qualified,long at){if(t==null || delta<=0)return;Entry old=rows.remove(t.url);rows.put(t.url,new Entry(t,Math.min(315360000000L,(old==null?0:old.millis)+delta),Math.min(1000000,(old==null?0:old.plays)+(qualified?1:0)),Math.max(0,at)));while(rows.size()>300)rows.remove(rows.keySet().iterator().next());persist();}

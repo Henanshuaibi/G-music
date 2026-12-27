@@ -49,6 +49,7 @@ final class EarCalibrationUi {
   private volatile float targetAmp=0.0f;
   private volatile int channelMode=0; // 0=both, 1=left, 2=right
   private Thread thread;
+  private volatile AudioTrack activeTrack;
 
   synchronized void start(){
    if(running)return;
@@ -65,10 +66,11 @@ final class EarCalibrationUi {
       .setBufferSizeInBytes(bufBytes)
       .setTransferMode(AudioTrack.MODE_STREAM)
       .build();
+     activeTrack=tr;
      tr.play();
      short[] pcm=new short[1024];
      double phase=0.0,curFreq=targetFreq,curAmp=0.0;
-     while(running){
+     while(running && !Thread.currentThread().isInterrupted()){
       double tf=targetFreq;
       double ta=targetAmp;
       int cm=channelMode;
@@ -82,13 +84,16 @@ final class EarCalibrationUi {
        pcm[i]=(cm==2)?0:v;
        pcm[i+1]=(cm==1)?0:v;
       }
-      tr.write(pcm,0,pcm.length);
+      int w=tr.write(pcm,0,pcm.length);
+      if(w<0)break;
      }
     }catch(Throwable ignored){
     }finally{
-     if(tr!=null){try{tr.stop();}catch(Throwable ignored){}try{tr.release();}catch(Throwable ignored){}}
+     if(activeTrack==tr)activeTrack=null;
+     if(tr!=null){try{tr.pause();tr.flush();tr.stop();}catch(Throwable ignored){}try{tr.release();}catch(Throwable ignored){}}
     }
    },"gmusic-ear-cal");
+   thread.setDaemon(true);
    thread.start();
   }
 
@@ -102,15 +107,22 @@ final class EarCalibrationUi {
   synchronized void stop(){
    running=false;
    targetAmp=0.0f;
-   if(thread!=null){try{thread.join(250);}catch(InterruptedException ignored){}thread=null;}
+   AudioTrack tr=activeTrack;
+   if(tr!=null){try{tr.pause();tr.flush();tr.stop();}catch(Throwable ignored){}}
+   Thread t=thread;
+   thread=null;
+   if(t!=null){t.interrupt();try{t.join(250);}catch(InterruptedException ignored){}}
   }
  }
 
  static void show(MainActivity act,PlayerService service,Runnable onApplied){
+  if(act==null || act.isFinishing() || act.isDestroyed())return;
   final boolean wasPlaying=(service!=null && service.playing());
-  if(wasPlaying)service.pause();
+  if(service!=null)service.releaseUacForCalibration();
 
   final ToneGen gen=new ToneGen();
+  final Runnable pauseCleanup=gen::stop;
+  act.registerPauseCleanup(pauseCleanup);
   final int[] peak1Hz={7600};
   final int[] peak1CutTenths={35}; // -3.5 dB
   final boolean[] usePeak2={false};
@@ -271,7 +283,7 @@ final class EarCalibrationUi {
    })
    .setNegativeButton("取消",(d,w)->{gen.stop();if(wasPlaying && service!=null)service.resume();})
    .create();
-  dlg.setOnDismissListener(d->gen.stop());
+  dlg.setOnDismissListener(d->{act.unregisterPauseCleanup(pauseCleanup);gen.stop();});
   act.showStyled(dlg);
  }
 }

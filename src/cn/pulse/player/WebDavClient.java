@@ -1,7 +1,7 @@
 package cn.pulse.player;
 import android.content.*;
 import org.w3c.dom.*;
-import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.*;
 import javax.xml.parsers.*;
 import java.io.*;
 import java.net.*;
@@ -69,19 +69,60 @@ public final class WebDavClient {
  public static Config load(Context c){
   if(c==null)return new Config("","","");
   SharedPreferences p=c.getSharedPreferences("webdav",0);
-  return new Config(p.getString("baseUrl",""),p.getString("user",""),p.getString("pass",""));
+  String rawPass=p.getString("pass","");
+  String pass="";
+  if(rawPass!=null && !rawPass.isEmpty()){
+   if(rawPass.startsWith("ks1:")){
+    pass=CloudAccount.decryptLocalSecret(rawPass);
+   }else{
+    pass=rawPass;
+    String migrated=CloudAccount.encryptLocalSecret(rawPass);
+    if(migrated!=null && migrated.startsWith("ks1:")){
+     p.edit().putString("pass",migrated).apply();
+    }
+   }
+  }
+  return new Config(p.getString("baseUrl",""),p.getString("user",""),pass);
  }
 
  public static void save(Context c,Config cfg){
   if(c==null || cfg==null)return;
+  String storedPass=(cfg.pass==null || cfg.pass.isEmpty())?"":CloudAccount.encryptLocalSecretStrict(cfg.pass);
   c.getSharedPreferences("webdav",0).edit()
    .putString("baseUrl",cfg.baseUrl)
    .putString("user",cfg.user)
-   .putString("pass",cfg.pass)
+   .putString("pass",storedPass)
    .apply();
  }
 
- /** Returns Basic Auth headers if the target track URL belongs to the configured WebDAV server origin. */
+ static int effectivePort(URI u){
+  if(u==null)return -1;
+  int p=u.getPort();
+  if(p>0)return p;
+  String s=u.getScheme();
+  if("https".equalsIgnoreCase(s))return 443;
+  if("http".equalsIgnoreCase(s))return 80;
+  return -1;
+ }
+
+ static boolean sameOrigin(URI a,URI b){
+  if(a==null || b==null)return false;
+  String sa=a.getScheme(),sb=b.getScheme();
+  String ha=a.getHost(),hb=b.getHost();
+  if(sa==null || sb==null || ha==null || hb==null)return false;
+  return sa.equalsIgnoreCase(sb) && ha.equalsIgnoreCase(hb) && effectivePort(a)==effectivePort(b);
+ }
+
+ private static URI toAsciiUri(String raw)throws IOException{
+  try{
+   URI u=URI.create(raw);
+   return URI.create(u.toASCIIString());
+  }catch(Exception e){
+   throw new IOException("WebDAV 地址无效："+raw,e);
+  }
+ }
+
+ /** Returns Basic Auth headers if the target track URL belongs to the configured WebDAV server origin (matching scheme, host, and effective port). */
  public static Map<String,String> authHeadersForUrl(Context c,String url){
   if(c==null || url==null || url.isEmpty())return Collections.emptyMap();
   Config cfg=load(c);
@@ -89,9 +130,9 @@ public final class WebDavClient {
   String auth=cfg.basicAuthHeader();
   if(auth.isEmpty())return Collections.emptyMap();
   try{
-   URI base=URI.create(cfg.baseUrl);
-   URI target=URI.create(url);
-   if(base.getHost()!=null && base.getHost().equalsIgnoreCase(target.getHost()) && base.getPort()==target.getPort()){
+   URI base=URI.create(URI.create(cfg.baseUrl).toASCIIString());
+   URI target=URI.create(URI.create(url).toASCIIString());
+   if(sameOrigin(base,target)){
     HashMap<String,String> h=new HashMap<>();
     h.put("Authorization",auth);
     return h;
@@ -104,13 +145,16 @@ public final class WebDavClient {
  public static ArrayList<Entry> list(Config cfg,String dirUrl)throws IOException{
   String targetUrl=(dirUrl==null || dirUrl.isEmpty())?cfg.baseUrl:dirUrl;
   if(!targetUrl.endsWith("/"))targetUrl+="/";
+  URI originUri=toAsciiUri(cfg.baseUrl);
+  boolean originTls="https".equalsIgnoreCase(originUri.getScheme());
   byte[] body="<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/><d:getcontentlength/><d:displayname/></d:prop></d:propfind>".getBytes(StandardCharsets.UTF_8);
   String auth=cfg.basicAuthHeader();
 
   for(int hop=0;hop<5;hop++){
-   URI uri=URI.create(targetUrl);
+   URI uri=toAsciiUri(targetUrl);
    String scheme=uri.getScheme()==null?"http":uri.getScheme().toLowerCase(Locale.ROOT);
    boolean tls="https".equals(scheme);
+   if(originTls && !tls)throw new IOException("已阻止 WebDAV HTTPS 降级为明文 HTTP");
    String host=uri.getHost();
    if(host==null || host.isEmpty())throw new IOException("WebDAV 地址无效："+targetUrl);
    int port=uri.getPort()>0?uri.getPort():(tls?443:80);
@@ -118,26 +162,36 @@ public final class WebDavClient {
    if(path==null || path.isEmpty())path="/";
    if(uri.getRawQuery()!=null && !uri.getRawQuery().isEmpty())path+="?"+uri.getRawQuery();
    String hostHdr=(uri.getPort()>0 && uri.getPort()!=(tls?443:80))?(host+":"+port):host;
+   boolean sendAuth=!auth.isEmpty() && sameOrigin(originUri,uri);
 
+   Socket plain=new Socket();
    Socket sock=null;
    try{
-    Socket plain=new Socket();
     plain.connect(new InetSocketAddress(host,port),10000);
     if(tls){
      SSLSocketFactory sf=(SSLSocketFactory)SSLSocketFactory.getDefault();
-     sock=sf.createSocket(plain,host,port,true);
+     SSLSocket ssl=(SSLSocket)sf.createSocket(plain,host,port,true);
+     sock=ssl;
+     SSLParameters sp=ssl.getSSLParameters();
+     sp.setEndpointIdentificationAlgorithm("HTTPS");
+     ssl.setSSLParameters(sp);
+     ssl.setSoTimeout(15000);
+     ssl.startHandshake();
+     if(!HttpsURLConnection.getDefaultHostnameVerifier().verify(host,ssl.getSession())){
+      throw new SSLPeerUnverifiedException("WebDAV TLS 证书主机名不匹配："+host);
+     }
     }else{
      sock=plain;
+     sock.setSoTimeout(15000);
     }
-    sock.setSoTimeout(15000);
     StringBuilder req=new StringBuilder();
     req.append("PROPFIND ").append(path).append(" HTTP/1.1\r\n");
     req.append("Host: ").append(hostHdr).append("\r\n");
-    req.append("User-Agent: G-music/1.50\r\n");
+    req.append("User-Agent: G-music/2.12\r\n");
     req.append("Depth: 1\r\n");
     req.append("Content-Type: application/xml; charset=utf-8\r\n");
     req.append("Content-Length: ").append(body.length).append("\r\n");
-    if(!auth.isEmpty())req.append("Authorization: ").append(auth).append("\r\n");
+    if(sendAuth)req.append("Authorization: ").append(auth).append("\r\n");
     req.append("Connection: close\r\n\r\n");
     OutputStream os=sock.getOutputStream();
     os.write(req.toString().getBytes(StandardCharsets.US_ASCII));
@@ -156,7 +210,11 @@ public final class WebDavClient {
     }
     if(code==301 || code==302 || code==303 || code==307 || code==308){
      String loc=hdrs.get("location");
-     if(loc!=null && !loc.isEmpty()){targetUrl=resolveHref(uri,loc).toASCIIString();continue;}
+     if(loc!=null && !loc.isEmpty()){
+      URI next=resolveHref(uri,loc);
+      if(tls && !"https".equalsIgnoreCase(next.getScheme()))throw new IOException("已拦截不安全的 HTTPS→HTTP 重定向降级");
+      targetUrl=next.toASCIIString();continue;
+     }
     }
     if(code==401 || code==403)throw new IOException("WebDAV 认证失败（HTTP "+code+"），请检查账号密码");
     if(code<200 || code>=300)throw new IOException("WebDAV 响应异常（HTTP "+code+"）");
@@ -165,9 +223,10 @@ public final class WebDavClient {
     long cl=-1L;
     try{String cls=hdrs.get("content-length");if(cls!=null)cl=Long.parseLong(cls);}catch(Exception ignored){}
     byte[] xmlBytes=chunked?readChunked(bis):readBody(bis,cl);
-    return parsePropfindXml(new ByteArrayInputStream(xmlBytes),targetUrl);
+    return parsePropfindXml(new ByteArrayInputStream(xmlBytes),uri.toASCIIString());
    }finally{
-    if(sock!=null)try{sock.close();}catch(Exception ignored){}
+    if(sock!=null){try{sock.close();}catch(Exception ignored){}}
+    else{try{plain.close();}catch(Exception ignored){}}
    }
   }
   throw new IOException("WebDAV 重定向次数过多");
@@ -195,7 +254,10 @@ public final class WebDavClient {
   try{return Integer.parseInt(parts[1]);}catch(Exception e){return 0;}
  }
 
+ private static final int MAX_DAV_RESPONSE_BYTES=4_194_304;
+
  private static byte[] readBody(InputStream in,long contentLength)throws IOException{
+  if(contentLength>MAX_DAV_RESPONSE_BYTES)throw new IOException("WebDAV 目录响应过大");
   ByteArrayOutputStream bos=new ByteArrayOutputStream(contentLength>0?(int)Math.min(contentLength,2_097_152L):8192);
   byte[] buf=new byte[8192];
   long rem=contentLength;
@@ -204,14 +266,14 @@ public final class WebDavClient {
    if(want==0)break;
    int n=in.read(buf,0,want);
    if(n<=0)break;
+   if(bos.size()+n>MAX_DAV_RESPONSE_BYTES)throw new IOException("WebDAV 目录响应过大");
    bos.write(buf,0,n);
    if(rem>=0)rem-=n;
-   if(bos.size()>4_194_304)break;
   }
   return bos.toByteArray();
  }
 
- private static byte[] readChunked(InputStream in)throws IOException{
+ static byte[] readChunked(InputStream in)throws IOException{
   ByteArrayOutputStream bos=new ByteArrayOutputStream(8192);
   byte[] buf=new byte[8192];
   while(true){
@@ -220,17 +282,18 @@ public final class WebDavClient {
    int semi=szLine.indexOf(';');
    String hex=(semi>=0?szLine.substring(0,semi):szLine).trim();
    if(hex.isEmpty())continue;
-   int chunkSz;
-   try{chunkSz=Integer.parseInt(hex,16);}catch(NumberFormatException e){break;}
-   if(chunkSz<=0)break;
-   int rem=chunkSz;
-   while(rem>0){
-    int n=in.read(buf,0,Math.min(buf.length,rem));
+   long chunkSz;
+   try{chunkSz=Long.parseLong(hex,16);}catch(NumberFormatException e){break;}
+   if(chunkSz<=0L)break;
+   if(chunkSz>MAX_DAV_RESPONSE_BYTES || bos.size()+chunkSz>MAX_DAV_RESPONSE_BYTES)throw new IOException("WebDAV 目录响应过大");
+   long rem=chunkSz;
+   while(rem>0L){
+    int n=in.read(buf,0,(int)Math.min(buf.length,rem));
     if(n<=0)break;
+    if(bos.size()+n>MAX_DAV_RESPONSE_BYTES)throw new IOException("WebDAV 目录响应过大");
     bos.write(buf,0,n);rem-=n;
    }
    readHeaderLine(in); // consume trailing CRLF after chunk
-   if(bos.size()>4_194_304)break;
   }
   return bos.toByteArray();
  }
@@ -238,7 +301,7 @@ public final class WebDavClient {
  /** Pure RFC 4918 PROPFIND XML parser (namespace-agnostic standard DOM, works on Android + JVM). */
  static ArrayList<Entry> parsePropfindXml(InputStream xmlStream,String requestDirUrl)throws IOException{
   ArrayList<Entry> out=new ArrayList<>();
-  URI baseUri=URI.create(requestDirUrl);
+  URI baseUri=toAsciiUri(requestDirUrl);
   String normSelfPath=normalizePath(baseUri.getRawPath());
   try{
    DocumentBuilderFactory dbf=DocumentBuilderFactory.newInstance();
@@ -255,6 +318,7 @@ public final class WebDavClient {
     String href=firstDescendantText(el,"href").trim();
     if(href.isEmpty())continue;
     URI resolved=resolveHref(baseUri,href);
+    if(!sameOrigin(baseUri,resolved))continue;
     String resPath=normalizePath(resolved.getRawPath());
     if(resPath.equals(normSelfPath))continue;
     boolean isDir=hasDescendant(el,"collection");

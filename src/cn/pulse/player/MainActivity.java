@@ -38,6 +38,8 @@ public class MainActivity extends Activity {
  private ArrayList<MusicRecommendations.Suggestion> lastRecSongs;
  private int lastRecBatch=1;private boolean lastRecOnline=true;
  private final Handler handler=new Handler(Looper.getMainLooper());
+ private final Set<Dialog> activeDialogs=Collections.newSetFromMap(new IdentityHashMap<>());
+ private final Set<Runnable> pauseCleanups=Collections.newSetFromMap(new IdentityHashMap<>());
  private final UiStyle.VolumeHud volumeHud=new UiStyle.VolumeHud(this,handler);
  private final ExecutorService network=Executors.newSingleThreadExecutor();
  private final ExecutorService themes=Executors.newSingleThreadExecutor();
@@ -76,7 +78,18 @@ public class MainActivity extends Activity {
   }
   b.setOnClickListener(v->r.run());return b;
  }
- void showStyled(AlertDialog d){UiStyle.styleDialog(this,d,lastUiAccent!=0?lastUiAccent:0xffeeeeee);}
+ void registerPauseCleanup(Runnable r){if(r!=null)pauseCleanups.add(r);}
+ void unregisterPauseCleanup(Runnable r){if(r!=null)pauseCleanups.remove(r);}
+ void trackDialog(Dialog d){
+  if(d==null)return;
+  activeDialogs.removeIf(x->x==null || !x.isShowing());
+  activeDialogs.add(d);
+ }
+ void showStyled(AlertDialog d){
+  if(d==null || isFinishing() || isDestroyed())return;
+  trackDialog(d);
+  UiStyle.styleDialog(this,d,lastUiAccent!=0?lastUiAccent:0xffeeeeee);
+ }
  EditText styledInput(String hint){EditText et=new EditText(this);et.setSingleLine(true);et.setHint(hint);UiStyle.styleInput(this,et);return et;}
  LinearLayout.LayoutParams inputMarginLp(){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(6);return lp;}
  private LinearLayout inputBox(View v){LinearLayout b=new LinearLayout(this);b.setOrientation(LinearLayout.VERTICAL);b.setPadding(dp(18),dp(8),dp(18),dp(4));b.addView(v,new LinearLayout.LayoutParams(-1,-2));return b;}
@@ -91,7 +104,12 @@ public class MainActivity extends Activity {
  }
  ProgressDialog showProgress(String msg,boolean cancelable){
   dismissProgress(activeProgress);
-  ProgressDialog pd=new ProgressDialog(this);pd.setMessage(msg);pd.setCancelable(cancelable);pd.show();activeProgress=pd;return pd;
+  ProgressDialog pd=new ProgressDialog(this);pd.setMessage(msg);pd.setCancelable(cancelable);
+  if(!isFinishing() && !isDestroyed()){
+   trackDialog(pd);
+   try{pd.show();}catch(WindowManager.BadTokenException ignored){}
+  }
+  activeProgress=pd;return pd;
  }
  void dismissProgress(ProgressDialog pd){
   if(pd!=null && pd.isShowing())try{pd.dismiss();}catch(Exception ignored){}
@@ -111,14 +129,15 @@ public class MainActivity extends Activity {
   startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),14);
  }
  void requestBluetoothInspectPermission(Runnable onDone){
-  pendingBtRefresh=onDone;
   if(Build.VERSION.SDK_INT>=31 && checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+   pendingBtRefresh=onDone;
    requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT},21);
    return;
   }
+  pendingBtRefresh=null;
   if(service!=null)service.refreshBluetoothCodec();
   else BluetoothInspector.refresh();
-  if(onDone!=null)onDone.run();
+  if(onDone!=null && !isFinishing() && !isDestroyed())onDone.run();
  }
  void openWebDavBrowser(){
   WebDavBrowserUi.show(this,service,network,handler);
@@ -228,7 +247,7 @@ public class MainActivity extends Activity {
   else if(saved!=null && saved.getBoolean("coverAdjusting"))root.post(this::showCoverSettings);
   if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},11);
  }
- public void onRequestPermissionsResult(int request,String[] p,int[] results){super.onRequestPermissionsResult(request,p,results);if(request==12){PlayerService.Track track=pendingDownload;pendingDownload=null;if(results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED && track!=null)TrackDownloads.start(this,track);else toast("未获得保存权限，下载未开始");}else if(request==21){Runnable cb=pendingBtRefresh;pendingBtRefresh=null;if(results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED){if(service!=null)service.refreshBluetoothCodec();else{BluetoothInspector.attach(this);BluetoothInspector.refresh();}handler.postDelayed(()->{if(service!=null)service.refreshBluetoothCodec();if(cb!=null)cb.run();},450L);toast("已开启蓝牙真实编码监测");}else toast("未授予蓝牙连接权限，暂无法读取 LDAC/LHDC 实时码率");}refresh();}
+ public void onRequestPermissionsResult(int request,String[] p,int[] results){super.onRequestPermissionsResult(request,p,results);if(request==12){PlayerService.Track track=pendingDownload;pendingDownload=null;if(results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED && track!=null)TrackDownloads.start(this,track);else toast("未获得保存权限，下载未开始");}else if(request==21){Runnable cb=pendingBtRefresh;pendingBtRefresh=null;if(results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED){if(service!=null)service.refreshBluetoothCodec();else{BluetoothInspector.attach(this);BluetoothInspector.refresh();}handler.postDelayed(()->{if(isFinishing() || isDestroyed())return;if(service!=null)service.refreshBluetoothCodec();if(cb!=null)cb.run();},450L);toast("已开启蓝牙真实编码监测");}else toast("未授予蓝牙连接权限，暂无法读取 LDAC/LHDC 实时码率");}refresh();}
  boolean batteryRestricted(){
   PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
   return pm!=null && !pm.isIgnoringBatteryOptimizations(getPackageName());
@@ -274,6 +293,7 @@ public class MainActivity extends Activity {
  }
  private void accountDialog(Runnable afterSync){CloudSyncUi.showAccountDialog(this,service,network,handler,afterSync);}
  private void lyricsDialog(){
+  if(isFinishing() || isDestroyed())return;
   if(service==null || service.current()==null){toast("请先播放或选择一首歌曲");return;}
   final PlayerService.Track track=service.current();
   LrcLyrics lrc=service.lyrics();
@@ -344,7 +364,7 @@ public class MainActivity extends Activity {
    PlayerService.Track nowCur=service.current();
    if(nowCur==null || !track.url.equals(nowCur.url)){
     if(holderDlg[0]!=null && holderDlg[0].isShowing())holderDlg[0].dismiss();
-    if(nowCur!=null)handler.post(this::lyricsDialog);
+    if(nowCur!=null && resumed && !isFinishing() && !isDestroyed())handler.post(this::lyricsDialog);
     return;
    }
    int nowIdx=lrc.activeIndex(Math.max(0,service.position()+service.lyricShiftMs()));
@@ -865,8 +885,8 @@ public class MainActivity extends Activity {
   return super.onKeyDown(keyCode,event);
  }
  protected void onResume(){super.onResume();pulse.reloadVisualSettings();if(visualSettingsOpen()){visualSettings=VisualSettings.load(this);syncVisualSliders();}if(coverSettingsOpen()){coverSettings=CoverArt.Settings.load(this);syncCoverControls();}resumed=true;if(service!=null){service.addListener(playerChanged);service.autoSyncCloudIfDue();service.syncFloatingLyrics();}refresh();}
- protected void onPause(){flushVisualSettings();if(service!=null)save();resumed=false;volumeHud.clear();handler.removeCallbacks(tick);if(service!=null)service.removeListener(playerChanged);pulse.release();super.onPause();}
- protected void onDestroy(){backdropGen++;if(pendingBlurTask!=null)handler.removeCallbacks(pendingBlurTask);blurPool.shutdownNow();if(recommendationCanceled!=null)recommendationCanceled.set(true);dismissProgress(recommendationProgress);dismissProgress(activeProgress);flushVisualSettings();resumed=false;volumeHud.clear();handler.removeCallbacks(tick);if(service!=null)service.removeListener(playerChanged);pulse.release();cancelSongImport();imports.shutdownNow();if(themeInputDialog!=null)themeInputDialog.dismiss();if(service!=null)save();if(bound)unbindService(connection);network.shutdownNow();themes.shutdownNow();super.onDestroy();}
+ protected void onPause(){for(Runnable r:new ArrayList<>(pauseCleanups))try{r.run();}catch(Throwable ignored){}flushVisualSettings();if(service!=null)save();resumed=false;volumeHud.clear();handler.removeCallbacks(tick);if(service!=null)service.removeListener(playerChanged);pulse.release();super.onPause();}
+ protected void onDestroy(){backdropGen++;if(pendingBlurTask!=null)handler.removeCallbacks(pendingBlurTask);blurPool.shutdownNow();for(Runnable r:new ArrayList<>(pauseCleanups))try{r.run();}catch(Throwable ignored){}pauseCleanups.clear();pendingIrRefresh=pendingAutoEqRefresh=pendingSofaRefresh=pendingBtRefresh=null;if(recommendationCanceled!=null)recommendationCanceled.set(true);dismissProgress(recommendationProgress);dismissProgress(activeProgress);for(Dialog d:new ArrayList<>(activeDialogs)){if(d!=null && d.isShowing())try{d.dismiss();}catch(Exception ignored){}}activeDialogs.clear();flushVisualSettings();resumed=false;volumeHud.clear();handler.removeCallbacks(tick);if(service!=null)service.removeListener(playerChanged);pulse.release();cancelSongImport();imports.shutdownNow();if(themeInputDialog!=null)try{themeInputDialog.dismiss();}catch(Exception ignored){}if(service!=null)save();if(bound)unbindService(connection);network.shutdownNow();themes.shutdownNow();super.onDestroy();}
 
  void refresh(){
   handler.removeCallbacks(tick);if(batteryRow!=null)batteryRow.setVisibility(batteryRestricted()?View.VISIBLE:View.GONE);
@@ -950,11 +970,12 @@ public class MainActivity extends Activity {
   i.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"audio/*","application/octet-stream","application/x-flac"});
   startActivityForResult(i,1);
  }
- protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==12){if(result==RESULT_OK && data!=null && data.getData()!=null)importCustomIrUri(data.getData());return;}if(req==13){if(result==RESULT_OK && data!=null && data.getData()!=null)importAutoEqUri(data.getData());return;}if(req==14){if(result==RESULT_OK && data!=null && data.getData()!=null)importSofaUri(data.getData());return;}if(req==4 || req==5){if(result==RESULT_OK && data!=null && data.getData()!=null){if(req==4)exportBackup(data.getData());else importBackup(data.getData());}return;}if(req!=1 || result!=RESULT_OK || data==null)return;
+ protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==12){if(result==RESULT_OK && data!=null && data.getData()!=null)importCustomIrUri(data.getData());else pendingIrRefresh=null;return;}if(req==13){if(result==RESULT_OK && data!=null && data.getData()!=null)importAutoEqUri(data.getData());else pendingAutoEqRefresh=null;return;}if(req==14){if(result==RESULT_OK && data!=null && data.getData()!=null)importSofaUri(data.getData());else pendingSofaRefresh=null;return;}if(req==4 || req==5){if(result==RESULT_OK && data!=null && data.getData()!=null){if(req==4)exportBackup(data.getData());else importBackup(data.getData());}return;}if(req!=1 || result!=RESULT_OK || data==null)return;
   ArrayList<String> sources=new ArrayList<>();if(data.getClipData()!=null){for(int i=0;i<data.getClipData().getItemCount();i++){Uri uri=data.getClipData().getItemAt(i).getUri();if(uri!=null)sources.add(uri.toString());}}else if(data.getData()!=null)sources.add(data.getData().toString());
   if(service==null){pendingImport=sources;toast("正在连接播放器，随后开始导入");}else startSongImport(sources);
  }
  private void importSofaUri(Uri uri){
+  final Runnable cb=pendingSofaRefresh;pendingSofaRefresh=null;
   imports.execute(()->{
    String name="";
    try(android.database.Cursor cur=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
@@ -965,17 +986,19 @@ public class MainActivity extends Activity {
     UsbExclusive.setHrtfMode(this,HrtfEngine.MODE_CUSTOM_SOFA);
     handler.post(()->{
      if(service!=null)service.refreshDsp();
-     if(pendingSofaRefresh!=null)pendingSofaRefresh.run();
+     if(isFinishing() || isDestroyed())return;
+     if(cb!=null)cb.run();
      refresh();
      toast("已导入个人 .sofa 头模："+t.name+"（"+t.count()+" 个方位角 · "+t.irLen+" 阶）");
     });
    }catch(Exception e){
     String msg=e.getMessage()==null?"SOFA 文件解析失败":e.getMessage();
-    handler.post(()->toast("SOFA 导入失败："+msg));
+    handler.post(()->{if(!isFinishing() && !isDestroyed())toast("SOFA 导入失败："+msg);});
    }
   });
  }
  private void importAutoEqUri(Uri uri){
+  final Runnable cb=pendingAutoEqRefresh;pendingAutoEqRefresh=null;
   imports.execute(()->{
    String name="";
    try(android.database.Cursor cur=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
@@ -995,17 +1018,19 @@ public class MainActivity extends Activity {
     ParametricEq.save(this,parsed);
     handler.post(()->{
      if(service!=null)service.refreshDsp();
-     if(pendingAutoEqRefresh!=null)pendingAutoEqRefresh.run();
+     if(isFinishing() || isDestroyed())return;
+     if(cb!=null)cb.run();
      refresh();
      toast("已导入并实时应用 "+parsed.bands.size()+" 段 AutoEQ："+parsed.name);
     });
    }catch(Exception e){
     String msg=e.getMessage()==null?"AutoEQ 文件读取失败":e.getMessage();
-    handler.post(()->toast("PEQ 导入失败："+msg));
+    handler.post(()->{if(!isFinishing() && !isDestroyed())toast("PEQ 导入失败："+msg);});
    }
   });
  }
  private void importCustomIrUri(Uri uri){
+  final Runnable cb=pendingIrRefresh;pendingIrRefresh=null;
   imports.execute(()->{
    String name="";
    try(android.database.Cursor cur=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
@@ -1016,13 +1041,14 @@ public class MainActivity extends Activity {
     HiFiDsp.save(this,HiFiDsp.load(this).withConvolver(Convolver.PRESET_CUSTOM_IRS));
     handler.post(()->{
      if(service!=null)service.refreshDsp();
-     if(pendingIrRefresh!=null)pendingIrRefresh.run();
+     if(isFinishing() || isDestroyed())return;
+     if(cb!=null)cb.run();
      refresh();
      toast("已导入并激活外部脉冲："+label);
     });
    }catch(Exception e){
     String msg=e.getMessage()==null?"脉冲文件解析失败":e.getMessage();
-    handler.post(()->toast("脉冲导入失败："+msg));
+    handler.post(()->{if(!isFinishing() && !isDestroyed())toast("脉冲导入失败："+msg);});
    }
   });
  }
@@ -1245,9 +1271,16 @@ public class MainActivity extends Activity {
    .setNeutralButton("换一批",(d,w)->{if(online)recommendations(batch+1);else localRecommendations(batch+1);})
    .setNegativeButton("关闭",null).create();
   holder[0]=dialog;
-  final Runnable liveSync=adapter::notifyDataSetChanged;
-  if(service!=null)service.addListener(liveSync);
-  dialog.setOnDismissListener(d->{if(service!=null)service.removeListener(liveSync);});
+  final Runnable[] liveSyncRef=new Runnable[1];
+  liveSyncRef[0]=()->{
+   if(isFinishing() || isDestroyed() || !dialog.isShowing()){
+    if(service!=null)service.removeListener(liveSyncRef[0]);
+    return;
+   }
+   adapter.notifyDataSetChanged();
+  };
+  if(service!=null)service.addListener(liveSyncRef[0]);
+  dialog.setOnDismissListener(d->{if(service!=null)service.removeListener(liveSyncRef[0]);});
   list.setOnItemClickListener((a,v,n,k)->{
    if(service==null || n<0 || n>=songs.size())return;
    ArrayList<PlayerService.Track> radio=new ArrayList<>(songs.size());for(MusicRecommendations.Suggestion s:songs)radio.add(s.track);
@@ -1528,9 +1561,16 @@ public class MainActivity extends Activity {
   }
   final AlertDialog dialog=builder.create();
   dialogHolder[0]=dialog;
-  final Runnable liveSync=adapter::notifyDataSetChanged;
-  if(service!=null)service.addListener(liveSync);
-  dialog.setOnDismissListener(d->{if(service!=null)service.removeListener(liveSync);});
+  final Runnable[] liveSyncRef=new Runnable[1];
+  liveSyncRef[0]=()->{
+   if(isFinishing() || isDestroyed() || !dialog.isShowing()){
+    if(service!=null)service.removeListener(liveSyncRef[0]);
+    return;
+   }
+   adapter.notifyDataSetChanged();
+  };
+  if(service!=null)service.addListener(liveSyncRef[0]);
+  dialog.setOnDismissListener(d->{if(service!=null)service.removeListener(liveSyncRef[0]);});
   list.setOnItemClickListener((a,v,n,k)->{
    if(service==null || n<0 || n>=items.size())return;
    service.playTrack(items.get(n));save();playingFromThisSearch[0]=false;refresh();adapter.notifyDataSetChanged();

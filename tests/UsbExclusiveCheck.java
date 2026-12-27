@@ -2001,7 +2001,34 @@ public final class UsbExclusiveCheck {
   HiFiDsp.setAbBypass(true);HiFiDsp.setAbBypass(false);
   expect(HiFiDsp.abVersion()==abBefore+2,"v2.11 HiFiDsp.abVersion increments monotonically on every A/B toggle");
 
-  System.out.println("PASS: v2.10/v2.11 Smart Auto-Tune & 8 Zero-Overlap Modes Suite (Migration + 8x4 Contrast + Metadata Anti-FP + VAD Silence + Pop-Intro Guard + Genre Fingerprints + v2.11 Fixes)");
+  // v2.12 Regression Checks: LAN WebDAV source validation, strict sameOrigin, cross-origin PROPFIND filter, safe UAC volume init
+  expect(LibraryBackup.validSource("http://192.168.1.10:5244/dav/music/01.flac"),"v2.12 LibraryBackup allows credential-free LAN HTTP WebDAV URL");
+  expect(LibraryBackup.validSource("https://nas.example.com/dav/02.dsf"),"v2.12 LibraryBackup allows credential-free HTTPS URL");
+  expect(!LibraryBackup.validSource("http://admin:secret@192.168.1.10/a.flac"),"v2.12 LibraryBackup rejects credential-bearing HTTP URL");
+  expect(!LibraryBackup.validSource("https://admin:secret@nas.example.com/a.flac"),"v2.12 LibraryBackup rejects credential-bearing HTTPS URL");
+  expect(!LibraryBackup.validSource("file:///etc/passwd"),"v2.12 LibraryBackup rejects file:// URL");
+
+  expect(WebDavClient.sameOrigin(new java.net.URI("http://192.168.1.5:80/dav/"),new java.net.URI("http://192.168.1.5/music/a.flac")),"v2.12 WebDavClient.sameOrigin treats default port 80 equal");
+  expect(WebDavClient.sameOrigin(new java.net.URI("https://nas.local:443/dav/"),new java.net.URI("https://nas.local/a.flac")),"v2.12 WebDavClient.sameOrigin treats default port 443 equal");
+  expect(!WebDavClient.sameOrigin(new java.net.URI("https://nas.local/dav/"),new java.net.URI("http://nas.local/dav/")),"v2.12 WebDavClient.sameOrigin rejects scheme downgrade");
+  expect(!WebDavClient.sameOrigin(new java.net.URI("https://nas.local/dav/"),new java.net.URI("https://nas.local:8443/dav/")),"v2.12 WebDavClient.sameOrigin rejects port mismatch");
+  expect(!WebDavClient.sameOrigin(new java.net.URI("https://nas.local/dav/"),new java.net.URI("https://evil.nas.local/dav/")),"v2.12 WebDavClient.sameOrigin rejects subdomain spoof");
+  expect(!WebDavClient.sameOrigin(new java.net.URI("https://nas.local/dav/"),new java.net.URI("https://nas.local.evil.com/dav/")),"v2.12 WebDavClient.sameOrigin rejects host prefix spoof");
+
+  String propXml="<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+   +"<D:multistatus xmlns:D=\"DAV:\">"
+   +"<D:response><D:href>/dav/music/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>"
+   +"<D:response><D:href>/dav/music/%E6%9C%88%E5%85%89.flac</D:href><D:propstat><D:prop><D:getcontentlength>32100000</D:getcontentlength></D:prop></D:propstat></D:response>"
+   +"<D:response><D:href>https://evil.example.com/dav/music/leak.flac</D:href><D:propstat><D:prop><D:getcontentlength>1024</D:getcontentlength></D:prop></D:propstat></D:response>"
+   +"</D:multistatus>";
+  ArrayList<WebDavClient.Entry> davEntries212=WebDavClient.parsePropfindXml(new ByteArrayInputStream(propXml.getBytes("UTF-8")),"https://nas.local/dav/music/");
+  expect(davEntries212.size()==1 && "月光.flac".equals(davEntries212.get(0).name) && davEntries212.get(0).url.startsWith("https://nas.local/"),"v2.12 PROPFIND keeps same-origin UTF-8 FLAC and drops cross-origin href");
+
+  float[] initVol=UsbDacDriver.computeHwAndSwGain(-18.0,-128*256,0,256);
+  expect(initVol[0]==-18*256 && Math.abs(initVol[1]-1.0f)<1e-4f,"v2.12 UAC initial safe target volume sets -18 dB hardware directly without 0 dB surge");
+  expect(!UsbDacDriver.shouldWriteVolume(-18*256,-18*256) && UsbDacDriver.shouldWriteVolume(-18*256,-16*256),"v2.12 UAC volume deduplication skips unchanged hardware value");
+
+  System.out.println("PASS: v2.10/v2.11/v2.12 Suite (Smart Auto-Tune + 8 Zero-Overlap Modes + USB Safety + WebDAV Security + v2.12 Fixes)");
  }
  private static byte[] buildSyntheticHdf5Sofa(int fs,int irLen){
   // Build a genuine spec-compliant HDF5 Superblock v2 file containing Data.IR [12][2][irLen], SourcePosition [12][3], Data.SamplingRate [1]

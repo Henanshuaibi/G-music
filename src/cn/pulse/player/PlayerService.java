@@ -120,7 +120,12 @@ public class PlayerService extends MediaBrowserService {
  }
  private final BroadcastReceiver noisy=new BroadcastReceiver(){public void onReceive(Context c,Intent i){if(uacOpening || (uacSession!=null && uacSession.healthy()))return;pauseWithReason("耳机/蓝牙断开广播");}};
  public void onCreate(){
-  super.onCreate();Convolver.preloadCustomIr(this);SofaHrtf.preload(this);BluetoothInspector.attach(this);BiliClient.loadUserSessdata(this);SharedPreferences favoritePrefs=getSharedPreferences("favorites",0);favorites=new FavoriteStore(new FavoriteStore.Storage(){public String read(){return favoritePrefs.getString("items","[]");}public void write(String data){favoritePrefs.edit().putString("items",data).apply();}});playbackMode=getSharedPreferences("playback",0).getInt("mode",0);removedFromQueue.addAll(favoritePrefs.getStringSet("removedFromQueue",Collections.emptySet()));audio=(AudioManager)getSystemService(AUDIO_SERVICE);
+  super.onCreate();BluetoothInspector.attach(this);BiliClient.loadUserSessdata(this);SharedPreferences favoritePrefs=getSharedPreferences("favorites",0);favorites=new FavoriteStore(new FavoriteStore.Storage(){public String read(){return favoritePrefs.getString("items","[]");}public void write(String data){favoritePrefs.edit().putString("items",data).apply();}});playbackMode=getSharedPreferences("playback",0).getInt("mode",0);removedFromQueue.addAll(favoritePrefs.getStringSet("removedFromQueue",Collections.emptySet()));audio=(AudioManager)getSystemService(AUDIO_SERVICE);
+  coverExec.execute(()->{
+   Convolver.preloadCustomIr(this);
+   SofaHrtf.preload(this);
+   main.post(this::refreshDsp);
+  });
   musicStores();restoreQueue();
   if(UsbExclusive.smartAutoTune(this) && current()!=null){
    smartDecision=SmartAutoTuner.resolveInitial(this,current().url,current().title,current().artist);
@@ -129,7 +134,8 @@ public class PlayerService extends MediaBrowserService {
   ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(new NotificationChannel("music","音乐播放",NotificationManager.IMPORTANCE_LOW));
   session=new MediaSession(this,"G music");
   session.setRatingType(Rating.RATING_HEART);
-  session.setSessionActivity(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));
+  Intent launchMain=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+  session.setSessionActivity(PendingIntent.getActivity(this,0,launchMain,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));
   session.setCallback(new MediaSession.Callback(){
    public void onCustomAction(String action,Bundle extras){
     if("favorite".equals(action))notificationFavorite(extras==null?null:extras.getString("source"));
@@ -139,7 +145,8 @@ public class PlayerService extends MediaBrowserService {
     }else if(VivoAtomicBridge.ACTION_COMPAT_SET_SHUFFLE_MODE.equals(action) && extras!=null){
      setPlaybackMode(VivoAtomicBridge.mapCompatShuffleMode(extras.getInt(VivoAtomicBridge.ARG_COMPAT_SHUFFLE_MODE,-1),playbackMode));
     }else if(VivoAtomicBridge.ACTION_COMPAT_SET_RATING.equals(action) && extras!=null){
-     Object raw=extras.getParcelable(VivoAtomicBridge.ARG_COMPAT_RATING);
+     Object raw=null;
+     try{raw=extras.getParcelable(VivoAtomicBridge.ARG_COMPAT_RATING);}catch(RuntimeException ignored){}
      applyExternalRating(raw instanceof Rating?(Rating)raw:null);
     }
    }
@@ -177,6 +184,7 @@ public class PlayerService extends MediaBrowserService {
   update();
  }
  public int onStartCommand(Intent i,int flags,int id){
+  boolean isMediaBtn=false;
   if(i!=null){
    String a=i.getAction();
    if("toggle".equals(a))toggle();
@@ -185,7 +193,9 @@ public class PlayerService extends MediaBrowserService {
    else if("favorite".equals(a))notificationFavorite(i.getStringExtra("source"));
    else if("playback_mode".equals(a))cyclePlaybackMode();
    else if(Intent.ACTION_MEDIA_BUTTON.equals(a)){
-    android.view.KeyEvent ke=i.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+    isMediaBtn=true;
+    android.view.KeyEvent ke=null;
+    try{ke=i.getParcelableExtra(Intent.EXTRA_KEY_EVENT);}catch(RuntimeException ignored){}
     if(ke!=null && ke.getAction()==android.view.KeyEvent.ACTION_DOWN && ke.getRepeatCount()==0){
      int kc=ke.getKeyCode();
      if(kc==android.view.KeyEvent.KEYCODE_MEDIA_PLAY)resume();
@@ -198,6 +208,14 @@ public class PlayerService extends MediaBrowserService {
    }
   }
   if(playWhenReady || foreground)ensureForeground();
+  else if(isMediaBtn && Build.VERSION.SDK_INT>=26){
+   // Satisfy Android 8-15 startForegroundService() contract when a media button arrives without starting playback.
+   try{
+    if(Build.VERSION.SDK_INT>=29)startForeground(1,notification(),android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+    else startForeground(1,notification());
+    stopForeground(true);foreground=false;
+   }catch(RuntimeException ignored){}
+  }
   return START_STICKY;
  }
  public Track current(){return index>=0 && index<tracks.size()?tracks.get(index):null;}
@@ -426,7 +444,7 @@ public class PlayerService extends MediaBrowserService {
   public void bindAutoSource(String autoUrl,String resolvedUrl){
    if(!PlaylistImporter.isAutoSource(autoUrl) || resolvedUrl==null || resolvedUrl.isEmpty())return;
    AudioDiskCache.remove(this,autoUrl);
-   PlaylistImporter.putCachedSource(this,autoUrl,resolvedUrl);
+   PlaylistImporter.putManualSource(this,autoUrl,resolvedUrl);
    Track cur=current();
    if(cur!=null && autoUrl.equals(cur.url))play(index);
   }
@@ -596,10 +614,18 @@ public class PlayerService extends MediaBrowserService {
    if(ticket!=generation)return;
    if(target instanceof HiResPlayer){((HiResPlayer)target).setBitrateHint(bitrateKbps);((HiResPlayer)target).setBackupUrls(backupUrls);}
    if(audio!=null && UsbExclusive.enabled(this)){
+    pauseUacKeepAliveNow();
     uacOpening=true;status="正在准备 USB 硬件独占…";update();
     final boolean hiRes=target instanceof HiResPlayer;
     final int osMode=UsbExclusive.oversampleMode(this);
+    final int initUacPct=UsbExclusive.clampSafeUacVolume(UsbExclusive.uacVolume(this),UsbExclusive.earCareEnabled(this),UsbExclusive.earCareMaxUacVol(this));
+    if(initUacPct!=UsbExclusive.uacVolume(this))UsbExclusive.setUacVolume(this,initUacPct);
     resolver.execute(()->{
+     // Give Android UsbAlsaManager / AudioHAL / QMI USB offload a brief settle window right after plug-in before usbfs disconnect-claim.
+     long sincePlug=SystemClock.elapsedRealtime()-lastUsbAttachElapsed;
+     if(lastUsbAttachElapsed>0L && sincePlug>=0L && sincePlug<450L){
+      try{Thread.sleep(450L-sincePlug);}catch(InterruptedException ignored){Thread.currentThread().interrupt();}
+     }
      UsbExclusive.SourceSpec spec=cachedOrProbe(source,headers);
      if(spec.bitrateKbps<=0 && bitrateKbps>0)spec=new UsbExclusive.SourceSpec(spec.codec,spec.sampleRate,spec.bitDepth,spec.channels,bitrateKbps,spec.lossless);
      UsbDacDriver.Session uac=null;UsbExclusive.Target sysTarget=null;String msg="";
@@ -653,18 +679,17 @@ public class PlayerService extends MediaBrowserService {
         }
        }
       }
-     if(uac==null){
-      sysTarget=UsbExclusive.prepareOutput(this,audio,source,headers,true,hiRes,spec);
-      if(msg.isEmpty())msg=sysTarget.status;
-     }
-    }finally{uacOpening=false;}
-    final UsbExclusive.SourceSpec finalSpec=spec;
-    final UsbDacDriver.Session chosenUac=uac;final UsbExclusive.Target chosenSys=sysTarget;final String chosenMsg=msg;
-    final int initUacPct=UsbExclusive.clampSafeUacVolume(UsbExclusive.uacVolume(this),UsbExclusive.earCareEnabled(this),UsbExclusive.earCareMaxUacVol(this));
-    if(initUacPct!=UsbExclusive.uacVolume(this))UsbExclusive.setUacVolume(this,initUacPct);
-    final float initUacGain=(chosenUac!=null && chosenUac.healthy())
-     ?chosenUac.applyVolume(initUacPct,UsbExclusive.uacHwVolume(this))
-     :UsbExclusive.uacGain(initUacPct);
+      if(uac==null){
+       sysTarget=UsbExclusive.prepareOutput(this,audio,source,headers,true,hiRes,spec);
+       if(msg.isEmpty())msg=sysTarget.status;
+      }
+     }finally{uacOpening=false;}
+     final UsbExclusive.SourceSpec finalSpec=spec;
+     final UsbDacDriver.Session chosenUac=uac;final UsbExclusive.Target chosenSys=sysTarget;final String chosenMsg=msg;
+     // applyVolume is a zero-transfer no-op for freshly opened sessions (which already initialized safe volume pre-URB) and updates reused ones.
+     final float initUacGain=(chosenUac!=null && chosenUac.healthy())
+      ?chosenUac.applyVolume(initUacPct,UsbExclusive.uacHwVolume(this))
+      :UsbExclusive.uacGain(initUacPct);
     main.post(()->{
      if(ticket!=generation || player!=target){if(!UsbExclusive.enabled(this))closeUacSession(true);syncPowerLocks();return;}
      sourceSpec=finalSpec;usbStatus=chosenMsg;
@@ -794,11 +819,22 @@ public class PlayerService extends MediaBrowserService {
   });
  }
 
+ private volatile long lastUsbAttachElapsed;
  private void closeUacSession(boolean releaseToAndroid){
+  pauseUacKeepAliveNow();
   UsbDacDriver.Session old;
   synchronized(uacLock){old=uacSession;uacSession=null;}
   if(old!=null)old.close(releaseToAndroid);
   usbBitPerfectActive=false;syncVolumeRouting();syncUacKeepAlive();
+ }
+ /** Pauses playback and releases USB exclusive takeover back to Android so 60s Ear Calibration tones play in USB headphones rather than phone speaker. */
+ public void releaseUacForCalibration(){
+  if(playWhenReady)pauseWithReason("进入耳道校准");
+  if(uacSession!=null){
+   parkPlayer(position());
+   closeUacSession(true);
+   update();
+  }
  }
  private int uacPreMuteVol=45;
  private void notifyUiListeners(){
@@ -955,6 +991,7 @@ public class PlayerService extends MediaBrowserService {
      usbStatus="未授予 USB 设备权限，暂按系统通道播放";update();
     }
    }else if(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(act)){
+    lastUsbAttachElapsed=SystemClock.elapsedRealtime();
     syncProfileForCurrentOutput();
     if(UsbExclusive.enabled(PlayerService.this)){
      if(UsbDacDriver.requestPermission(PlayerService.this) && current()!=null && (ready || loading))outputModeChanged();
@@ -998,7 +1035,8 @@ public class PlayerService extends MediaBrowserService {
  private final HeadTracker headTracker=new HeadTracker();
  public void syncHeadTracker(){
   if(audio==null)return;
-  headTracker.configure(this,UsbExclusive.headTrackingMode(this));
+  boolean active=UsbExclusive.hrtfMode(this)>HrtfEngine.MODE_OFF && (playWhenReady || playing());
+  headTracker.configure(this,active?UsbExclusive.headTrackingMode(this):HeadTracker.MODE_OFF);
  }
  public void recenterHeadTracker(){
   headTracker.recenter();
@@ -1016,7 +1054,7 @@ public class PlayerService extends MediaBrowserService {
    hadExternalAudio=nowExt;
    BluetoothInspector.attach(PlayerService.this);BluetoothInspector.refresh();
    syncProfileForCurrentOutput();
-   if(now && !hadUsbOutput){hadUsbOutput=true;if(UsbExclusive.enabled(PlayerService.this)){if(UsbDacDriver.requestPermission(PlayerService.this) && current()!=null && (ready || loading))outputModeChanged();else refreshDsp();}else refreshDsp();}
+   if(now && !hadUsbOutput){hadUsbOutput=true;lastUsbAttachElapsed=SystemClock.elapsedRealtime();if(UsbExclusive.enabled(PlayerService.this)){if(UsbDacDriver.requestPermission(PlayerService.this) && current()!=null && (ready || loading))outputModeChanged();else refreshDsp();}else refreshDsp();}
    else if(!now && !hasWiredOrUsbOutput(audio) && UsbExclusive.hasBluetoothOutput(audio) && player instanceof HiResPlayer && ((HiResPlayer)player).isAaudioActive() && current()!=null && (ready || loading)){outputModeChanged();}
    else refreshDsp();
    if(freshlyPlugged)maybeAutoResumeOnPlug();
@@ -1611,7 +1649,7 @@ public class PlayerService extends MediaBrowserService {
   Track t=current();String shown=displayStatus();
   Notification.Builder nb=new Notification.Builder(this,"music").setSmallIcon(R.drawable.icon).setContentTitle(t==null?"G music":t.title).setContentText(t==null?shown:t.artist+" · "+shown)
    .setCategory(Notification.CATEGORY_TRANSPORT)
-   .setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE))
+   .setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE))
    .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous,"上一首",action("prev",1)).build())
    .addAction(new Notification.Action.Builder(playWhenReady?android.R.drawable.ic_media_pause:android.R.drawable.ic_media_play,playWhenReady?"暂停":"播放",action("toggle",2)).build())
    .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next,"下一首",action("next",3)).build())
@@ -1639,8 +1677,19 @@ public class PlayerService extends MediaBrowserService {
   }
   return pcm;
  }
- /** Builds a 48kHz stereo 20Hz infrasonic non-zero AudioTrack so OEM OSes (e.g. Vivo OriginOS) do not freeze UAC background playback as "silent". */
+ private static AudioDeviceInfo findBuiltinSpeaker(Context ctx){
+  if(ctx==null)return null;
+  AudioManager am=(AudioManager)ctx.getSystemService(Context.AUDIO_SERVICE);
+  if(am==null)return null;
+  for(AudioDeviceInfo d:am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)){
+   if(d.getType()==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)return d;
+  }
+  return null;
+ }
+ /** Builds a 48kHz stereo 20Hz infrasonic non-zero AudioTrack pinned strictly to TYPE_BUILTIN_SPEAKER so it can NEVER route onto USB snd-usb-audio / QMI offload. */
  static AudioTrack createKeepAliveTrack(Context ctx,boolean streamMode){
+  AudioDeviceInfo speaker=findBuiltinSpeaker(ctx);
+  if(speaker==null)return null;
   int rate=48000,mask=AudioFormat.CHANNEL_OUT_STEREO,enc=AudioFormat.ENCODING_PCM_16BIT;
   int minBytes=AudioTrack.getMinBufferSize(rate,mask,enc);
   int frames=keepAliveFrames(minBytes);
@@ -1653,6 +1702,7 @@ public class PlayerService extends MediaBrowserService {
   if(Build.VERSION.SDK_INT>=31 && ctx!=null)tb.setContext(ctx.getApplicationContext());
   AudioTrack t=tb.build();
   if(t.getState()!=AudioTrack.STATE_INITIALIZED){try{t.release();}catch(Throwable ignored){}return null;}
+  if(!t.setPreferredDevice(speaker)){try{t.release();}catch(Throwable ignored){}return null;}
   if(!streamMode){
    int written=t.write(pcm,0,pcm.length);
    if(written<=0 || t.setLoopPoints(0,frames,-1)!=AudioTrack.SUCCESS){try{t.release();}catch(Throwable ignored){}return null;}
@@ -1663,10 +1713,10 @@ public class PlayerService extends MediaBrowserService {
  private void startStreamKeepAlive(){
   if(uacKeepAliveRunning && uacKeepAliveThread!=null && uacKeepAliveThread.isAlive())return;
   final AudioTrack st=createKeepAliveTrack(this,true);
-  if(st==null){uacKeepAliveNote="UAC 保活音轨初始化失败";return;}
+  if(st==null){uacKeepAliveNote="UAC 保活已跳过（未锁定内置扬声器）";return;}
   final short[] pcm=buildKeepAlivePcm(9600);
   uacStreamKeepAliveTrack=st;uacKeepAliveRunning=true;
-  uacKeepAliveNote="UAC 48kHz 流式防冻结守护中";
+  uacKeepAliveNote="UAC 48kHz 流式防冻结守护中（内置扬声器隔离）";
   Thread th=new Thread(()->{
    try{
     st.play();
@@ -1691,9 +1741,17 @@ public class PlayerService extends MediaBrowserService {
   Thread th=uacKeepAliveThread;uacKeepAliveThread=null;
   if(th!=null)th.interrupt();
  }
+ private void pauseUacKeepAliveNow(){
+  try{
+   if(uacKeepAliveRunning)stopStreamKeepAlive();
+   if(uacKeepAliveTrack!=null && uacKeepAliveTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)uacKeepAliveTrack.pause();
+   uacKeepAliveNote="";
+  }catch(Throwable ignored){}
+ }
  private void syncUacKeepAlive(){
   if(audio==null)return;
-  boolean need=playWhenReady && (loading || ready) && (uacOpening || (uacSession!=null && uacSession.healthy()));
+  // NEVER start AudioTrack during uacOpening — doing so while USBDEVFS_DISCONNECT_CLAIM unbinds snd-usb-audio can crash Qualcomm/vivo USB audio offload!
+  boolean need=playWhenReady && (loading || ready) && !uacOpening && uacSession!=null && uacSession.healthy();
   try{
    if(need){
     if(uacKeepAliveRunning && uacKeepAliveThread!=null && uacKeepAliveThread.isAlive())return;
@@ -1702,14 +1760,12 @@ public class PlayerService extends MediaBrowserService {
     }
     if(uacKeepAliveTrack!=null){
      if(uacKeepAliveTrack.getPlayState()!=AudioTrack.PLAYSTATE_PLAYING)uacKeepAliveTrack.play();
-     uacKeepAliveNote="UAC 48kHz 静态防冻结守护中";
+     uacKeepAliveNote="UAC 48kHz 静态防冻结守护中（内置扬声器隔离）";
     }else{
      startStreamKeepAlive();
     }
    }else{
-    if(uacKeepAliveRunning)stopStreamKeepAlive();
-    else if(uacKeepAliveTrack!=null && uacKeepAliveTrack.getPlayState()==AudioTrack.PLAYSTATE_PLAYING)uacKeepAliveTrack.pause();
-    uacKeepAliveNote="";
+    pauseUacKeepAliveNow();
    }
   }catch(Throwable t){uacKeepAliveNote="UAC 保活异常";}
  }
@@ -1727,6 +1783,7 @@ public class PlayerService extends MediaBrowserService {
   try{if(cpuWakeLock!=null){if(keepCpu){if(!cpuWakeLock.isHeld())cpuWakeLock.acquire();}else if(cpuWakeLock.isHeld())cpuWakeLock.release();}}catch(RuntimeException ignored){}
   try{if(netWifiLock!=null){if(isNet){if(!netWifiLock.isHeld())netWifiLock.acquire();}else if(netWifiLock.isHeld())netWifiLock.release();}}catch(RuntimeException ignored){}
   syncUacKeepAlive();
+  syncHeadTracker();
  }
  void releasePowerLocks(){
   try{if(cpuWakeLock!=null && cpuWakeLock.isHeld())cpuWakeLock.release();}catch(RuntimeException ignored){}

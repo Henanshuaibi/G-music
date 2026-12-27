@@ -140,7 +140,10 @@ final class MoreMenuSheet {
    w.setGravity(Gravity.BOTTOM);
    w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT);
   }
-  dialog.show();
+  if (activity instanceof MainActivity) ((MainActivity) activity).trackDialog(dialog);
+  try {
+   dialog.show();
+  } catch (WindowManager.BadTokenException ignored) {}
  }
 
  private static LinearLayout.LayoutParams tileLp(float density) {

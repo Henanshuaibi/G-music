@@ -12,6 +12,7 @@
 #include <sys/resource.h>
 #include <time.h>
 #define gmusic_timespec timespec
+#define GM_ERRNO errno
 #else
 /* Android Bionic LP64 libc declarations (linked directly against /system/lib64/libc.so) */
 typedef long pthread_t;
@@ -19,8 +20,10 @@ typedef struct { int32_t __private[10]; } pthread_mutex_t;
 
 extern void *malloc(size_t size);
 extern void *calloc(size_t nmemb, size_t size);
+extern void *realloc(void *ptr, size_t size);
 extern void free(void *ptr);
 extern void *memcpy(void *dst, const void *src, size_t n);
+extern void *memmove(void *dst, const void *src, size_t n);
 extern void *memset(void *s, int c, size_t n);
 extern int ioctl(int fd, int op, ...);
 extern int *__errno(void);
@@ -33,9 +36,9 @@ extern int pthread_mutex_unlock(pthread_mutex_t *mutex);
 extern int setpriority(int which, int who, int prio);
 struct gmusic_timespec { long tv_sec; long tv_nsec; };
 extern int nanosleep(const struct gmusic_timespec *req, struct gmusic_timespec *rem);
+#define GM_ERRNO (*__errno())
 #endif
 
-#define GM_ERRNO (*__errno())
 #define GM_EINTR 4
 #define GM_EAGAIN 11
 #define GM_ENODEV 19
@@ -614,12 +617,7 @@ JNIEXPORT jlong JNICALL Java_cn_pulse_player_UsbDacDriver_nativeOpen(
         return 0;
     }
 
-    unsigned int ep_clear = (unsigned int)s->ep_out;
-    ioctl(fd, USBDEVFS_CLEAR_HALT, &ep_clear);
-    if (s->ep_fb_in > 0) {
-        unsigned int fb_clear = (unsigned int)s->ep_fb_in;
-        ioctl(fd, USBDEVFS_CLEAR_HALT, &fb_clear);
-    }
+    /* Per USB 2.0/3.0 §9.4.5, isochronous endpoints do not support ENDPOINT_HALT; never issue CLEAR_HALT here. */
 
     size_t urb_sz = sizeof(struct usbdevfs_urb) + (size_t)s->pkts_per_urb * sizeof(struct usbdevfs_iso_packet_desc);
     size_t buf_sz = (size_t)s->pkts_per_urb * (size_t)maxPktBytes;

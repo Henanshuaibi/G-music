@@ -599,7 +599,14 @@ final class SoundConsoleUi {
   };
   refreshUi[0].run();
 
-  Runnable liveSync=refreshUi[0]::run;
+  final Runnable[] liveSyncRef=new Runnable[1];
+  liveSyncRef[0]=()->{
+   if(act.isFinishing() || act.isDestroyed() || !dlg.isShowing()){
+    if(service!=null)service.removeListener(liveSyncRef[0]);
+    return;
+   }
+   refreshUi[0].run();
+  };
   final Runnable[] meterTick=new Runnable[1];
   meterTick[0]=()->{
    if(act.isFinishing() || act.isDestroyed() || !dlg.isShowing())return;
@@ -608,10 +615,11 @@ final class SoundConsoleUi {
    if(labBox.getVisibility()==View.VISIBLE && hrtfTuneBox.getVisibility()==View.VISIBLE)syncYawLabel.run();
    handler.postDelayed(meterTick[0],700L);
   };
-  if(service!=null)service.addListener(liveSync);
+  if(act.isFinishing() || act.isDestroyed())return;
+  if(service!=null)service.addListener(liveSyncRef[0]);
   dlg.setContentView(sheet);
   dlg.setCanceledOnTouchOutside(true);
-  dlg.setOnDismissListener(d->{handler.removeCallbacks(meterTick[0]);if(service!=null)service.removeListener(liveSync);});
+  dlg.setOnDismissListener(d->{handler.removeCallbacks(meterTick[0]);if(service!=null)service.removeListener(liveSyncRef[0]);});
   Window win=dlg.getWindow();
   if(win!=null){
    win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -619,7 +627,13 @@ final class SoundConsoleUi {
    win.setLayout(WindowManager.LayoutParams.MATCH_PARENT,WindowManager.LayoutParams.WRAP_CONTENT);
    win.setDimAmount(0.55f);
   }
-  dlg.show();
+  act.trackDialog(dlg);
+  try{
+   dlg.show();
+  }catch(WindowManager.BadTokenException ignored){
+   if(service!=null)service.removeListener(liveSyncRef[0]);
+   return;
+  }
   handler.postDelayed(meterTick[0],700L);
  }
 

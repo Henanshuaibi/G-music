@@ -100,8 +100,8 @@ public final class SofaHrtf {
   if(c==null || activeTable!=null)return;
   File f=new File(c.getFilesDir(),SAVED_FILE);
   if(!f.isFile() || f.length()<64)return;
-  try{
-   byte[] raw=readAll(new FileInputStream(f),16*1024*1024);
+  try(FileInputStream fis=new FileInputStream(f)){
+   byte[] raw=readAll(fis,16*1024*1024);
    Table t=parseAny(raw,savedName(c));
    if(t!=null){activeTable=t;sofaVersion++;}
   }catch(Throwable ignored){}

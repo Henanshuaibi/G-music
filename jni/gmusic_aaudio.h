@@ -10,8 +10,10 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#if defined(__has_include) && __has_include(<stdlib.h>)
 #include <stdlib.h>
 #include <string.h>
+#endif
 #include <stdatomic.h>
 #include <jni.h>
 

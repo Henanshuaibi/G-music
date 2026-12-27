@@ -15,6 +15,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -132,7 +133,11 @@ final class UiStyle {
  }
 
  static void styleDialog(Context c,AlertDialog dialog,int accent){
-  dialog.show();
+  if(c instanceof android.app.Activity){
+   android.app.Activity a=(android.app.Activity)c;
+   if(a.isFinishing() || a.isDestroyed())return;
+  }
+  try{dialog.show();}catch(WindowManager.BadTokenException ignored){return;}
   Window w=dialog.getWindow();
   if(w!=null){
    w.setBackgroundDrawable(new InsetDrawable(

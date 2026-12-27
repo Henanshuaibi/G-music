@@ -348,37 +348,72 @@ public final class HttpAudioSource extends MediaDataSource {
    }
   }
  }
+ private static boolean hasSensitiveHeader(Map<String,String> headers){
+  if(headers==null || headers.isEmpty())return false;
+  for(String k:headers.keySet()){
+   if("Authorization".equalsIgnoreCase(k) || "Cookie".equalsIgnoreCase(k))return true;
+  }
+  return false;
+ }
  private byte[] fetch(RefreshedUrls ep,String targetUrl,long start)throws IOException{
-  HttpURLConnection c=(HttpURLConnection)new URL(targetUrl).openConnection();
-  synchronized(lock){if(closed)throw new IOException("source closed");connections.add(c);}
-  c.setConnectTimeout(8000);c.setReadTimeout(12000);
-  for(Map.Entry<String,String> h:ep.headers.entrySet())c.setRequestProperty(h.getKey(),h.getValue());
-  c.setRequestProperty("Range","bytes="+start+"-"+(start+BLOCK-1));
-  c.setRequestProperty("Accept-Encoding","identity");
-  try{
-   int code=c.getResponseCode();String range=c.getHeaderField("Content-Range");
-   long respLen=-1L;
-   if(range!=null){int slash=range.lastIndexOf('/');if(slash>=0)try{respLen=Long.parseLong(range.substring(slash+1));}catch(NumberFormatException ignored){}}
-   else if(code==200)respLen=c.getContentLengthLong();
-   if(respLen>0){
-    long prev=length;
-    if(prev>0 && respLen!=prev)throw new StreamChangedException("audio stream length changed "+prev+"->"+respLen);
-    length=respLen;
-   }
-   if(code==416)return new byte[0];
-   if(code!=206 && !(code==200 && start==0))throw new HttpStatusException(code);
-   if(code==206 && (range==null || !range.startsWith("bytes "+start+"-")))throw new IOException("audio range offset mismatch");
-   ByteArrayOutputStream out=new ByteArrayOutputStream(BLOCK);
-   try(InputStream in=c.getInputStream()){
-    byte[] buf=new byte[16384];int n;
-    while(out.size()<BLOCK && !closed && (n=in.read(buf,0,Math.min(buf.length,BLOCK-out.size())))!=-1)out.write(buf,0,n);
-   }
-   if(closed)throw new IOException("source closed");
-   byte[] data=out.toByteArray();
-   long expected=length<0?-1:Math.min(BLOCK,Math.max(0,length-start));
-   if(expected>=0 && data.length<expected)throw new EOFException("incomplete audio block");
-   return data;
-  }finally{c.disconnect();synchronized(lock){connections.remove(c);}}
+  String curUrl=targetUrl;
+  java.net.URI origUri=null;
+  try{origUri=java.net.URI.create(targetUrl);}catch(Exception ignored){}
+  boolean sensitive=hasSensitiveHeader(ep.headers);
+  for(int hop=0;hop<6;hop++){
+   java.net.URI curUri=null;
+   try{curUri=java.net.URI.create(curUrl);}catch(Exception ignored){}
+   boolean sameOrg=(origUri!=null && curUri!=null && WebDavClient.sameOrigin(origUri,curUri));
+   HttpURLConnection c=(HttpURLConnection)new URL(curUrl).openConnection();
+   synchronized(lock){if(closed){c.disconnect();throw new IOException("source closed");}connections.add(c);}
+   try{
+    c.setInstanceFollowRedirects(false);
+    c.setConnectTimeout(8000);c.setReadTimeout(12000);
+    for(Map.Entry<String,String> h:ep.headers.entrySet()){
+     String k=h.getKey();
+     if(!sameOrg && ("Authorization".equalsIgnoreCase(k) || "Cookie".equalsIgnoreCase(k)))continue;
+     c.setRequestProperty(k,h.getValue());
+    }
+    c.setRequestProperty("Range","bytes="+start+"-"+(start+BLOCK-1));
+    c.setRequestProperty("Accept-Encoding","identity");
+    int code=c.getResponseCode();
+    if(code==301 || code==302 || code==303 || code==307 || code==308){
+     String loc=c.getHeaderField("Location");
+     if(loc==null || loc.trim().isEmpty())throw new HttpStatusException(code);
+     URL next=new URL(new URL(curUrl),loc.trim());
+     String nextProto=next.getProtocol()==null?"":next.getProtocol().toLowerCase(Locale.ROOT);
+     if(!"http".equals(nextProto) && !"https".equals(nextProto))throw new IOException("unsupported redirect protocol: "+nextProto);
+     if(sensitive && origUri!=null && "https".equalsIgnoreCase(origUri.getScheme()) && "http".equals(nextProto) && sameOrg){
+      throw new IOException("blocked https->http redirect downgrade");
+     }
+     curUrl=next.toString();
+     continue;
+    }
+    String range=c.getHeaderField("Content-Range");
+    long respLen=-1L;
+    if(range!=null){int slash=range.lastIndexOf('/');if(slash>=0)try{respLen=Long.parseLong(range.substring(slash+1));}catch(NumberFormatException ignored){}}
+    else if(code==200)respLen=c.getContentLengthLong();
+    if(respLen>0){
+     long prev=length;
+     if(prev>0 && respLen!=prev)throw new StreamChangedException("audio stream length changed "+prev+"->"+respLen);
+     length=respLen;
+    }
+    if(code==416)return new byte[0];
+    if(code!=206 && !(code==200 && start==0))throw new HttpStatusException(code);
+    if(code==206 && (range==null || !range.startsWith("bytes "+start+"-")))throw new IOException("audio range offset mismatch");
+    ByteArrayOutputStream out=new ByteArrayOutputStream(BLOCK);
+    try(InputStream in=c.getInputStream()){
+     byte[] buf=new byte[16384];int n;
+     while(out.size()<BLOCK && !closed && (n=in.read(buf,0,Math.min(buf.length,BLOCK-out.size())))!=-1)out.write(buf,0,n);
+    }
+    if(closed)throw new IOException("source closed");
+    byte[] data=out.toByteArray();
+    long expected=length<0?-1:Math.min(BLOCK,Math.max(0,length-start));
+    if(expected>=0 && data.length<expected)throw new EOFException("incomplete audio block");
+    return data;
+   }finally{c.disconnect();synchronized(lock){connections.remove(c);}}
+  }
+  throw new IOException("too many audio redirects");
  }
  public void close(){
   ArrayList<HttpURLConnection> active;
