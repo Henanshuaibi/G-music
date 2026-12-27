@@ -122,6 +122,9 @@ public class PlayerService extends MediaBrowserService {
  public void onCreate(){
   super.onCreate();Convolver.preloadCustomIr(this);SofaHrtf.preload(this);BluetoothInspector.attach(this);BiliClient.loadUserSessdata(this);SharedPreferences favoritePrefs=getSharedPreferences("favorites",0);favorites=new FavoriteStore(new FavoriteStore.Storage(){public String read(){return favoritePrefs.getString("items","[]");}public void write(String data){favoritePrefs.edit().putString("items",data).apply();}});playbackMode=getSharedPreferences("playback",0).getInt("mode",0);removedFromQueue.addAll(favoritePrefs.getStringSet("removedFromQueue",Collections.emptySet()));audio=(AudioManager)getSystemService(AUDIO_SERVICE);
   musicStores();restoreQueue();
+  if(UsbExclusive.smartAutoTune(this) && current()!=null){
+   smartDecision=SmartAutoTuner.resolveInitial(this,current().url,current().title,current().artist);
+  }
   focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setOnAudioFocusChangeListener(this::audioFocusChanged,main).build();
   ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(new NotificationChannel("music","音乐播放",NotificationManager.IMPORTANCE_LOW));
   session=new MediaSession(this,"G music");
@@ -203,7 +206,7 @@ public class PlayerService extends MediaBrowserService {
  public int position(){if(ready && !seeking)try{savedPosition=Math.max(0,player.position());}catch(IllegalStateException ignored){}return savedPosition;}
  public int duration(){if(ready)try{savedDuration=Math.max(0,player.duration());}catch(IllegalStateException ignored){}return savedDuration;}
  public int audioSession(){return ready?player.session():0;}
- public void clear(){for(Track t:tracks)removedFromQueue.add(t.url);persistRemoved();clearPrePicked();closeWarmedHttp();resetPlayer();closeUacSession(true);tracks.clear();index=-1;currentLyrics=LrcLyrics.EMPTY;lyricsTrackUrl="";lyricsSource="";lyricsLoading=false;currentCover=null;coverTrackUrl="";status="导入歌曲，点亮声音";persistQueue();update();stopPlaybackService();}
+ public void clear(){for(Track t:tracks)removedFromQueue.add(t.url);persistRemoved();clearPrePicked();closeWarmedHttp();resetPlayer();smartDecision=null;closeUacSession(true);tracks.clear();index=-1;currentLyrics=LrcLyrics.EMPTY;lyricsTrackUrl="";lyricsSource="";lyricsLoading=false;currentCover=null;coverTrackUrl="";status="导入歌曲，点亮声音";persistQueue();update();stopPlaybackService();}
  public void add(List<Track> t){tracks.addAll(t);for(Track track:t)removedFromQueue.remove(track.url);invalidateNext();persistRemoved();persistQueue();}
  public int addUnique(List<Track> list){
   if(list==null || list.isEmpty())return 0;
@@ -305,6 +308,7 @@ public class PlayerService extends MediaBrowserService {
      Track enriched=new Track(pre.ytResult.title,"YouTube · "+pre.ytResult.author,"yt:"+pre.ytResult.videoId,pre.ytResult.expectedMs);
      tracks.set(index,enriched);favorites.refresh(enriched);persistQueue();reloadLyrics();reloadCover();
      savedDuration=Math.max(savedDuration,pre.ytResult.expectedMs);
+     if(UsbExclusive.smartAutoTune(this))applySmartAutoTuneForCurrentTrack();
     }
     setSource(ticket,target,pre.mediaUrl,pre.headers,pre.bitrateKbps,pre.backupUrls);
     return;
@@ -319,6 +323,7 @@ public class PlayerService extends MediaBrowserService {
        Track enriched=new Track(res.title,"YouTube · "+res.author,"yt:"+res.videoId,res.expectedMs);
        tracks.set(index,enriched);favorites.refresh(enriched);persistQueue();reloadLyrics();reloadCover();
        savedDuration=Math.max(savedDuration,res.expectedMs);
+       if(UsbExclusive.smartAutoTune(this))applySmartAutoTuneForCurrentTrack();
       }
       setSource(ticket,target,res.media,res.headers,res.bitrateKbps,Collections.emptyList());
      });
@@ -353,6 +358,7 @@ public class PlayerService extends MediaBrowserService {
      if(current()!=null)activeResolveKey=current().url;
      if(pre.biliResult.pic!=null && !pre.biliResult.pic.isEmpty() && current()!=null)CoverArt.rememberCoverUrl(PlayerService.this,current().url,pre.biliResult.pic);
      reloadLyrics();reloadCover();
+     if(UsbExclusive.smartAutoTune(this))applySmartAutoTuneForCurrentTrack();
     }
     setSource(ticket,target,pre.mediaUrl,pre.headers,pre.bitrateKbps,pre.backupUrls);
     return;
@@ -367,6 +373,7 @@ public class PlayerService extends MediaBrowserService {
       if(current()!=null)activeResolveKey=current().url;
       if(result.pic!=null && !result.pic.isEmpty() && current()!=null)CoverArt.rememberCoverUrl(PlayerService.this,current().url,result.pic);
       reloadLyrics();reloadCover();
+      if(UsbExclusive.smartAutoTune(this))applySmartAutoTuneForCurrentTrack();
       setSource(ticket,target,result.media,BiliClient.mediaHeaders(),result.bitrateKbps,result.backupUrls);
      });
     }catch(Exception biliErr){
@@ -437,7 +444,7 @@ public class PlayerService extends MediaBrowserService {
   private void applySmartAutoTuneForCurrentTrack(){
    if(!UsbExclusive.smartAutoTune(this)){
     smartDecision=null;
-    if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false);
+    if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false,"");
     refreshDsp();
     return;
    }
@@ -445,7 +452,7 @@ public class PlayerService extends MediaBrowserService {
    if(cur==null){smartDecision=null;refreshDsp();return;}
    SmartAutoTuner.Decision d=SmartAutoTuner.resolveInitial(this,cur.url,cur.title,cur.artist);
    smartDecision=d;
-   if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(!d.locked);
+   if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(!d.locked,cur.url);
    refreshDsp();
   }
   public void setSmartAutoTuneEnabled(boolean on){
@@ -455,7 +462,7 @@ public class PlayerService extends MediaBrowserService {
     applySmartAutoTuneForCurrentTrack();
    }else{
     smartDecision=null;
-    if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false);
+    if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false,"");
     refreshDsp();
    }
   }
@@ -464,7 +471,7 @@ public class PlayerService extends MediaBrowserService {
    if(mode==0){
     UsbExclusive.setSmartAutoTune(this,false);
     smartDecision=null;
-    if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false);
+    if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false,"");
     HiFiDsp.applyMasterMode(this,0);
     refreshDsp();
     return;
@@ -473,7 +480,7 @@ public class PlayerService extends MediaBrowserService {
     HiFiDsp.setAbBypass(false);
     SmartAutoTuner.saveUserOverride(this,current().url,mode);
     smartDecision=new SmartAutoTuner.Decision(mode,"已锁定本首手动调音",true,true);
-    if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false);
+    if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false,"");
     refreshDsp();
     return;
    }
@@ -485,10 +492,10 @@ public class PlayerService extends MediaBrowserService {
    if(cur!=null)SmartAutoTuner.clearUserOverride(this,cur.url);
    applySmartAutoTuneForCurrentTrack();
   }
-  private void onAutoTuneResult(int ticket,SmartAutoTuner.Decision d){
-   if(ticket!=generation || d==null || !UsbExclusive.smartAutoTune(this))return;
+  private void onAutoTuneResult(int ticket,String trackUrl,SmartAutoTuner.Decision d){
+   if(ticket!=generation || d==null || trackUrl==null || !UsbExclusive.smartAutoTune(this))return;
    Track cur=current();
-   if(cur==null)return;
+   if(cur==null || !trackUrl.equals(cur.url))return;
    if(smartDecision!=null && smartDecision.userLocked)return;
    SmartAutoTuner.saveAutoCache(this,cur.url,d.mode,d.reason);
    smartDecision=d;
@@ -507,9 +514,9 @@ public class PlayerService extends MediaBrowserService {
    final int ticket=generation;
    HiResPlayer hp=new HiResPlayer(this,listener,(spec,note)->{if(ticket!=generation)return;sourceSpec=spec;engineNote=note;update();});
    hp.setGaplessCallback((next,spec,note)->onGaplessAdvanced(ticket,next,spec,note));
-   hp.setAutoTuneCallback(d->onAutoTuneResult(ticket,d));
+   hp.setAutoTuneCallback((url,d)->onAutoTuneResult(ticket,url,d));
    hp.setDspConfig(cfg);
-   hp.armAutoTune(smartDecision!=null && !smartDecision.locked);
+   hp.armAutoTune(cur!=null && smartDecision!=null && !smartDecision.locked,cur==null?"":cur.url);
    hp.setSleepGain(currentSleepGain);
    hp.setAnalysisActive(!analysisOwners.isEmpty());
    return hp;

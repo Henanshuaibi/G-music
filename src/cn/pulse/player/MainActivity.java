@@ -199,11 +199,11 @@ public class MainActivity extends Activity {
   });
   seek.setOnSeekListener(ms->{if(service!=null)service.seek(ms);dragging=false;refreshProgress();});
   FrameLayout timeline=new FrameLayout(this);playbackPanel.addView(timeline,new LinearLayout.LayoutParams(-1,dp(36)));
-  toneBtn=ghostIconButton("直通",R.drawable.ic_tune,14,0xddffffff,this::usbExclusiveDialog);toneBtn.setTextSize(11.5f);toneBtn.setSingleLine(true);toneBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);toneBtn.setPadding(dp(8),0,dp(8),0);toneBtn.setContentDescription("点击打开调音台，长按秒切原声 A/B 对比");toneBtn.setTooltipText("点击调音台 · 长按原声对比");
+  toneBtn=ghostIconButton("直通",R.drawable.ic_tune,14,0xddffffff,this::usbExclusiveDialog);toneBtn.setTextSize(11f);toneBtn.setSingleLine(true);toneBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);toneBtn.setPadding(dp(6),0,dp(6),0);toneBtn.setContentDescription("点击打开调音台，长按秒切原声 A/B 对比");toneBtn.setTooltipText("点击调音台 · 长按原声对比");
   toneBtn.setOnLongClickListener(v->{boolean next=!HiFiDsp.isAbBypass();HiFiDsp.setAbBypass(next);v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);if(service!=null)service.refreshDsp();refresh();toast(next?"A/B 原声对比中（纯原声直通 · 长按切回）":"已切回当前调音方案");return true;});
-  timeline.addView(toneBtn,new FrameLayout.LayoutParams(dp(102),dp(32),Gravity.LEFT|Gravity.CENTER_VERTICAL));
+  timeline.addView(toneBtn,new FrameLayout.LayoutParams(dp(118),dp(32),Gravity.LEFT|Gravity.CENTER_VERTICAL));
   time=text("0:00  /  0:00",11,0xff999999);UiStyle.applyTabular(time);timeline.addView(time,new FrameLayout.LayoutParams(-2,-1,Gravity.CENTER));
-  order=ghostIconButton("循环",R.drawable.repeat_all,14,0xddffffff,()->{if(service!=null){service.cyclePlaybackMode();refresh();}});order.setTextSize(11.5f);order.setPadding(dp(8),0,dp(8),0);timeline.addView(order,new FrameLayout.LayoutParams(dp(96),dp(32),Gravity.RIGHT|Gravity.CENTER_VERTICAL));
+  order=ghostIconButton("循环",R.drawable.repeat_all,14,0xddffffff,()->{if(service!=null){service.cyclePlaybackMode();refresh();}});order.setTextSize(11f);order.setPadding(dp(6),0,dp(6),0);timeline.addView(order,new FrameLayout.LayoutParams(dp(86),dp(32),Gravity.RIGHT|Gravity.CENTER_VERTICAL));
   LinearLayout controls=new LinearLayout(this);controls.setOrientation(LinearLayout.HORIZONTAL);controls.setGravity(Gravity.CENTER);controls.setPadding(0,dp(8),0,dp(10));playbackPanel.addView(controls);
   ImageButton prevBtn=circleIconButton(R.drawable.ic_prev,24,0,0,"上一首",()->{if(service!=null)service.next(-1);});
   prevBtn.setPadding(dp(14),dp(14),dp(14),dp(14));

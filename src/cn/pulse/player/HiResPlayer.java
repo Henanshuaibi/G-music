@@ -60,10 +60,11 @@ final class HiResPlayer implements AudioPlayer {
  private Context sourceContext;private String uri;private Map<String,String> headers=Collections.emptyMap();
  private volatile List<String> backupUrls=Collections.emptyList();
  private volatile String trackKey="";
- interface AutoTuneCallback { void onAutoTuned(SmartAutoTuner.Decision decision); }
+ interface AutoTuneCallback { void onAutoTuned(String trackUrl,SmartAutoTuner.Decision decision); }
  private static volatile boolean sessionAaudioDisabled;
  private volatile AudioPlayer fallback;private volatile AudioTrack track;private volatile AAudioOutput aaudio;private Thread worker;
  private volatile boolean prepared,released,wantPlay,fadingPause,hqDsdActive,aaudioRouteLost,autoTuneListen;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0,hintedBitrateKbps=0;
+ private volatile String autoTuneTrackUrl="";
  private volatile AutoTuneCallback autoTuneCallback;
  private final SmartAutoTuner.AcousticSession acousticSession=new SmartAutoTuner.AcousticSession();
  private volatile long writtenFrames,trackFrameOrigin,headZero,meterClipCount;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f,listeningVolLevel=0.5f,meterPeakDb=-96f,meterMaxPeakDb=-96f;private volatile boolean usbBitPerfect,btOutputActive,speakerSafeActive,r128Applied,lowBitrateActive;
@@ -99,18 +100,27 @@ final class HiResPlayer implements AudioPlayer {
  void setListeningVolume(float level){this.listeningVolLevel=Math.max(0f,Math.min(1f,level));}
  void setAnalysisActive(boolean on){liveAnalysis.setActive(on);}
  void setAutoTuneCallback(AutoTuneCallback cb){this.autoTuneCallback=cb;}
- void armAutoTune(boolean listen){
-  if(listen){synchronized(acousticSession){acousticSession.reset(outSampleRate>0?outSampleRate:48000);}}
-  this.autoTuneListen=listen;
+ void armAutoTune(boolean listen,String trackUrl){
+  synchronized(acousticSession){
+   this.autoTuneTrackUrl=(listen && trackUrl!=null)?trackUrl:"";
+   if(listen)acousticSession.reset(outSampleRate>0?outSampleRate:48000);
+   this.autoTuneListen=listen && !this.autoTuneTrackUrl.isEmpty();
+  }
  }
  private void feedAutoTune(float[] buf,int off,int len,int ch,int rate){
   if(!autoTuneListen)return;
+  final String targetUrl;
   SmartAutoTuner.Decision d;
-  synchronized(acousticSession){d=acousticSession.feed(buf,off,len,ch,rate);}
+  synchronized(acousticSession){
+   if(!autoTuneListen)return;
+   targetUrl=autoTuneTrackUrl;
+   if(targetUrl.isEmpty())return;
+   d=acousticSession.feed(buf,off,len,ch,rate);
+   if(d!=null)autoTuneListen=false;
+  }
   if(d!=null){
-   autoTuneListen=false;
    final AutoTuneCallback cb=autoTuneCallback;
-   if(cb!=null)main.post(()->{if(!released)cb.onAutoTuned(d);});
+   if(cb!=null)main.post(()->{if(!released)cb.onAutoTuned(targetUrl,d);});
   }
  }
  boolean isDopActive(){return dopActive;}
@@ -1214,6 +1224,7 @@ final class HiResPlayer implements AudioPlayer {
            lastHasLimiter=limNow;
            String nxKey=gNext.trackUrl.isEmpty()?gNext.mediaUrl:gNext.trackUrl;
            r128.beginTrack(nxKey,LoudnessEngine.load(app,nxKey),dspRate,limNow,true);
+           armAutoTune(false,"");
            pendingTransition=new PendingTransition(writtenFrames,gNext,nxDur,nxSpec,nxNote);
            if(!hqDsdOn && inRate!=outSampleRate){
             int need=(int)((long)(nxDecLim/outCh+RS_TAPS)*outSampleRate/inRate+128)*outCh;

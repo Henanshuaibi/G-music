@@ -225,9 +225,6 @@ final class SoundConsoleUi {
    HiFiDsp.resetBitPerfect(act);
    UsbExclusive.setOversampleMode(act,UsbExclusive.OVERSAMPLE_OFF);
    UsbExclusive.setHqMode(act,HqUpsamplerEngine.MODE_OFF);
-   UsbExclusive.setStemPreset(act,StemMixerEngine.PRESET_OFF);
-   UsbExclusive.setPhaseLinearMode(act,false);
-   UsbExclusive.setHeadTrackingMode(act,HeadTracker.MODE_OFF);
    if(service!=null){service.setSmartAutoTuneEnabled(false);service.syncHeadTracker();if(wasOut)service.outputModeChanged();else service.refreshDsp();}
    refreshUi[0].run();act.refresh();
   });
@@ -315,8 +312,7 @@ final class SoundConsoleUi {
   nightRow.setText("深夜小音量自动补低频\n开小声自动补偿低音与清晰度，大声自动归零");
   nightRow.setTextColor(Color.WHITE);nightRow.setTextSize(12.5f);nightRow.setPadding(act.dp(6),act.dp(6),act.dp(6),act.dp(6));
   nightRow.setOnClickListener(v->{
-   HiFiDsp.Config cur=HiFiDsp.load(act);
-   HiFiDsp.save(act,cur.withNightLoudness(!cur.nightLoudness));
+   HiFiDsp.setNightLoudness(act,!HiFiDsp.load(act).nightLoudness);
    if(service!=null)service.refreshDsp();
    refreshUi[0].run();act.refresh();
   });
@@ -558,7 +554,7 @@ final class SoundConsoleUi {
    volLabel.setText("USB 独占音量  "+UsbExclusive.uacVolumeLabel(v)+(earOn && earCap<100 && v>=earCap?" · 护耳上限":""));
    if(!volBar.isPressed() && volBar.getProgress()!=v)volBar.setProgress(v);
    usbRow.setChecked(UsbExclusive.enabled(act));
-   nightRow.setChecked(dc.nightLoudness);
+   nightRow.setChecked(eff.nightLoudness);
    earCareRow.setChecked(earOn);
    earCareBox.setVisibility(earOn?View.VISIBLE:View.GONE);
    if(earOn){
@@ -630,7 +626,7 @@ final class SoundConsoleUi {
  private static void showDiagnostics(MainActivity act,PlayerService service,Handler handler,android.media.AudioManager audio){
   ScrollView scroll=new ScrollView(act);LinearLayout box=new LinearLayout(act);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(act.dp(16),act.dp(8),act.dp(16),act.dp(8));scroll.addView(box);
   TextView detail=act.text("",12,0xffd4d4dc);detail.setGravity(Gravity.LEFT);detail.setLineSpacing(0,1.25f);UiStyle.applyTabular(detail);box.addView(detail);
-  Runnable fill=()->detail.setText(UsbExclusive.describe(act,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.usbStatus(),service==null?"":service.engineNote(),service==null?"":service.sleepTimerSummary(),service==null?"":service.uacKeepAliveNote(),service==null?"":service.lastPauseReason(),service==null?"":service.audioTelemetry()));
+  Runnable fill=()->detail.setText(UsbExclusive.describe(act,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.usbStatus(),service==null?"":service.engineNote(),service==null?"":service.sleepTimerSummary(),service==null?"":service.uacKeepAliveNote(),service==null?"":service.lastPauseReason(),service==null?"":service.audioTelemetry(),service==null?null:service.smartAutoDecision()));
   fill.run();
   Button btInspectBtn=act.button("读取蓝牙真实编码与码率（LDAC / LHDC / aptX / AAC）",()->act.requestBluetoothInspectPermission(fill));
   btInspectBtn.setTextSize(12f);
@@ -644,10 +640,10 @@ final class SoundConsoleUi {
  }
 
  private static void applyRecommendedTuning(MainActivity act,PlayerService service,Runnable onUpdated){
+  HiFiDsp.applyMasterMode(act,1);
   if(UsbExclusive.smartAutoTune(act)){
    if(service!=null)service.setSmartAutoTuneEnabled(false);else UsbExclusive.setSmartAutoTune(act,false);
   }
-  HiFiDsp.applyMasterMode(act,1);
   boolean outChanged=UsbExclusive.oversampleMode(act)!=UsbExclusive.OVERSAMPLE_OFF;
   UsbExclusive.setOversampleMode(act,UsbExclusive.OVERSAMPLE_OFF);
   UsbExclusive.setFilterMode(act,UsbExclusive.FILTER_MIN_PHASE);
@@ -678,11 +674,19 @@ final class SoundConsoleUi {
  private static void showAdvancedTuning(MainActivity act,PlayerService service,Runnable onUpdated){
   ScrollView scroll=new ScrollView(act);LinearLayout box=new LinearLayout(act);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(act.dp(16),act.dp(8),act.dp(16),act.dp(8));scroll.addView(box);
   final Runnable[] sync=new Runnable[1];
+  java.util.function.Supplier<HiFiDsp.Config> curCfg=()->service!=null?service.effectiveDspConfig():HiFiDsp.load(act);
+  Runnable refreshOnly=()->{if(service!=null)service.refreshDsp();sync[0].run();if(onUpdated!=null)onUpdated.run();};
+  java.util.function.Consumer<HiFiDsp.Config> commitManual=cfg->{
+   HiFiDsp.save(act,cfg);
+   if(UsbExclusive.smartAutoTune(act)){
+    if(service!=null)service.setSmartAutoTuneEnabled(false);else UsbExclusive.setSmartAutoTune(act,false);
+   }
+  };
   Runnable notify=()->{
    if(UsbExclusive.smartAutoTune(act)){
     if(service!=null)service.setSmartAutoTuneEnabled(false);else UsbExclusive.setSmartAutoTune(act,false);
    }
-   if(service!=null)service.refreshDsp();sync[0].run();if(onUpdated!=null)onUpdated.run();
+   refreshOnly.run();
   };
 
   int accent=act.uiAccentColor();
@@ -701,7 +705,7 @@ final class SoundConsoleUi {
   box.addView(quickRow,qrLp);
   Button pickStyleBtn=act.button("换一种听感",()->{
    String[] styles=Arrays.copyOfRange(HiFiDsp.MASTER_MODE_NAMES,1,HiFiDsp.MASTER_MODE_NAMES.length);
-   int cur=HiFiDsp.activeMasterMode(act)-1;
+   int cur=(service!=null?service.effectiveMasterMode():HiFiDsp.activeMasterMode(act))-1;
    act.showStyled(new AlertDialog.Builder(act).setTitle("选择八大听感")
     .setSingleChoiceItems(styles,cur,(d,w)->{
      HiFiDsp.applyMasterMode(act,w+1);
@@ -714,51 +718,49 @@ final class SoundConsoleUi {
    HiFiDsp.resetBitPerfect(act);
    UsbExclusive.setOversampleMode(act,UsbExclusive.OVERSAMPLE_OFF);
    UsbExclusive.setHqMode(act,HqUpsamplerEngine.MODE_OFF);
-   UsbExclusive.setStemPreset(act,StemMixerEngine.PRESET_OFF);
-   UsbExclusive.setPhaseLinearMode(act,false);
-   UsbExclusive.setHeadTrackingMode(act,HeadTracker.MODE_OFF);
    if(service!=null){service.setSmartAutoTuneEnabled(false);service.syncHeadTracker();if(wasOut)service.outputModeChanged();else service.refreshDsp();}
    sync[0].run();if(onUpdated!=null)onUpdated.run();
   });
   act.addButton(quickRow,pickStyleBtn);act.addButton(quickRow,resetPureBtn);
   box.addView(act.hairlineDivider());
 
-  Button mbBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("3 段 LR4 母带重制").setSingleChoiceItems(HiFiDsp.MULTIBAND_NAMES,HiFiDsp.load(act).multiband,(d,w)->{HiFiDsp.save(act,HiFiDsp.load(act).withMultiband(w));d.dismiss();notify.run();}).setNegativeButton("取消",null).create()));
-  Button holoBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("全息脱塞声场").setSingleChoiceItems(HiFiDsp.HOLO_NAMES,HiFiDsp.load(act).holographic,(d,w)->{HiFiDsp.save(act,HiFiDsp.load(act).withHolographic(w));d.dismiss();notify.run();}).setNegativeButton("取消",null).create()));
-  Button dseeBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("DSEE 极清双倍频泛音重建").setSingleChoiceItems(HiFiDsp.DSEE_NAMES,HiFiDsp.load(act).dseeMode,(d,w)->{HiFiDsp.save(act,HiFiDsp.load(act).withDseeMode(w));d.dismiss();notify.run();}).setNegativeButton("取消",null).create()));
-  Button convBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("实时 2x2 分区 FFT 卷积脉冲").setSingleChoiceItems(Convolver.PRESET_NAMES,HiFiDsp.load(act).convolver,(d,w)->{
+  Button mbBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("3 段 LR4 母带重制").setSingleChoiceItems(HiFiDsp.MULTIBAND_NAMES,curCfg.get().multiband,(d,w)->{commitManual.accept(curCfg.get().withMultiband(w));d.dismiss();refreshOnly.run();}).setNegativeButton("取消",null).create()));
+  Button holoBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("全息脱塞声场").setSingleChoiceItems(HiFiDsp.HOLO_NAMES,curCfg.get().holographic,(d,w)->{commitManual.accept(curCfg.get().withHolographic(w));d.dismiss();refreshOnly.run();}).setNegativeButton("取消",null).create()));
+  Button dseeBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("DSEE 极清双倍频泛音重建").setSingleChoiceItems(HiFiDsp.DSEE_NAMES,curCfg.get().dseeMode,(d,w)->{commitManual.accept(curCfg.get().withDseeMode(w));d.dismiss();refreshOnly.run();}).setNegativeButton("取消",null).create()));
+  Button convBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("实时 2x2 分区 FFT 卷积脉冲").setSingleChoiceItems(Convolver.PRESET_NAMES,curCfg.get().convolver,(d,w)->{
    if(w==Convolver.PRESET_CUSTOM_IRS && !Convolver.hasCustomIr(act)){
     d.dismiss();act.pickCustomIrFile(notify);
     act.toast("请选择手机中的 .irs 或 .wav 脉冲文件");return;
    }
-   HiFiDsp.save(act,HiFiDsp.load(act).withConvolver(w));d.dismiss();notify.run();
+   commitManual.accept(curCfg.get().withConvolver(w));d.dismiss();refreshOnly.run();
   }).setNegativeButton("取消",null).create()));
   Button irsBtn=act.button("",()->act.pickCustomIrFile(notify));
-  Button clarityBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("瞬态解析「揭纱开窗」").setSingleChoiceItems(HiFiDsp.CLARITY_NAMES,HiFiDsp.load(act).clarity,(d,w)->{HiFiDsp.save(act,HiFiDsp.load(act).withClarity(w));d.dismiss();notify.run();}).setNegativeButton("取消",null).create()));
-  Button subBassBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("心理声学「虚拟低音炮」").setSingleChoiceItems(HiFiDsp.SUBBASS_NAMES,HiFiDsp.load(act).subBass,(d,w)->{HiFiDsp.save(act,HiFiDsp.load(act).withSubBass(w));d.dismiss();notify.run();}).setNegativeButton("取消",null).create()));
-  Button eqBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("耳机与曲风均衡预设").setSingleChoiceItems(HiFiDsp.EQ_NAMES,HiFiDsp.load(act).eqPreset,(d,w)->{HiFiDsp.save(act,HiFiDsp.load(act).withEqPreset(w));d.dismiss();notify.run();}).setNegativeButton("取消",null).create()));
-  Button peqBtn=act.button("",()->showParametricEq(act,notify));
-  Button cfBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("BS2B 耳机自然交叉馈电").setSingleChoiceItems(HiFiDsp.CROSSFEED_NAMES,HiFiDsp.load(act).crossfeed,(d,w)->{HiFiDsp.save(act,HiFiDsp.load(act).withCrossfeed(w));d.dismiss();notify.run();}).setNegativeButton("取消",null).create()));
-  Button stageBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("M/S 空间声场").setSingleChoiceItems(HiFiDsp.STAGE3D_NAMES,HiFiDsp.load(act).stage3d,(d,w)->{HiFiDsp.save(act,HiFiDsp.load(act).withStage3d(w));d.dismiss();notify.run();}).setNegativeButton("取消",null).create()));
-  Button warmBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("甲类电子管胆味").setSingleChoiceItems(HiFiDsp.WARMTH_NAMES,HiFiDsp.load(act).warmth,(d,w)->{HiFiDsp.save(act,HiFiDsp.load(act).withWarmth(w));d.dismiss();notify.run();}).setNegativeButton("取消",null).create()));
+  Button clarityBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("瞬态解析「揭纱开窗」").setSingleChoiceItems(HiFiDsp.CLARITY_NAMES,curCfg.get().clarity,(d,w)->{commitManual.accept(curCfg.get().withClarity(w));d.dismiss();refreshOnly.run();}).setNegativeButton("取消",null).create()));
+  Button subBassBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("心理声学「虚拟低音炮」").setSingleChoiceItems(HiFiDsp.SUBBASS_NAMES,curCfg.get().subBass,(d,w)->{commitManual.accept(curCfg.get().withSubBass(w));d.dismiss();refreshOnly.run();}).setNegativeButton("取消",null).create()));
+  Button eqBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("耳机与曲风均衡预设").setSingleChoiceItems(HiFiDsp.EQ_NAMES,curCfg.get().eqPreset,(d,w)->{commitManual.accept(curCfg.get().withEqPreset(w));d.dismiss();refreshOnly.run();}).setNegativeButton("取消",null).create()));
+  Button peqBtn=act.button("",()->showParametricEq(act,refreshOnly));
+  Button cfBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("BS2B 耳机自然交叉馈电").setSingleChoiceItems(HiFiDsp.CROSSFEED_NAMES,curCfg.get().crossfeed,(d,w)->{commitManual.accept(curCfg.get().withCrossfeed(w));d.dismiss();refreshOnly.run();}).setNegativeButton("取消",null).create()));
+  Button stageBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("M/S 空间声场").setSingleChoiceItems(HiFiDsp.STAGE3D_NAMES,curCfg.get().stage3d,(d,w)->{commitManual.accept(curCfg.get().withStage3d(w));d.dismiss();refreshOnly.run();}).setNegativeButton("取消",null).create()));
+  Button warmBtn=act.button("",()->act.showStyled(new AlertDialog.Builder(act).setTitle("甲类电子管胆味").setSingleChoiceItems(HiFiDsp.WARMTH_NAMES,curCfg.get().warmth,(d,w)->{commitManual.accept(curCfg.get().withWarmth(w));d.dismiss();refreshOnly.run();}).setNegativeButton("取消",null).create()));
 
+  HiFiDsp.Config initDc=curCfg.get();
   for(Button b:new Button[]{mbBtn,holoBtn,dseeBtn,convBtn}){box.addView(b,new LinearLayout.LayoutParams(-1,act.dp(42)){{setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(2));}});}
   TextView convMixLabel=act.text("",13,Color.WHITE);convMixLabel.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);convMixLabel.setPadding(act.dp(6),act.dp(2),act.dp(6),0);UiStyle.applyTabular(convMixLabel);box.addView(convMixLabel);
-  SeekBar convMixBar=new SeekBar(act);convMixBar.setMin(20);convMixBar.setMax(100);convMixBar.setProgress(HiFiDsp.load(act).convMix);
+  SeekBar convMixBar=new SeekBar(act);convMixBar.setMin(20);convMixBar.setMax(100);convMixBar.setProgress(initDc.convMix);
   convMixBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));convMixBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
   box.addView(convMixBar,new LinearLayout.LayoutParams(-1,act.dp(36)));
   for(Button b:new Button[]{irsBtn,clarityBtn,subBassBtn,eqBtn,peqBtn,cfBtn,stageBtn,warmBtn}){box.addView(b,new LinearLayout.LayoutParams(-1,act.dp(42)){{setMargins(act.dp(4),act.dp(2),act.dp(4),act.dp(2));}});}
 
   TextView bassLabel=act.text("",13,Color.WHITE);bassLabel.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);bassLabel.setPadding(act.dp(6),act.dp(4),act.dp(6),0);UiStyle.applyTabular(bassLabel);box.addView(bassLabel);
-  SeekBar bassBar=new SeekBar(act);bassBar.setMin(0);bassBar.setMax(12);bassBar.setProgress(HiFiDsp.load(act).bassDb+6);bassBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));bassBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));box.addView(bassBar,new LinearLayout.LayoutParams(-1,act.dp(36)));
+  SeekBar bassBar=new SeekBar(act);bassBar.setMin(0);bassBar.setMax(12);bassBar.setProgress(initDc.bassDb+6);bassBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));bassBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));box.addView(bassBar,new LinearLayout.LayoutParams(-1,act.dp(36)));
   TextView vocalLabel=act.text("",13,Color.WHITE);vocalLabel.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);vocalLabel.setPadding(act.dp(6),act.dp(2),act.dp(6),0);UiStyle.applyTabular(vocalLabel);box.addView(vocalLabel);
-  SeekBar vocalBar=new SeekBar(act);vocalBar.setMin(0);vocalBar.setMax(12);vocalBar.setProgress(HiFiDsp.load(act).vocalDb+6);vocalBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));vocalBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));box.addView(vocalBar,new LinearLayout.LayoutParams(-1,act.dp(36)));
+  SeekBar vocalBar=new SeekBar(act);vocalBar.setMin(0);vocalBar.setMax(12);vocalBar.setProgress(initDc.vocalDb+6);vocalBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));vocalBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));box.addView(vocalBar,new LinearLayout.LayoutParams(-1,act.dp(36)));
   TextView deessLabel=act.text("",13,Color.WHITE);deessLabel.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);deessLabel.setPadding(act.dp(6),act.dp(2),act.dp(6),0);UiStyle.applyTabular(deessLabel);box.addView(deessLabel);
-  SeekBar deessBar=new SeekBar(act);deessBar.setMin(0);deessBar.setMax(8);deessBar.setProgress(HiFiDsp.load(act).deessDb+6);deessBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));deessBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));box.addView(deessBar,new LinearLayout.LayoutParams(-1,act.dp(36)));
+  SeekBar deessBar=new SeekBar(act);deessBar.setMin(0);deessBar.setMax(8);deessBar.setProgress(initDc.deessDb+6);deessBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));deessBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));box.addView(deessBar,new LinearLayout.LayoutParams(-1,act.dp(36)));
   TextView airLabel=act.text("",13,Color.WHITE);airLabel.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);airLabel.setPadding(act.dp(6),act.dp(2),act.dp(6),0);UiStyle.applyTabular(airLabel);box.addView(airLabel);
-  SeekBar airBar=new SeekBar(act);airBar.setMin(0);airBar.setMax(12);airBar.setProgress(HiFiDsp.load(act).airDb+6);airBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));airBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));box.addView(airBar,new LinearLayout.LayoutParams(-1,act.dp(36)));
+  SeekBar airBar=new SeekBar(act);airBar.setMin(0);airBar.setMax(12);airBar.setProgress(initDc.airDb+6);airBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));airBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));box.addView(airBar,new LinearLayout.LayoutParams(-1,act.dp(36)));
   TextView balLabel=act.text("",13,Color.WHITE);balLabel.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);balLabel.setPadding(act.dp(6),act.dp(2),act.dp(6),0);UiStyle.applyTabular(balLabel);box.addView(balLabel);
-  SeekBar balBar=new SeekBar(act);balBar.setMin(0);balBar.setMax(30);balBar.setProgress(HiFiDsp.load(act).balanceSteps+15);balBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));balBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));box.addView(balBar,new LinearLayout.LayoutParams(-1,act.dp(36)));
+  SeekBar balBar=new SeekBar(act);balBar.setMin(0);balBar.setMax(30);balBar.setProgress(initDc.balanceSteps+15);balBar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));balBar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));box.addView(balBar,new LinearLayout.LayoutParams(-1,act.dp(36)));
 
   String[] tTitles={
    "智能等响度补偿 + 3ms 前瞻砖墙限幅（防开调音掉音量与破音）",
@@ -770,24 +772,24 @@ final class SoundConsoleUi {
    final int idx=i;CheckedTextView r=(CheckedTextView)act.getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,box,false);
    r.setText(tTitles[i]);r.setTextColor(Color.WHITE);r.setTextSize(13);r.setPadding(act.dp(8),act.dp(8),act.dp(8),act.dp(8));
    r.setOnClickListener(v->{
-    HiFiDsp.Config cur=HiFiDsp.load(act);
-    if(idx==0)HiFiDsp.save(act,cur.withLoudnessMakeup(!cur.loudnessMakeup));
-    else if(idx==1)HiFiDsp.save(act,cur.withIspProtect(!cur.ispProtect));
-    else HiFiDsp.save(act,cur.withLoudnessNorm(!cur.loudnessNorm));
-    notify.run();
+    HiFiDsp.Config cur=curCfg.get();
+    if(idx==0)commitManual.accept(cur.withLoudnessMakeup(!cur.loudnessMakeup));
+    else if(idx==1)commitManual.accept(cur.withIspProtect(!cur.ispProtect));
+    else commitManual.accept(cur.withLoudnessNorm(!cur.loudnessNorm));
+    refreshOnly.run();
    });
    tRows[i]=r;box.addView(r);
   }
   convMixBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-   public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){notify.run();}
-   public void onProgressChanged(SeekBar s,int p,boolean user){if(!user)return;HiFiDsp.save(act,HiFiDsp.load(act).withConvMix(p));convMixLabel.setText("卷积脉冲混合度（干湿比）  "+p+"%");if(service!=null)service.refreshDsp();}
+   public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){refreshOnly.run();}
+   public void onProgressChanged(SeekBar s,int p,boolean user){if(!user)return;commitManual.accept(curCfg.get().withConvMix(p));convMixLabel.setText("卷积脉冲混合度（干湿比）  "+p+"%");if(service!=null)service.refreshDsp();}
   });
   SeekBar.OnSeekBarChangeListener toneListener=new SeekBar.OnSeekBarChangeListener(){
-   public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){notify.run();}
+   public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){refreshOnly.run();}
    public void onProgressChanged(SeekBar s,int p,boolean user){
     if(!user)return;
     int bDb=bassBar.getProgress()-6,vDb=vocalBar.getProgress()-6,dDb=deessBar.getProgress()-6,aDb=airBar.getProgress()-6,bal=balBar.getProgress()-15;
-    HiFiDsp.save(act,HiFiDsp.load(act).withTones(bDb,vDb,dDb,aDb,bal));
+    commitManual.accept(curCfg.get().withTones(bDb,vDb,dDb,aDb,bal));
     bassLabel.setText("低频下潜微调（62Hz）  "+HiFiDsp.dbOffsetLabel(bDb));
     vocalLabel.setText("人声贴耳微调（1.45kHz）  "+HiFiDsp.dbOffsetLabel(vDb));
     deessLabel.setText("女声齿音控制（6.8kHz）  "+HiFiDsp.dbOffsetLabel(dDb));
@@ -798,7 +800,7 @@ final class SoundConsoleUi {
   };
   bassBar.setOnSeekBarChangeListener(toneListener);vocalBar.setOnSeekBarChangeListener(toneListener);deessBar.setOnSeekBarChangeListener(toneListener);airBar.setOnSeekBarChangeListener(toneListener);balBar.setOnSeekBarChangeListener(toneListener);
   sync[0]=()->{
-   HiFiDsp.Config dc=HiFiDsp.load(act);String irName=Convolver.customIrName(act);
+   HiFiDsp.Config dc=curCfg.get();String irName=Convolver.customIrName(act);
    String profName=HiFiDsp.PROFILE_SHORT[HiFiDsp.activeProfile(act)];
    autoHint.setText("看不懂下面这些直接点上面就行：自动按「"+profName+"」配好旗舰揭纱解析、DSEE 空气泛音与防破音，原生采样率零重采样直出（保留左右平衡、深夜补偿与已导入 PEQ）。");
    mbBtn.setText("母带重制："+HiFiDsp.MULTIBAND_NAMES[dc.multiband]);

@@ -237,8 +237,6 @@ public final class HiFiDsp {
   }
   public String compactButtonLabel(){
    if(abBypass)return "原声对比";
-   if(convolver==Convolver.PRESET_DMPZ1 && multiband>0)return "音质·金砖母带";
-   if(convolver==Convolver.PRESET_HD800S)return "音质·HD800S";
    if(convolver>0)return "音质·"+Convolver.PRESET_SHORT[convolver];
    if(multiband>0)return "音质·母带重制";
    if(holographic>0)return "音质·全息脱塞";
@@ -489,12 +487,23 @@ public final class HiFiDsp {
    .putInt(pre+"dspTuningVer",TUNING_VER)
    .apply();
  }
+ public static Config setNightLoudness(Context c,boolean on){
+  int prof=activeProfile(c);
+  int mm=activeMasterMode(c);
+  Config next=loadProfile(c,prof).withNightLoudness(on);
+  int keepMode=next.isBitPerfectBypass()?0:(mm>0?mm:-1);
+  saveProfile(c,prof,next,keepMode);
+  return next;
+ }
  public static void resetBitPerfect(Context c){
-  abBypass=false;
+  abBypass=false;abVer++;
   ParametricEq.clear(c);
   UsbExclusive.setHallFdnMode(c,HallFdnEngine.MODE_AUTO);
   UsbExclusive.setHrtfMode(c,HrtfEngine.MODE_OFF);
   UsbExclusive.setDynRestoreMode(c,DynamicRestorer.MODE_OFF);
+  UsbExclusive.setStemPreset(c,StemMixerEngine.PRESET_OFF);
+  UsbExclusive.setHeadTrackingMode(c,HeadTracker.MODE_OFF);
+  UsbExclusive.setPhaseLinearMode(c,false);
   saveProfile(c,activeProfile(c),new Config(0,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100),0);
  }
 

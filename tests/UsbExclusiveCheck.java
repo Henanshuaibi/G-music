@@ -1994,7 +1994,14 @@ public final class UsbExclusiveCheck {
   }
   expect(acgDec!=null && acgDec.mode==7,"v2.10 Dense high-energy ACG/rock commits ACG Anisong (7): got "+(acgDec==null?-1:acgDec.mode));
 
-  System.out.println("PASS: v2.10 Smart Auto-Tune & 8 Zero-Overlap Modes Suite (Migration + 8x4 Contrast + Metadata Anti-FP + VAD Silence + Pop-Intro Guard + Genre Fingerprints)");
+  // v2.11 Regression Checks: compactButtonLabel uses Convolver.PRESET_SHORT without stale legacy overrides
+  HiFiDsp.Config dmpCfg=new HiFiDsp.Config(0,0,0,0,0,false,0,0,0,0,true,false,false,ParametricEq.EMPTY,Convolver.PRESET_DMPZ1,0,0,true,1,0,0,100);
+  expect(("音质·"+Convolver.PRESET_SHORT[Convolver.PRESET_DMPZ1]).equals(dmpCfg.compactButtonLabel()),"v2.11 compactButtonLabel delegates cleanly to Convolver.PRESET_SHORT");
+  int abBefore=HiFiDsp.abVersion();
+  HiFiDsp.setAbBypass(true);HiFiDsp.setAbBypass(false);
+  expect(HiFiDsp.abVersion()==abBefore+2,"v2.11 HiFiDsp.abVersion increments monotonically on every A/B toggle");
+
+  System.out.println("PASS: v2.10/v2.11 Smart Auto-Tune & 8 Zero-Overlap Modes Suite (Migration + 8x4 Contrast + Metadata Anti-FP + VAD Silence + Pop-Intro Guard + Genre Fingerprints + v2.11 Fixes)");
  }
  private static byte[] buildSyntheticHdf5Sofa(int fs,int irLen){
   // Build a genuine spec-compliant HDF5 Superblock v2 file containing Data.IR [12][2][irLen], SourcePosition [12][3], Data.SamplingRate [1]

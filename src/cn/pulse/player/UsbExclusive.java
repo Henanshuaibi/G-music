@@ -534,15 +534,20 @@ public final class UsbExclusive {
   return describe(context,audio,uacSession,currentSpec,lastUsb,engineDetail,sleepDesc,keepAliveNote,lastPauseReason,"");
  }
  public static String describe(Context context,AudioManager audio,UsbDacDriver.Session uacSession,SourceSpec currentSpec,String lastUsb,String engineDetail,String sleepDesc,String keepAliveNote,String lastPauseReason,String telemetry){
+  return describe(context,audio,uacSession,currentSpec,lastUsb,engineDetail,sleepDesc,keepAliveNote,lastPauseReason,telemetry,null);
+ }
+ public static String describe(Context context,AudioManager audio,UsbDacDriver.Session uacSession,SourceSpec currentSpec,String lastUsb,String engineDetail,String sleepDesc,String keepAliveNote,String lastPauseReason,String telemetry,SmartAutoTuner.Decision smart){
   boolean usb=enabled(context),hires=hiResEngine(context),keepFocus=ignoreFocusLoss(context);int vol=uacVolume(context);
-  HiFiDsp.Config dsp=HiFiDsp.load(context);
+  boolean autoOn=smartAutoTune(context) && smart!=null;
+  HiFiDsp.Config baseDsp=HiFiDsp.load(context);
+  HiFiDsp.Config dsp=autoOn?HiFiDsp.buildMasterMode(HiFiDsp.activeProfile(context),smart.mode,baseDsp):baseDsp;
   StringBuilder b=new StringBuilder();
   boolean bgOk=true;
   try{android.os.PowerManager pm=(android.os.PowerManager)context.getSystemService(Context.POWER_SERVICE);if(pm!=null)bgOk=pm.isIgnoringBatteryOptimizations(context.getPackageName());}catch(RuntimeException ignored){}
   boolean btNow=(uacSession==null || !uacSession.healthy()) && hasBluetoothOutput(audio);
   String btLabel=btNow?bluetoothName(audio):"";
   b.append("【当前音源】").append(currentSpec==null?SourceSpec.UNKNOWN.detail():currentSpec.detail()).append("\n");
-  b.append("【智能调音】").append(smartAutoTune(context)?"已开启（按曲名/歌手 0ms + 跳过前奏静音双阶段声学识别自动匹配八大模式）":"未开启（当前使用手动选定听感）").append("\n");
+  b.append("【智能调音】").append(autoOn?((smart.userLocked?"已锁定「":"已自动匹配「")+HiFiDsp.MASTER_MODE_NAMES[smart.mode]+"」（"+smart.reason+"）"):(smartAutoTune(context)?"已开启（等待播放时自动识别）":"未开启（当前使用手动选定听感）")).append("\n");
   b.append("【B站无损】").append(BiliClient.hasUserSessdata(context)?"已填 SESSDATA（优先直拉 24bit/96kHz Hi-Res FLAC）":"游客模式（多为 128–204k AAC；下方填 SESSDATA 可解锁真无损）").append("\n");
   if(telemetry!=null && !telemetry.isEmpty())b.append("【实时监测】").append(telemetry).append("\n");
   int fdnU=hallFdnMode(context),effFdn=HallFdnEngine.resolveEffectiveMode(fdnU,dsp.convolver);
@@ -568,7 +573,7 @@ public final class UsbExclusive {
   b.append("\n");
   int osMode=oversampleMode(context),fltMode=filterMode(context);
   b.append("【升频滤波】").append(hqm>0?HqUpsamplerEngine.MODE_NAMES[hqm]:(osMode==OVERSAMPLE_OFF?"关闭（原生采样率 Bit-Perfect）":((osMode==OVERSAMPLE_4X?"4x":"2x")+" 整数倍升频 · "+FILTER_NAMES[fltMode]))).append("\n");
-  b.append("【声学引擎】").append(btNow && btEnhance(context) && dsp.eqPreset==0 && dsp.convolver==0?("蓝牙智能增强已激活（"+btLabel+"）"+(dsp.shortTag().isEmpty()?"":" + "+dsp.shortTag())):(HiFiDsp.PROFILE_NAMES[HiFiDsp.activeProfile(context)]+" · "+(dsp.isBitPerfectBypass()?"纯 Bit-Perfect 源码直通":dsp.shortTag()))).append("\n");
+  b.append("【声学引擎】").append(btNow && btEnhance(context) && dsp.eqPreset==0 && dsp.convolver==0?("蓝牙智能增强已激活（"+btLabel+"）"+(dsp.shortTag().isEmpty()?"":" + "+dsp.shortTag())):(HiFiDsp.PROFILE_NAMES[HiFiDsp.activeProfile(context)]+" · "+(autoOn?((smart.userLocked?"已锁·":"智选·")+HiFiDsp.MASTER_MODE_NAMES[smart.mode]+" · "):"")+(dsp.isBitPerfectBypass()?"纯 Bit-Perfect 源码直通":dsp.shortTag()))).append("\n");
   if(btNow){
    BluetoothInspector.CodecInfo ci=BluetoothInspector.current();
    b.append("【蓝牙链路】").append(ci.known()?ci.detailLine():("已连接 "+btLabel)).append(" · 750ms 抗抖动浮点缓冲 + 防编码破音保护\n");

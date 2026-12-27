@@ -1,5 +1,12 @@
 # G music 更新日志
 
+## 2.11（v2.10 智能调音与调音台全链路专项修 bug）
+
+- **修复无缝切歌（Gapless）与智能调音竞态**（[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：`armAutoTune` 与声学回调严格绑定目标曲目 `trackUrl`，无缝拼接切入下一首瞬间先停听上一首会话，`onAutoTuneResult` 校验 `trackUrl` 匹配当前曲目才生效写缓存，彻底杜绝跨曲污染缓存。
+- **修复 B站 / YouTube 延迟解析元数据未触发智选与空队列残留**（[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：异步拉回真实标题/作者/分集 URL 后自动补跑 0ms 智能识别；清空队列同步清掉 `smartDecision`，冷启动暂停态预载已记忆的智选标签。
+- **修复「深夜小音量补低频」清空主模式高亮 & 进阶调音滑块接管**（[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)）：新增 `HiFiDsp.setNightLoudness()` 保留当前八大模式高亮且勾选态读取实际生效配置；「10段PEQ与专业调音」统一以当前生效配置起步并在拖动时实时接管（不覆盖已导入 PEQ）；统一收拢 `HiFiDsp.resetBitPerfect()`（补齐 `abVer++` 及分轨/头追/线性相位重置）并移除 `compactButtonLabel()` 旧 16 模式特判。
+- **主屏调音按钮防截断 & 诊断页同步智选状态**（[MainActivity.java](src/cn/pulse/player/MainActivity.java)、[UsbExclusive.java](src/cn/pulse/player/UsbExclusive.java)）：主屏左下角按钮扩宽至 `118dp` / `11sp`，完整显示 7 字「智选·旗舰揭纱」/「已锁·维也纳厅」不省略；「完整硬件链路与实时诊断」同步反映当前智选生效模式与 FDN 状态。
+
 ## 2.10（按歌自动智选调音 + 八大零重叠 4×2 高对比听感 + 单层零弹窗调音面板）
 
 - **按歌自动智选调音（双层零依赖抗误判引擎）**（[SmartAutoTuner.java](src/cn/pulse/player/SmartAutoTuner.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：
