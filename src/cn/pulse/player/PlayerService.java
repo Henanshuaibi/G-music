@@ -423,17 +423,93 @@ public class PlayerService extends MediaBrowserService {
    Track cur=current();
    if(cur!=null && autoUrl.equals(cur.url))play(index);
   }
+  private SmartAutoTuner.Decision smartDecision=null;
+  public SmartAutoTuner.Decision smartAutoDecision(){return UsbExclusive.smartAutoTune(this)?smartDecision:null;}
+  public int effectiveMasterMode(){return (UsbExclusive.smartAutoTune(this) && smartDecision!=null)?smartDecision.mode:HiFiDsp.activeMasterMode(this);}
+  public HiFiDsp.Config effectiveDspConfig(){return resolveEffectiveDspConfig();}
+  private HiFiDsp.Config resolveEffectiveDspConfig(){
+   HiFiDsp.Config base=HiFiDsp.load(this);
+   if(UsbExclusive.smartAutoTune(this) && smartDecision!=null){
+    return HiFiDsp.buildMasterMode(HiFiDsp.activeProfile(this),smartDecision.mode,base);
+   }
+   return base;
+  }
+  private void applySmartAutoTuneForCurrentTrack(){
+   if(!UsbExclusive.smartAutoTune(this)){
+    smartDecision=null;
+    if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false);
+    refreshDsp();
+    return;
+   }
+   Track cur=current();
+   if(cur==null){smartDecision=null;refreshDsp();return;}
+   SmartAutoTuner.Decision d=SmartAutoTuner.resolveInitial(this,cur.url,cur.title,cur.artist);
+   smartDecision=d;
+   if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(!d.locked);
+   refreshDsp();
+  }
+  public void setSmartAutoTuneEnabled(boolean on){
+   UsbExclusive.setSmartAutoTune(this,on);
+   if(on){
+    HiFiDsp.setAbBypass(false);
+    applySmartAutoTuneForCurrentTrack();
+   }else{
+    smartDecision=null;
+    if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false);
+    refreshDsp();
+   }
+  }
+  /** Unified mode selector: locks per-track preference when Smart Auto-Tune is on, or updates global profile when manual. */
+  public void selectMasterMode(int mode){
+   if(mode==0){
+    UsbExclusive.setSmartAutoTune(this,false);
+    smartDecision=null;
+    if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false);
+    HiFiDsp.applyMasterMode(this,0);
+    refreshDsp();
+    return;
+   }
+   if(UsbExclusive.smartAutoTune(this) && current()!=null){
+    HiFiDsp.setAbBypass(false);
+    SmartAutoTuner.saveUserOverride(this,current().url,mode);
+    smartDecision=new SmartAutoTuner.Decision(mode,"已锁定本首手动调音",true,true);
+    if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false);
+    refreshDsp();
+    return;
+   }
+   HiFiDsp.applyMasterMode(this,mode);
+   refreshDsp();
+  }
+  public void resetTrackAutoTune(){
+   Track cur=current();
+   if(cur!=null)SmartAutoTuner.clearUserOverride(this,cur.url);
+   applySmartAutoTuneForCurrentTrack();
+  }
+  private void onAutoTuneResult(int ticket,SmartAutoTuner.Decision d){
+   if(ticket!=generation || d==null || !UsbExclusive.smartAutoTune(this))return;
+   Track cur=current();
+   if(cur==null)return;
+   if(smartDecision!=null && smartDecision.userLocked)return;
+   SmartAutoTuner.saveAutoCache(this,cur.url,d.mode,d.reason);
+   smartDecision=d;
+   refreshDsp();
+  }
   AudioPlayer createPlayer(AudioPlayer.Listener listener){
    boolean btEnh=audio!=null && UsbExclusive.hasBluetoothOutput(audio) && UsbExclusive.btEnhance(this);
-   HiFiDsp.Config cfg=HiFiDsp.load(this);
-   boolean advOn=UsbExclusive.loadAdvParams(this).hasActiveProcess(cfg.convolver);
    Track cur=current();
+   boolean autoOn=UsbExclusive.smartAutoTune(this);
+   smartDecision=(autoOn && cur!=null)?SmartAutoTuner.resolveInitial(this,cur.url,cur.title,cur.artist):null;
+   HiFiDsp.Config cfg=resolveEffectiveDspConfig();
+   boolean advOn=UsbExclusive.loadAdvParams(this).hasActiveProcess(cfg.convolver);
    String u=cur==null?"":cur.url.toLowerCase(Locale.ROOT);
    boolean needNativeDsd=u.endsWith(".dsf") || u.endsWith(".dff");
-   if(!UsbExclusive.hiResEngine(this) && !UsbExclusive.enabled(this) && !btEnh && !UsbExclusive.earCareEnabled(this) && !advOn && !needNativeDsd && cfg.isBitPerfectBypass())return new AudioPlayer.Native(this,listener);
+   if(!UsbExclusive.hiResEngine(this) && !UsbExclusive.enabled(this) && !btEnh && !UsbExclusive.earCareEnabled(this) && !advOn && !needNativeDsd && !autoOn && cfg.isBitPerfectBypass())return new AudioPlayer.Native(this,listener);
    final int ticket=generation;
    HiResPlayer hp=new HiResPlayer(this,listener,(spec,note)->{if(ticket!=generation)return;sourceSpec=spec;engineNote=note;update();});
    hp.setGaplessCallback((next,spec,note)->onGaplessAdvanced(ticket,next,spec,note));
+   hp.setAutoTuneCallback(d->onAutoTuneResult(ticket,d));
+   hp.setDspConfig(cfg);
+   hp.armAutoTune(smartDecision!=null && !smartDecision.locked);
    hp.setSleepGain(currentSleepGain);
    hp.setAnalysisActive(!analysisOwners.isEmpty());
    return hp;
@@ -461,7 +537,8 @@ public class PlayerService extends MediaBrowserService {
    currentCover=null;coverTrackUrl="";
    reloadLyrics();reloadCover();
    bookmark(getSharedPreferences("MainActivity",0).edit()).apply();
-   update();
+   if(UsbExclusive.smartAutoTune(this))applySmartAutoTuneForCurrentTrack();
+   else update();
   }
   private void clearPlayerGapless(){
    if(player instanceof HiResPlayer)((HiResPlayer)player).clearGaplessNext();
@@ -522,7 +599,7 @@ public class PlayerService extends MediaBrowserService {
      try{
       if(hiRes && UsbDacDriver.isNativeReady()){
        boolean isDsd=spec.codec!=null && spec.codec.startsWith("DSD");
-       HiFiDsp.Config curCfg=HiFiDsp.load(this);
+       HiFiDsp.Config curCfg=resolveEffectiveDspConfig();
        HiFiDsp.AdvParams curAdv=UsbExclusive.loadAdvParams(this);
        boolean wantBp=!UsbExclusive.earCareEnabled(this) && (HiFiDsp.isAbBypass() || (curCfg.isBitPerfectBypass() && !curAdv.hasActiveProcess(curCfg.convolver)));
        boolean preferRawDsd=UsbExclusive.usbRawDsdEnabled(this);
@@ -594,7 +671,7 @@ public class PlayerService extends MediaBrowserService {
       hp.setUacGain(initUacGain);
       hp.setListeningVolume(initUacPct/100f);
       hp.setBitrateHint(bitrateKbps);
-      hp.setDspConfig(HiFiDsp.load(this));
+      hp.setDspConfig(resolveEffectiveDspConfig());
       hp.setSleepGain(currentSleepGain);
       hp.setPreProbedSpec(finalSpec);
       if(chosenUac!=null)hp.setUacSession(chosenUac);else hp.setUsbTarget(chosenSys);
@@ -1004,7 +1081,7 @@ public class PlayerService extends MediaBrowserService {
  public void refreshDsp(){
   syncHeadTracker();
   BluetoothInspector.refresh();
-  HiFiDsp.Config cfg=HiFiDsp.load(this);
+  HiFiDsp.Config cfg=resolveEffectiveDspConfig();
   HiFiDsp.AdvParams adv=UsbExclusive.loadAdvParams(this);
   boolean advOn=adv.hasActiveProcess(cfg.convolver);
   boolean uacOn=uacSession!=null && uacSession.healthy();
@@ -1019,7 +1096,7 @@ public class PlayerService extends MediaBrowserService {
     if(hp.isDopActive()!=wantDop && current()!=null && (ready || loading)){outputModeChanged();return;}
    }
    hp.setSpeakerSafe(spkSafe);hp.setBluetoothActive(btOn);hp.setDspConfig(cfg);update();
-  }else if((!cfg.isBitPerfectBypass() || advOn || btOn || UsbExclusive.earCareEnabled(this)) && current()!=null && (ready || loading))outputModeChanged();
+  }else if((!cfg.isBitPerfectBypass() || advOn || btOn || UsbExclusive.earCareEnabled(this) || UsbExclusive.smartAutoTune(this)) && current()!=null && (ready || loading))outputModeChanged();
   else update();
  }
  private UsbExclusive.SourceSpec cachedOrProbe(String source,Map<String,String> headers){
@@ -1189,8 +1266,9 @@ public class PlayerService extends MediaBrowserService {
   boolean spkSafe=audio!=null && !uacOn && !UsbExclusive.hasExternalOutput(audio);
   boolean dopOn=(player instanceof HiResPlayer) && ((HiResPlayer)player).isDopActive();
   String mode=dopOn?"DSD DoP直通":(uacOn?("USB 硬件独占 "+UsbExclusive.rateName(uac.sampleRate)+"/"+uac.profile.bitResolution+"bit"):(usbBitPerfectActive?"USB 独占":(btOn?"蓝牙音质增强":(player instanceof HiResPlayer?"Hi-Res 浮点":""))));
-  HiFiDsp.Config dspCfg=HiFiDsp.load(this);
-  String dspTag=spkSafe?"外放保护":dspCfg.shortTag();
+  HiFiDsp.Config dspCfg=resolveEffectiveDspConfig();
+  SmartAutoTuner.Decision sd=smartAutoDecision();
+  String dspTag=spkSafe?"外放保护":((sd!=null && !HiFiDsp.isAbBypass())?((sd.userLocked?"已锁·":"智选·")+HiFiDsp.MASTER_MODE_NAMES[sd.mode]):dspCfg.shortTag());
   StringBuilder b=new StringBuilder("正在播放");
   if(!badge.isEmpty())b.append(" · ").append(badge);
   if(!mode.isEmpty())b.append(" · ").append(mode);

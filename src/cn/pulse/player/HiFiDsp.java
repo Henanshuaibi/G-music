@@ -26,22 +26,14 @@ public final class HiFiDsp {
  };
  public static final String[] MASTER_MODE_NAMES={
   "纯原声直通",
-  "金砖母带",
-  "HD800S",
   "旗舰揭纱",
-  "静电极透",
-  "近场监听",
+  "醇厚胆机",
   "维也纳厅",
-  "万人现场",
-  "影院全景",
-  "女毒清甜",
-  "男声磁性",
-  "原声器乐",
-  "深夜柔听",
-  "甲类胆机",
-  "黑胶唱机",
+  "全景声场",
+  "清甜人声",
   "电音炮王",
-  "ACG燃曲"
+  "ACG燃曲",
+  "黑胶夜听"
  };
  public static final String[] MULTIBAND_NAMES={
   "关闭（原始动态）",
@@ -286,8 +278,8 @@ public final class HiFiDsp {
   return Math.max(0.0,Math.min(1.0,(0.72-volumeLevel)/0.57));
  }
 
- /** Pure builder for the 16 flagship one-tap Master Sound Modes (4x4 matrix, zero overlap, disciplined gain staging). */
- static Config buildMasterMode(int prof,int mode,Config cur){
+ /** Pure builder for the 8 zero-overlap high-contrast Master Sound Modes (4x2 matrix). */
+ public static Config buildMasterMode(int prof,int mode,Config cur){
   int iemEq=prof==PROFILE_IE200?1:(prof==PROFILE_MERMAID?2:(prof==PROFILE_BT?6:0));
   int iemDeess=(prof==PROFILE_IE200 || prof==PROFILE_MERMAID)?-2:0;
   int bal=cur==null?0:cur.balanceSteps;
@@ -296,65 +288,36 @@ public final class HiFiDsp {
   switch(mode){
    case 0:
     return new Config(0,0,0,0,0,false,0,0,bal,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100);
-   // Row 1: Reference & Resolution
-   case 1:
-    // 金砖母带：耳机物理校准 + 黑背景紧致低潜 + 晶透高频光泽 + >850Hz 颗粒瞬态 + 轻度微细节 + 2x微胆味
-    return new Config(iemEq,0,0,1,2,false,0,1,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_DMPZ1,1,0,true,1,1,1,92);
-   case 2:
-    // HD800S：开放大耳 2x2 广角脱塞声场 + 厅堂通透空气感
-    return new Config(iemEq,0,iemEq==1?-2:-1,0,2,false,0,0,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_HD800S,1,0,true,0,1,1,92);
-   case 3:{
-    // 旗舰揭纱（晶透亮丽版）：1024 阶亮透参考 FIR + 11.5kHz 晶亮空气 + >850Hz 零浊颗粒瞬态 + 零多段压缩发杂
+   case 1:{
+    // 旗舰揭纱：最亮、最脆、零混响拖尾——刀刻瞬态 + 极清空气 + 1024 阶晶透 FIR
     int conv=prof==PROFILE_IE200?Convolver.PRESET_IE200_FLAGSHIP:(prof==PROFILE_MERMAID?Convolver.PRESET_MERMAID_FLAGSHIP:Convolver.PRESET_OFF);
-    int eq=conv==0?(prof==PROFILE_BT?6:3):0;
-    int voc=conv==0?1:0;
-    int air=conv==0?(prof==PROFILE_BT?2:1):2;
+    int eq=conv==0?3:0;
+    int air=(prof==PROFILE_MERMAID || prof==PROFILE_GENERAL)?3:2;
     int deess=(conv==0 && prof==PROFILE_GENERAL)?-2:0;
-    return new Config(eq,0,0,voc,air,false,0,0,bal,deess,true,true,night,peq,conv,1,0,true,0,0,1,100);
+    return new Config(eq,0,0,0,air,false,0,0,bal,deess,true,true,night,peq,conv,2,0,true,0,0,1,100);
    }
+   case 2:
+    // 醇厚胆机：浓郁甲类电子管偶次谐波 + 饱满下潜 + 温润中频密度 + BS2B 自然外化（零刺耳模拟暖味）
+    return new Config(iemEq,0,iemEq==1?0:1,2,0,false,1,2,bal,iemEq>0?0:-2,true,false,night,peq,Convolver.PRESET_TUBE_CONSOLE,0,1,true,1,0,0,100);
+   case 3:
+    // 维也纳厅：1.90 秒 16 路 FDN 真金色大厅丝绒余韵 + 21.3ms 木质早期反射（古典/钢琴/学习纯音乐专属）
+    return new Config(iemEq,0,0,0,1,false,0,1,bal,0,true,true,night,peq,Convolver.PRESET_HALL,0,0,true,0,1,1,90);
    case 4:
-    // 静电极透（STAX/平板级极速瞬态）：轻盈低频 + 极速 >850Hz 刀刻瞬态 + 飘逸极高频空气（防三重高频过刺）
-    return new Config(iemEq,0,iemEq==1?-1:-1,0,1,false,0,0,bal,iemEq>0?0:iemDeess,true,true,night,peq,Convolver.PRESET_ELECTROSTATIC,2,0,true,0,1,1,100);
-   // Row 2: Spatial Soundstage
+    // 全景声场：一耳朵拉宽出脑的 3D 广角脱塞声场 + 宽幕影院/大编制空间感 + 紧致低潜
+    return new Config(iemEq,0,iemEq==1?-1:0,0,2,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_CINEMA_IMAX,1,1,true,0,2,1,94);
    case 5:
-    // 近场监听：真 2x2 HRTF 录音棚桌面音箱外化（零压缩、零瞬态泵浦，精准平衡监听）
-    return new Config(iemEq,0,iemEq==1?-1:0,0,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_STUDIO,0,0,true,0,0,1,100);
+    // 清甜人声：歌手直接拉到面前唱——清胸闷 + 人声近场浮雕 + 精准斩齿音 + 银铃水润泛音
+    return new Config(iemEq,0,-2,3,2,false,0,1,bal,iemEq>0?0:-2,true,true,night,peq,Convolver.PRESET_FEMALE_VOCAL,1,0,true,0,0,1,100);
    case 6:
-    // 维也纳厅：340ms 金色大厅双频空气吸收 2x2 丝绒声场 + 21.3ms 纯净钢琴起音 + 轻度零互调木质泛音（纯音乐/古典/学习久听零疲劳）
-    return new Config(iemEq,0,0,0,1,false,0,1,bal,0,true,true,night,peq,Convolver.PRESET_HALL,0,0,true,0,1,1,88);
+    // 电音炮王：澎湃 2 档虚拟低音炮 + 柏林超低潜箱体 + 深挖 210Hz 桶音 + 刀刻鼓点重锤
+    return new Config(iemEq,0,iemEq==1?0:2,0,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_CLUB_SUB,2,2,true,1,1,1,100);
    case 7:
-    // 万人现场：前排高能 PA 亮透人声 + 震撼大体育场 3D 声场 + 紧致现场冲击力
-    return new Config(iemEq,0,iemEq==1?0:1,1,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_LIVE_STADIUM,1,1,true,1,1,1,86);
+    // ACG燃曲：专治密集日系摇滚/动漫编曲——高速双踩极速瞬态 + 密集吉他墙拎出清晰人声 + 护耳斩刺
+    return new Config(iemEq,0,iemEq==1?0:1,2,2,false,0,0,bal,iemEq>0?0:-2,true,true,night,peq,Convolver.PRESET_ACG_ANISONG,2,1,true,2,0,1,100);
    case 8:
-    // 影院全景：IMAX 2x2 广域 3D 环绕 + 震撼 24-50Hz 极低频下潜 + 居中清晰对白
-    return new Config(iemEq,0,iemEq==1?0:1,1,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_CINEMA_IMAX,1,2,true,0,2,1,92);
-   // Row 3: Vocals & Acoustic
-   case 9:
-    // 女毒清甜：512 阶清胸闷甜润人声浮雕 FIR + 精准斩齿音 + 银铃晶亮泛音 + 轻度电子管水润
-    return new Config(iemEq,0,iemEq==1?-1:-1,2,2,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_FEMALE_VOCAL,1,0,true,0,0,1,100);
-   case 10:
-    // 男声磁性：128Hz 胸腔醇厚共鸣 + 265Hz 去闷 + 温润喉韵质感 + 轻度甲类胆味
-    return new Config(iemEq,0,iemEq==1?0:1,2,1,false,0,1,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_MALE_VOCAL,0,0,true,0,0,1,100);
-   case 11:
-    // 原声器乐：零混响录音室话筒 512 阶 FIR + 极速拨弦钢琴颗粒瞬态 + 晶亮泛音
-    return new Config(iemEq,0,iemEq==1?-1:0,0,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_ACOUSTIC_LIVE,2,0,true,0,0,1,100);
-   case 12:
-    // 深夜柔听：强制开启 ISO 226 低音量等响补偿 + 暖木 2x2 近场微空间 + 柔和高频防刺耳，睡前听零疲劳
-    return new Config(iemEq,0,iemEq==1?0:1,1,-1,false,0,1,bal,-2,true,false,true,peq,Convolver.PRESET_JAZZ_CLUB,0,0,true,0,0,0,78);
-   // Row 4: Analog & Groove
-   case 13:
-    // 甲类胆机：浓郁单端三极管 2x 零混叠偶次谐波 + BS2B 自然外化 + 清亮不闷的胆味光泽
-    return new Config(iemEq,0,iemEq==1?0:1,1,1,false,1,2,bal,iemEq>0?0:-2,true,true,night,peq,Convolver.PRESET_TUBE_CONSOLE,0,0,true,0,0,1,100);
-   case 14:
-    // 黑胶唱机：2x2 复古黑胶盘带暖声底 + 浓郁偶次谐波 + 自然 14kHz 高频滚降（无 DSEE 现代光泽）
-    return new Config(iemEq,0,iemEq==1?0:1,1,-2,false,0,2,bal,iemEq>0?0:-1,true,false,night,peq,Convolver.PRESET_VINYL_MASTER,0,0,true,0,0,0,100);
-   case 15:
-    // 电音炮王：2x2 柏林超低潜箱体 + 紧致 210Hz 去糊 + 澎湃虚拟低音炮 + 刀刻鼓点瞬态
-    return new Config(iemEq,0,iemEq==1?1:2,1,1,false,0,0,bal,0,true,true,night,peq,Convolver.PRESET_CLUB_SUB,2,2,true,1,1,1,100);
-   case 16:
    default:
-    // ACG燃曲：512 阶高速密集编曲分层 FIR + 刀刻双踩瞬态 + 晶亮高频空气防刺耳
-    return new Config(iemEq,0,iemEq==1?0:1,1,2,false,0,0,bal,iemEq>0?0:-1,true,true,night,peq,Convolver.PRESET_ACG_ANISONG,2,1,true,1,0,1,100);
+    // 黑胶夜听：强制 ISO 226 深夜小音量补偿 + 复古黑胶盘带暖声底 + 13kHz 自然滚降，睡前/老歌彻底零刺激
+    return new Config(iemEq,0,iemEq==1?0:1,1,-3,false,0,2,bal,-2,true,false,true,peq,Convolver.PRESET_VINYL_MASTER,0,0,true,0,0,0,100);
   }
  }
 
@@ -363,7 +326,13 @@ public final class HiFiDsp {
   return (oldMode>=0 && oldMode<map.length)?map[oldMode]:oldMode;
  }
 
- /** Applies one of the 16 flagship one-tap Master Sound Modes tailored to the active headphone profile. */
+ static int migrateLegacyMode210(int old16){
+  // Maps old 16-mode IDs (v1.40-v2.01) cleanly into the 8 zero-overlap modes
+  final int[] map={0, 2, 4, 1, 1, 4, 3, 4, 4, 5, 2, 1, 8, 2, 8, 6, 7};
+  return (old16>=0 && old16<map.length)?map[old16]:1;
+ }
+
+ /** Applies one of the 8 flagship one-tap Master Sound Modes tailored to the active headphone profile. */
  public static Config applyMasterMode(Context c,int mode){
   abBypass=false;abVer++;
   int prof=activeProfile(c);
@@ -386,10 +355,18 @@ public final class HiFiDsp {
   int idx=activeProfile(c);
   SharedPreferences p=c.getSharedPreferences("playback",0);
   String key=profilePrefix(idx)+"dspMasterMode";
-  if(p.contains(key))return p.getInt(key,-1);
+  if(p.contains(key)){
+   int raw=p.getInt(key,-1);
+   int ver=p.getInt(profilePrefix(idx)+"dspTuningVer",0);
+   if(raw>0 && ver<TUNING_VER){
+    int m=ver<140?migrateLegacyMode140(raw):raw;
+    return ver<210?migrateLegacyMode210(m):m;
+   }
+   return (raw>=0 && raw<MASTER_MODE_NAMES.length)?raw:-1;
+  }
   Config cur=loadProfile(c,idx);
   if(cur.isBitPerfectBypass())return 0;
-  if(idx==PROFILE_IE200 || idx==PROFILE_MERMAID)return 3;
+  if(idx==PROFILE_IE200 || idx==PROFILE_MERMAID)return 1;
   return -1;
  }
 
@@ -429,10 +406,10 @@ public final class HiFiDsp {
   ed.apply();
   return true;
  }
- private static final int TUNING_VER=200;
+ private static final int TUNING_VER=210;
  private static String profilePrefix(int profile){return profile<=0?"":("p"+profile+"_");}
  private static Config defaultForProfile(int profile){
-  if(profile==PROFILE_IE200 || profile==PROFILE_MERMAID)return buildMasterMode(profile,3,null);
+  if(profile==PROFILE_IE200 || profile==PROFILE_MERMAID)return buildMasterMode(profile,1,null);
   if(profile==PROFILE_BT)return new Config(6,0,0,0,2,false,0,0,0,0,true,true,false,ParametricEq.EMPTY,0,1,0,true,0,0,1,100);
   return new Config(0,0,0,0,0,false,0,0,0,0,false,false,false,ParametricEq.EMPTY,0,0,0,false,0,0,0,100);
  }
@@ -477,11 +454,14 @@ public final class HiFiDsp {
   );
   int savedMode=p.contains(pre+"dspMasterMode")?p.getInt(pre+"dspMasterMode",-1):-1;
   int savedVer=p.getInt(pre+"dspTuningVer",0);
-  if(savedMode>0 && savedMode<MASTER_MODE_NAMES.length && savedVer<TUNING_VER){
+  if(savedMode>0 && savedVer<TUNING_VER){
    int targetMode=savedVer<140?migrateLegacyMode140(savedMode):savedMode;
-   Config upgraded=buildMasterMode(idx,targetMode,loaded);
-   saveProfile(c,idx,upgraded,targetMode);
-   return upgraded;
+   if(savedVer<210)targetMode=migrateLegacyMode210(targetMode);
+   if(targetMode>=0 && targetMode<MASTER_MODE_NAMES.length){
+    Config upgraded=buildMasterMode(idx,targetMode,loaded);
+    saveProfile(c,idx,upgraded,targetMode);
+    return upgraded;
+   }
   }
   return loaded;
  }

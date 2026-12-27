@@ -141,6 +141,12 @@ public final class UsbExclusive {
  public static void setPhaseLinearMode(Context c,boolean on){
   if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("phaseLinearMode",on).apply();
  }
+ public static boolean smartAutoTune(Context c){
+  return c!=null && c.getSharedPreferences("playback",0).getBoolean("smartAutoTune",false);
+ }
+ public static void setSmartAutoTune(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("smartAutoTune",on).apply();
+ }
  public static int headTrackingMode(Context c){
   int v=c==null?HeadTracker.MODE_OFF:c.getSharedPreferences("playback",0).getInt("headTrackingMode",HeadTracker.MODE_OFF);
   return Math.max(HeadTracker.MODE_OFF,Math.min(HeadTracker.MODE_PHONE_GYRO,v));
@@ -481,11 +487,17 @@ public final class UsbExclusive {
   return false;
  }
  public static String compactSummary(Context context,AudioManager audio,UsbDacDriver.Session uacSession,SourceSpec currentSpec,String engineDetail,String telemetry){
-  HiFiDsp.Config dsp=HiFiDsp.load(context);
-  int mm=HiFiDsp.activeMasterMode(context);
+  return compactSummary(context,audio,uacSession,currentSpec,engineDetail,telemetry,null);
+ }
+ public static String compactSummary(Context context,AudioManager audio,UsbDacDriver.Session uacSession,SourceSpec currentSpec,String engineDetail,String telemetry,SmartAutoTuner.Decision smart){
+  boolean autoOn=smartAutoTune(context) && smart!=null;
+  HiFiDsp.Config base=HiFiDsp.load(context);
+  HiFiDsp.Config dsp=autoOn?HiFiDsp.buildMasterMode(HiFiDsp.activeProfile(context),smart.mode,base):base;
+  int mm=autoOn?smart.mode:HiFiDsp.activeMasterMode(context);
   boolean uacOn=(uacSession!=null && uacSession.healthy());
   boolean spkSafe=!uacOn && audio!=null && !hasExternalOutput(audio);
-  String modeName=spkSafe?"手机外放保护（插耳机秒恢复）":(HiFiDsp.isAbBypass()?"原声对比中（Bit-Perfect）":(mm>=0 && mm<HiFiDsp.MASTER_MODE_NAMES.length?HiFiDsp.MASTER_MODE_NAMES[mm]:(dsp.isBitPerfectBypass()?"纯原声直通":"自定义专业调音")));
+  String modeCore=(mm>=0 && mm<HiFiDsp.MASTER_MODE_NAMES.length)?HiFiDsp.MASTER_MODE_NAMES[mm]:(dsp.isBitPerfectBypass()?"纯原声直通":"自定义专业调音");
+  String modeName=spkSafe?"手机外放保护（插耳机秒恢复）":(HiFiDsp.isAbBypass()?"原声对比中（Bit-Perfect）":(autoOn?((smart.userLocked?"已锁·":"智选·")+modeCore):modeCore));
   boolean fallback=engineDetail!=null && engineDetail.contains("回退兼容");
   boolean aaOn=engineDetail!=null && engineDetail.contains("AAudio");
   BluetoothInspector.CodecInfo btInfo=(!uacOn && hasBluetoothOutput(audio))?BluetoothInspector.current():BluetoothInspector.CodecInfo.UNKNOWN;
@@ -530,11 +542,12 @@ public final class UsbExclusive {
   boolean btNow=(uacSession==null || !uacSession.healthy()) && hasBluetoothOutput(audio);
   String btLabel=btNow?bluetoothName(audio):"";
   b.append("【当前音源】").append(currentSpec==null?SourceSpec.UNKNOWN.detail():currentSpec.detail()).append("\n");
+  b.append("【智能调音】").append(smartAutoTune(context)?"已开启（按曲名/歌手 0ms + 跳过前奏静音双阶段声学识别自动匹配八大模式）":"未开启（当前使用手动选定听感）").append("\n");
   b.append("【B站无损】").append(BiliClient.hasUserSessdata(context)?"已填 SESSDATA（优先直拉 24bit/96kHz Hi-Res FLAC）":"游客模式（多为 128–204k AAC；下方填 SESSDATA 可解锁真无损）").append("\n");
   if(telemetry!=null && !telemetry.isEmpty())b.append("【实时监测】").append(telemetry).append("\n");
   int fdnU=hallFdnMode(context),effFdn=HallFdnEngine.resolveEffectiveMode(fdnU,dsp.convolver);
   int hm=hrtfMode(context),dm=dynRestoreMode(context),hqm=hqMode(context),htm=headTrackingMode(context),sp=stemPreset(context);
-  b.append("【v2.00引擎】")
+  b.append("【核心引擎】")
    .append("HQ ").append(HqUpsamplerEngine.MODE_SHORT[hqm])
    .append(" · RawDSD ").append(usbRawDsdEnabled(context)?"优先":"关")
    .append(" · AAudio ").append(aaudioExclusive(context)?"MMAP独占":"关")

@@ -60,9 +60,12 @@ final class HiResPlayer implements AudioPlayer {
  private Context sourceContext;private String uri;private Map<String,String> headers=Collections.emptyMap();
  private volatile List<String> backupUrls=Collections.emptyList();
  private volatile String trackKey="";
+ interface AutoTuneCallback { void onAutoTuned(SmartAutoTuner.Decision decision); }
  private static volatile boolean sessionAaudioDisabled;
  private volatile AudioPlayer fallback;private volatile AudioTrack track;private volatile AAudioOutput aaudio;private Thread worker;
- private volatile boolean prepared,released,wantPlay,fadingPause,hqDsdActive,aaudioRouteLost;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0,hintedBitrateKbps=0;
+ private volatile boolean prepared,released,wantPlay,fadingPause,hqDsdActive,aaudioRouteLost,autoTuneListen;private volatile int pendingSeek=-1,durationMs,anchorMs,outSampleRate=44100,pauseEpoch=0,hintedBitrateKbps=0;
+ private volatile AutoTuneCallback autoTuneCallback;
+ private final SmartAutoTuner.AcousticSession acousticSession=new SmartAutoTuner.AcousticSession();
  private volatile long writtenFrames,trackFrameOrigin,headZero,meterClipCount;private volatile float focusGain=1f,uacGain=1f,sleepGain=1f,resumeFade=1f,listeningVolLevel=0.5f,meterPeakDb=-96f,meterMaxPeakDb=-96f;private volatile boolean usbBitPerfect,btOutputActive,speakerSafeActive,r128Applied,lowBitrateActive;
  private volatile HttpAudioSource activeHttp,preWarmedHttp;
  private volatile HttpAudioSource.UrlRefresher urlRefresher;
@@ -95,6 +98,21 @@ final class HiResPlayer implements AudioPlayer {
  void setUacGain(float g){this.uacGain=Math.max(0f,Math.min(1f,g));}
  void setListeningVolume(float level){this.listeningVolLevel=Math.max(0f,Math.min(1f,level));}
  void setAnalysisActive(boolean on){liveAnalysis.setActive(on);}
+ void setAutoTuneCallback(AutoTuneCallback cb){this.autoTuneCallback=cb;}
+ void armAutoTune(boolean listen){
+  if(listen){synchronized(acousticSession){acousticSession.reset(outSampleRate>0?outSampleRate:48000);}}
+  this.autoTuneListen=listen;
+ }
+ private void feedAutoTune(float[] buf,int off,int len,int ch,int rate){
+  if(!autoTuneListen)return;
+  SmartAutoTuner.Decision d;
+  synchronized(acousticSession){d=acousticSession.feed(buf,off,len,ch,rate);}
+  if(d!=null){
+   autoTuneListen=false;
+   final AutoTuneCallback cb=autoTuneCallback;
+   if(cb!=null)main.post(()->{if(!released)cb.onAutoTuned(d);});
+  }
+ }
  boolean isDopActive(){return dopActive;}
  boolean isAaudioActive(){return aaudio!=null;}
  boolean consumeAaudioRouteLost(){boolean v=aaudioRouteLost;aaudioRouteLost=false;return v;}
@@ -986,6 +1004,7 @@ final class HiResPlayer implements AudioPlayer {
       if(packedLen==0){
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
+        feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate);
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,r128On,hasLimiter);
         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv);
         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
@@ -1038,6 +1057,7 @@ final class HiResPlayer implements AudioPlayer {
       }
       int wantDspEnd=floatOff+chunk;
       if(dspDone<wantDspEnd){
+       feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
        r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv);
        else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
@@ -1059,6 +1079,7 @@ final class HiResPlayer implements AudioPlayer {
       if(outEnc==AudioFormat.ENCODING_PCM_FLOAT){
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
+        feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv);
         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
@@ -1078,6 +1099,7 @@ final class HiResPlayer implements AudioPlayer {
        if(packedLen==0){
         int wantDspEnd=floatOff+chunk;
         if(dspDone<wantDspEnd){
+         feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
          r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
          if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv);
          else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
@@ -1629,6 +1651,7 @@ final class HiResPlayer implements AudioPlayer {
       if(packedLen==0){
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
+        feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate);
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,r128On,hasLimiter);
         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv);
         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
@@ -1681,6 +1704,7 @@ final class HiResPlayer implements AudioPlayer {
       }
       int wantDspEnd=floatOff+chunk;
       if(dspDone<wantDspEnd){
+       feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
        r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv);
        else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
@@ -1702,6 +1726,7 @@ final class HiResPlayer implements AudioPlayer {
       if(outEnc==AudioFormat.ENCODING_PCM_FLOAT){
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
+        feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv);
         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
@@ -1721,6 +1746,7 @@ final class HiResPlayer implements AudioPlayer {
        if(packedLen==0){
         int wantDspEnd=floatOff+chunk;
         if(dspDone<wantDspEnd){
+         feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
          r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
          if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv);
          else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);

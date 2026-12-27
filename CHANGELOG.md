@@ -1,5 +1,17 @@
 # G music 更新日志
 
+## 2.10（按歌自动智选调音 + 八大零重叠 4×2 高对比听感 + 单层零弹窗调音面板）
+
+- **按歌自动智选调音（双层零依赖抗误判引擎）**（[SmartAutoTuner.java](src/cn/pulse/player/SmartAutoTuner.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：
+  1. **第一层（0ms 秒切）**：优先读取本首手动锁定偏好与历史识别记忆，其次按严格词界/精确歌手名匹配曲风（彻底避免 `Forever / Believe / Shadow / Mona Lisa / How Do I Live` 等英文常见词误判）；
+  2. **第二层（防前奏误判实时声学指纹）**：在 DSP 之前对原始立体声 PCM 按 50ms 窗口分 5 频段与中/侧能量实时追踪，内置 **VAD 静音门限（`< -38.4 dBFS` 自动跳过）**，无视流行歌前奏静音或弱音气声；
+  3. **非对称双阶段判定**：第 1 阶段（有效发声满 6 秒）仅锁定强特征动态曲风（电音炮王 / ACG燃曲 / 清甜人声 / 醇厚胆机），**严禁提早误判纯音乐**；第 2 阶段（有效发声满 18 秒，副歌/主歌权重 2.5×）确认持续无明显人声调制且动态宽裕时才切入「维也纳厅」，日常流行稳稳留在「旗舰揭纱」；
+  4. **单首手动覆盖不污染全局**：开启智选后若对某首歌手动点了别的模式，自动只锁定该首并记忆，下一首继续自动智选，并支持一键「恢复智选」。
+- **16 模式去重重构为「八大零重叠」4×2 高对比声学矩阵**（[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)）：
+  - 彻底合并过去听感接近的重复项，精炼为 **旗舰揭纱 / 醇厚胆机 / 维也纳厅 / 全景声场 / 清甜人声 / 电音炮王 / ACG燃曲 / 黑胶夜听** 8 档一耳朵立辨差距的模式（`4×2` 布局），旧版 16 模式配置在 `TUNING_VER = 210` 自动按语义无痛迁移。
+- **单层暗黑毛玻璃调音面板 · 零嵌套弹窗 · 零 Toast 打扰**（[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)、[MainActivity.java](src/cn/pulse/player/MainActivity.java)、[UsbExclusive.java](src/cn/pulse/player/UsbExclusive.java)）：
+  - 重构为底部滑出式单层面板：顶部一键「按歌自动智选调音」状态条 + 4 档耳机胶囊 + `4×2` 八大听感 + 单行分轨快捷胶囊 + 日常 3 开关；快速微调与进阶发烧实验室（HQPlayer / 360° HRTF 头追 / FDN / 反削波 / 4096 线性相位）全部页内折叠胶囊直切，彻底告别每点一次就弹确认框和顶部/底部 Toast 刷屏。
+
 ## 2.01（v2.00 底层稳定性与能效专项精修）
 
 - **AAudio MMAP 独占完善：5ms 防爆音包络 + 暂停硬件休眠 + 静默切路由**（[jni/gmusic_aaudio.h](jni/gmusic_aaudio.h)、[AAudioOutput.java](src/cn/pulse/player/AAudioOutput.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：

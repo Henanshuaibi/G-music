@@ -250,7 +250,7 @@ public class MainActivity extends Activity {
  private void moreMenu(){
   MoreMenuSheet.show(this,pulse!=null?pulse.accent:0xffeeeeee,
    new MoreMenuSheet.Section("声音与播放",
-    new MoreMenuSheet.Item("Hi-Fi 独占与音质","HQPlayer/AAudio 独占 · 物理分轨 · 空间头追",this::usbExclusiveDialog),
+    new MoreMenuSheet.Item("调音与音质","按歌自动智选 · 八大零重叠听感 · 双独占",this::usbExclusiveDialog),
     new MoreMenuSheet.Item("定时停止播放","渐弱停播 · 自动断电小尾巴",this::sleepTimerDialog),
     new MoreMenuSheet.Item("音频分析与诊断","采样状态与暂停原因记录",this::analysisInfo)
    ),
@@ -889,8 +889,14 @@ public class MainActivity extends Activity {
   if(toneBtn!=null){
    boolean ab=HiFiDsp.isAbBypass();
    boolean earOn=!ab && UsbExclusive.earCareEnabled(this);
-   String badge=HiFiDsp.compactModeBadge(this);
-   if(earOn && "直通".equals(badge))badge="护耳";
+   SmartAutoTuner.Decision sd=(!ab && service!=null)?service.smartAutoDecision():null;
+   String badge;
+   if(sd!=null && sd.mode>=0 && sd.mode<HiFiDsp.MASTER_MODE_NAMES.length){
+    badge=(sd.userLocked?"已锁·":"智选·")+HiFiDsp.MASTER_MODE_NAMES[sd.mode];
+   }else{
+    badge=HiFiDsp.compactModeBadge(this);
+    if(earOn && "直通".equals(badge))badge="护耳";
+   }
    setText(toneBtn,badge);
    toneBtn.setTextColor(ab?0xffe0b25c:(earOn?0xff8ae8b8:0xe6ffffff));
   }

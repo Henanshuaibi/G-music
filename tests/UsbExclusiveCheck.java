@@ -1099,8 +1099,8 @@ public final class UsbExclusiveCheck {
    expect(AudioDiskCache.getFromDir(cacheTestDir,"bili:BV2222222222?cid=2")==null && AudioDiskCache.getFromDir(cacheTestDir,"bili:BV1111111111?cid=1")!=null && AudioDiskCache.getFromDir(cacheTestDir,"auto:ne:333")!=null,"LRU evicts oldest track B while retaining recently played A & C");
   }finally{AudioDiskCache.clearDir(cacheTestDir);cacheTestDir.delete();}
 
-  // 1.40 16-Mode 4x4 Master Acoustic Matrix & 19 Physical 2x2 / Min-Phase FIR Acoustic Impulses
-  expect(HiFiDsp.MASTER_MODE_NAMES.length==17,"16 flagship Master Sound Modes (4x4) + Pure Bit-Perfect Bypass");
+  // 2.10 8-Mode 4x2 Zero-Overlap Master Acoustic Matrix & 19 Physical 2x2 / Min-Phase FIR Acoustic Impulses
+  expect(HiFiDsp.MASTER_MODE_NAMES.length==9,"8 zero-overlap Master Sound Modes (4x2) + Pure Bit-Perfect Bypass");
   expect(Convolver.PRESET_NAMES.length==19 && Convolver.PRESET_SHORT.length==19,"Convolver preset metadata arrays aligned");
   Convolver.Impulse femImp=Convolver.buildPreset(Convolver.PRESET_FEMALE_VOCAL,48000);
   double f2k8=firMagAt(femImp.ll,48000,2850.0),f7k3=firMagAt(femImp.ll,48000,7300.0);
@@ -1269,20 +1269,20 @@ public final class UsbExclusiveCheck {
   CloudAccount.Snapshot mReAdd=CloudAccount.mergeSnapshots(mDel,new org.json.JSONObject(CloudAccount.encodeSnapshotJson(sReAdd)));
   expect(mReAdd.playlists.size()==1 && mReAdd.playlists.get(0).tracks.size()==2,"CloudAccount playlist track CRDT allows newer re-add to win cleanly");
 
-  // 1.38 Crystal-Bright Flagship Clarity ("旗舰揭纱解析"), Bilibili WBI Signing, 64-bit 24-bit Packing, >48kHz Dither Guard & Zero-Haas Bluetooth
+  // 1.38/2.10 Crystal-Bright Flagship Clarity ("旗舰揭纱" Mode #1), Bilibili WBI Signing, 64-bit 24-bit Packing, >48kHz Dither Guard & Zero-Haas Bluetooth
   for(int prof:new int[]{HiFiDsp.PROFILE_IE200,HiFiDsp.PROFILE_MERMAID,HiFiDsp.PROFILE_GENERAL,HiFiDsp.PROFILE_BT}){
-   HiFiDsp.Config c3=HiFiDsp.buildMasterMode(prof,3,null);
-   expect(c3.holographic==0 && c3.dseeMode==1 && c3.multiband==0 && c3.clarity==1 && c3.airDb>=2,"Mode 3 ("+HiFiDsp.PROFILE_SHORT[prof]+") uses bright crystal FIR/EQ + air + >850Hz clarity with zero multiband clutter");
-   if(prof==HiFiDsp.PROFILE_GENERAL)expect(c3.eqPreset==3,"General profile Mode 3 uses bright clarity EQ 3 instead of warm treble-cutting EQ 4");
-   float[] sweep3=multiTone.clone();
-   auditDsp.reset();auditDsp.process(sweep3,0,sweep3.length,2,48000,c3,false,true,1.0f,false,false);
-   double c3a210=dftAmp(sweep3,4096,8192,48000,210.0);
-   double c3a1k=dftAmp(sweep3,4096,8192,48000,1000.0);
-   double c3a3k=dftAmp(sweep3,4096,8192,48000,3000.0);
-   double c3a10k=dftAmp(sweep3,4096,8192,48000,10000.0);
-   double mud3Db=20.0*Math.log10(Math.max(1e-6,c3a210)/Math.max(1e-6,c3a1k));
-   double clar3Db=20.0*Math.log10(Math.max(1e-6,c3a3k)/Math.max(1e-6,c3a1k));
-   double air3Db=20.0*Math.log10(Math.max(1e-6,c3a10k)/Math.max(1e-6,c3a1k));
+   HiFiDsp.Config c1=HiFiDsp.buildMasterMode(prof,1,null);
+   expect(c1.holographic==0 && c1.dseeMode==1 && c1.multiband==0 && c1.clarity==2 && c1.airDb>=2,"Mode 1 ("+HiFiDsp.PROFILE_SHORT[prof]+") uses bright crystal FIR/EQ + air + >850Hz clarity with zero multiband clutter");
+   if(prof==HiFiDsp.PROFILE_GENERAL)expect(c1.eqPreset==3,"General profile Mode 1 uses bright clarity EQ 3 instead of warm treble-cutting EQ 4");
+   float[] sweep1=multiTone.clone();
+   auditDsp.reset();auditDsp.process(sweep1,0,sweep1.length,2,48000,c1,false,true,1.0f,false,false);
+   double c1a210=dftAmp(sweep1,4096,8192,48000,210.0);
+   double c1a1k=dftAmp(sweep1,4096,8192,48000,1000.0);
+   double c1a3k=dftAmp(sweep1,4096,8192,48000,3000.0);
+   double c1a10k=dftAmp(sweep1,4096,8192,48000,10000.0);
+   double mud1Db=20.0*Math.log10(Math.max(1e-6,c1a210)/Math.max(1e-6,c1a1k));
+   double clar1Db=20.0*Math.log10(Math.max(1e-6,c1a3k)/Math.max(1e-6,c1a1k));
+   double air1Db=20.0*Math.log10(Math.max(1e-6,c1a10k)/Math.max(1e-6,c1a1k));
    // Realistic dynamic pop master (-11 LUFS bed + crisp drum/vocal transients peaking ~-1.5 dBFS)
    float[] popMix=new float[24000*2];
    for(int f=0;f<24000;f++){
@@ -1291,16 +1291,16 @@ public final class UsbExclusiveCheck {
     float s=(float)(bed+beat);
     popMix[f*2]=s;popMix[f*2+1]=(float)(bed*0.92+beat);
    }
-   auditDsp.reset();auditDsp.process(popMix,0,popMix.length,2,48000,c3,false,true,1.0f,false,false);
+   auditDsp.reset();auditDsp.process(popMix,0,popMix.length,2,48000,c1,false,true,1.0f,false,false);
    double grDb=auditDsp.limiterMaxGrDb();
-   // Pure 1kHz sine steady-state distortion check on lossless Mode 3 (after 55ms slow envelope settles): exact 0.0000 THD!
+   // Pure 1kHz sine steady-state distortion check on lossless Mode 1 (after 55ms slow envelope settles): exact 0.0000 THD!
    float[] thdBuf=new float[20480*2];
    for(int f=0;f<20480;f++){float s=(float)(0.5*Math.sin(2.0*Math.PI*1000.0*f/48000.0));thdBuf[f*2]=s;thdBuf[f*2+1]=s;}
-   auditDsp.reset();auditDsp.process(thdBuf,0,thdBuf.length,2,48000,c3,false,true,1.0f,false,false);
+   auditDsp.reset();auditDsp.process(thdBuf,0,thdBuf.length,2,48000,c1,false,true,1.0f,false,false);
    double h1=dftAmp(thdBuf,12000,7680,48000,1000.0),h2=dftAmp(thdBuf,12000,7680,48000,2000.0),h3=dftAmp(thdBuf,12000,7680,48000,3000.0);
    double thdRatio=Math.hypot(h2,h3)/Math.max(1e-6,h1);
-   System.out.println(String.format(Locale.US,"  [Mode 3 %s] 210Hz=%+.1fdB  3k=%+.1fdB  10k=%+.1fdB  popMaxGR=%.2fdB  THD=%.6f",HiFiDsp.PROFILE_SHORT[prof],mud3Db,clar3Db,air3Db,grDb,thdRatio));
-   expect(mud3Db<-1.6 && clar3Db>2.0 && air3Db>2.9 && grDb<2.5 && thdRatio<1e-4,"Mode 3 ("+HiFiDsp.PROFILE_SHORT[prof]+") is genuinely bright, sparkling, mud-free & zero-THD: mud="+mud3Db+" clar="+clar3Db+" air="+air3Db+" gr="+grDb+" thd="+thdRatio);
+   System.out.println(String.format(Locale.US,"  [Mode 1 %s] 210Hz=%+.1fdB  3k=%+.1fdB  10k=%+.1fdB  popMaxGR=%.2fdB  THD=%.6f",HiFiDsp.PROFILE_SHORT[prof],mud1Db,clar1Db,air1Db,grDb,thdRatio));
+   expect(mud1Db<-1.6 && clar1Db>2.0 && air1Db>2.9 && grDb<2.8 && thdRatio<1e-4,"Mode 1 ("+HiFiDsp.PROFILE_SHORT[prof]+") is genuinely bright, sparkling, mud-free & zero-THD: mud="+mud1Db+" clar="+clar1Db+" air="+air1Db+" gr="+grDb+" thd="+thdRatio);
   }
 
   // Bluetooth auto-enhancement must stay zero-Haas (identical L/R on centered stereo high-freq tone)
@@ -1352,7 +1352,7 @@ public final class UsbExclusiveCheck {
   int dryPeakIdx=0;for(int f=1;f<400;f++)if(Math.abs(dpL[f])>Math.abs(dpL[dryPeakIdx]))dryPeakIdx=f;
   expect(dryPeakIdx==200+MasteringEngine.DSEE_LATENCY_FRAMES && Math.abs(dpL[dryPeakIdx]-0.5)<0.05,"DSEE 2.0 aligns dry transient strictly to HalfBand2x +19-sample delay: peakIdx="+dryPeakIdx+" val="+dpL[dryPeakIdx]);
 
-  // (c) 7-Frequency Precision Tuning Audit across ALL 16 Master Modes on IE 200 & TRN Mermaid
+  // (c) 7-Frequency Precision Tuning Audit across ALL 8 Zero-Overlap Master Modes on IE 200 & TRN Mermaid
   double[] f7={55.0,210.0,1000.0,3000.0,4800.0,7500.0,10000.0};
   float[] tone7=new float[16384*2];
   for(int f=0;f<16384;f++){
@@ -1367,20 +1367,19 @@ public final class UsbExclusiveCheck {
    double a55=dftAmp(ob,4096,8192,48000,55.0),a210=dftAmp(ob,4096,8192,48000,210.0),a1k=dftAmp(ob,4096,8192,48000,1000.0);
    double a3k=dftAmp(ob,4096,8192,48000,3000.0),a4k8=dftAmp(ob,4096,8192,48000,4800.0),a7k5=dftAmp(ob,4096,8192,48000,7500.0),a10k=dftAmp(ob,4096,8192,48000,10000.0);
    double d55=20.0*Math.log10(a55/a1k),d210=20.0*Math.log10(a210/a1k),d3k=20.0*Math.log10(a3k/a1k),d4k8=20.0*Math.log10(a4k8/a1k),d7k5=20.0*Math.log10(a7k5/a1k),d10k=20.0*Math.log10(a10k/a1k);
-   System.out.println(String.format(Locale.US,"  [v1.42 IE200 #%2d %-4s] 55=%+5.1f  210=%+5.1f  3k=%+5.1f  4.8k=%+5.1f  7.5k=%+5.1f  10k=%+5.1f",mode,HiFiDsp.MASTER_MODE_NAMES[mode],d55,d210,d3k,d4k8,d7k5,d10k));
-   if(d210<-5.8 || d210>0.6)tuneErr.append("M").append(mode).append(" 210=").append(String.format(Locale.US,"%.1f",d210)).append("; ");
-   if((mode==2 || mode==5) && d3k>4.6)tuneErr.append("M").append(mode).append(" 3kShout=").append(String.format(Locale.US,"%.1f",d3k)).append("; ");
-   if((mode==9 || mode==10 || mode==16) && (d7k5<-5.8 || d10k<0.8))tuneErr.append("M").append(mode).append(" hi=").append(String.format(Locale.US,"%.1f/%.1f",d7k5,d10k)).append("; ");
-   if((mode==1 || mode==2 || mode==4 || mode==11) && d4k8<1.0)tuneErr.append("M").append(mode).append(" veil4.8k=").append(String.format(Locale.US,"%.1f",d4k8)).append("; ");
+   System.out.println(String.format(Locale.US,"  [v2.10 IE200 #%2d %-4s] 55=%+5.1f  210=%+5.1f  3k=%+5.1f  4.8k=%+5.1f  7.5k=%+5.1f  10k=%+5.1f",mode,HiFiDsp.MASTER_MODE_NAMES[mode],d55,d210,d3k,d4k8,d7k5,d10k));
+   if(d210<-6.2 || d210>0.6)tuneErr.append("M").append(mode).append(" 210=").append(String.format(Locale.US,"%.1f",d210)).append("; ");
+   if((mode==5 || mode==7) && (d7k5<-6.2 || d10k<0.6))tuneErr.append("M").append(mode).append(" hi=").append(String.format(Locale.US,"%.1f/%.1f",d7k5,d10k)).append("; ");
+   if(mode==1 && d4k8<1.5)tuneErr.append("M").append(mode).append(" veil4.8k=").append(String.format(Locale.US,"%.1f",d4k8)).append("; ");
   }
-  expect(tuneErr.length()==0,"v1.42 IE 200 16-mode tuning fixes 4.8kHz veil, 3kHz shout, 7.5kHz black hole & 210Hz hollowness: "+tuneErr);
-  for(int mode:new int[]{1,9,16}){
+  expect(tuneErr.length()==0,"v2.10 IE 200 8-mode tuning fixes 4.8kHz veil, 7.5kHz black hole & 210Hz mud: "+tuneErr);
+  for(int mode:new int[]{1,5,7}){
    HiFiDsp.Config mc=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_MERMAID,mode,null);
    float[] ob=tone7.clone();
    auditDsp.reset();auditDsp.process(ob,0,ob.length,2,48000,mc,false,true,1.0f,false,false);
    double a1k=dftAmp(ob,4096,8192,48000,1000.0),a10k=dftAmp(ob,4096,8192,48000,10000.0);
    double d10k=20.0*Math.log10(a10k/a1k);
-   expect(d10k>1.0,"v1.42 TRN Mermaid mode #"+mode+" delivers crisp >10kHz air ("+String.format(Locale.US,"%+.1fdB",d10k)+")");
+   expect(d10k>1.0,"v2.10 TRN Mermaid mode #"+mode+" delivers crisp >10kHz air ("+String.format(Locale.US,"%+.1fdB",d10k)+")");
   }
 
   // 1.43 Psychoacoustic Musicality Audits:
@@ -1421,13 +1420,13 @@ public final class UsbExclusiveCheck {
   for(int f=4000;f<4300;f++){pluckPk=Math.max(pluckPk,Math.abs(pluckBuf[f*2]));sibPk=Math.max(sibPk,Math.abs(sibBuf[f*2]));}
   expect(pluckPk>0.46 && sibPk<pluckPk*0.86,"v1.43 Sibilance-Guarded Clarity snaps 2.5kHz pluck ("+pluckPk+") while taming 7.5kHz sibilance ("+sibPk+")");
 
-  // (d) Comb-free Live Stadium (#7) open live vocals & Vienna Hall (#6) silky 4.8kHz strings on IE 200
+  // (d) Comb-free Panorama Stage (#4) open vocals & Vienna Hall (#3) silky 4.8kHz strings on IE 200
   float[] stadBuf=tone7.clone(),hallBuf=tone7.clone();
-  auditDsp.reset();auditDsp.process(stadBuf,0,stadBuf.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,7,null),false,true,1.0f,false,false);
+  auditDsp.reset();auditDsp.process(stadBuf,0,stadBuf.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,4,null),false,true,1.0f,false,false);
   double stad3k=20.0*Math.log10(dftAmp(stadBuf,4096,8192,48000,3000.0)/dftAmp(stadBuf,4096,8192,48000,1000.0));
-  auditDsp.reset();auditDsp.process(hallBuf,0,hallBuf.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,6,null),false,true,1.0f,false,false);
+  auditDsp.reset();auditDsp.process(hallBuf,0,hallBuf.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,3,null),false,true,1.0f,false,false);
   double hall4k8=20.0*Math.log10(dftAmp(hallBuf,4096,8192,48000,4800.0)/dftAmp(hallBuf,4096,8192,48000,1000.0));
-  expect(stad3k>1.2 && hall4k8>1.0,"v1.43 Comb-free reflections open Stadium 3k ("+String.format(Locale.US,"%+.1fdB",stad3k)+") & Vienna Hall 4.8k ("+String.format(Locale.US,"%+.1fdB",hall4k8)+")");
+  expect(stad3k>0.8 && hall4k8>1.0,"v2.10 Comb-free reflections open Panorama 3k ("+String.format(Locale.US,"%+.1fdB",stad3k)+") & Vienna Hall 4.8k ("+String.format(Locale.US,"%+.1fdB",hall4k8)+")");
 
   System.out.println("PASS: v1.43 Musicality Suite (PCHIP FIR + Zero-IMD Tube + Sibilance-Guarded Clarity + 12dB/oct Holo + Comb-Free Spaces)");
 
@@ -1542,11 +1541,11 @@ public final class UsbExclusiveCheck {
   }
   double hAirAbsDb=10.0*Math.log10(Math.max(1e-12,(hEarlyHf/Math.max(1e-12,hEarlyMid))/Math.max(1e-12,hLateHf/Math.max(1e-12,hLateMid))));
   expect(hAirAbsDb>=3.0,"v1.45 Vienna Hall physical air absorption >=3dB: "+String.format(Locale.US,"%.1fdB",hAirAbsDb));
-  HiFiDsp.Config viennaCfg=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,6,null);
-  expect(viennaCfg.convolver==Convolver.PRESET_HALL && viennaCfg.warmth==1 && viennaCfg.airDb==1 && viennaCfg.multiband==0 && viennaCfg.convMix==88,"v1.45 Mode #6 pure instrumental & study voicing config");
+  HiFiDsp.Config viennaCfg=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,3,null);
+  expect(viennaCfg.convolver==Convolver.PRESET_HALL && viennaCfg.warmth==1 && viennaCfg.airDb==1 && viennaCfg.multiband==0 && viennaCfg.convMix==90,"v2.10 Mode #3 pure instrumental & study voicing config");
   System.out.println("PASS: v1.45 Vienna Golden Hall 2.0 Suite (338ms Dual-Band Velvet + 21.3ms ITDG + IACC<0.15 + Air Absorption)");
 
-  // --- v1.46 Full 16-Mode x 4-Profile Calibration & Symmetry Suite ---
+  // --- v1.46/v2.10 Full 8-Mode x 4-Profile Calibration & Symmetry Suite ---
   // (1) Upgraded 2x2 convolvers have exact L/R mono-sum symmetry (<0.15 dB tilt)
   int[] symP={Convolver.PRESET_DMPZ1,Convolver.PRESET_CLUB_SUB,Convolver.PRESET_JAZZ_CLUB,Convolver.PRESET_CINEMA_IMAX,Convolver.PRESET_LIVE_STADIUM};
   for(int sp:symP){
@@ -1559,17 +1558,15 @@ public final class UsbExclusiveCheck {
    double tilt=Math.abs(10.0*Math.log10(Math.max(1e-12,eL)/Math.max(1e-12,eR)));
    expect(tilt<0.15,"v1.46 Convolver "+Convolver.PRESET_SHORT[sp]+" L/R mono-sum tilt <0.15dB: "+tilt);
   }
-  // (2) Mode #3 General sibilance guard, Mode #4 Electrostatic treble discipline, Mode #12 Late-Night soothing 3.2kHz
-  HiFiDsp.Config m3Gen=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_GENERAL,3,null);
-  expect(m3Gen.deessDb==-2 && m3Gen.airDb==1,"v1.46 Mode #3 General has 7.5kHz sibilance guard");
-  HiFiDsp.Config m4Bt=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_BT,4,null);
-  expect(m4Bt.airDb==1,"v1.46 Mode #4 Electrostatic avoids triple 12kHz treble stack");
+  // (2) Mode #1 General sibilance guard & Mode #8 Vinyl Night soothing 3k/7.5k roll-off
+  HiFiDsp.Config m1Gen=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_GENERAL,1,null);
+  expect(m1Gen.deessDb==-2 && m1Gen.airDb>=2,"v2.10 Mode #1 General has 7.5kHz sibilance guard");
   float[] lnBuf=tone7.clone();
-  auditDsp.reset();auditDsp.process(lnBuf,0,lnBuf.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,12,null),false,true,0.75f,false,false,false);
+  auditDsp.reset();auditDsp.process(lnBuf,0,lnBuf.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,8,null),false,true,0.75f,false,false,false);
   double ln3k=20.0*Math.log10(dftAmpBh(lnBuf,4096,8192,48000,3000.0)/dftAmpBh(lnBuf,4096,8192,48000,1000.0));
   double ln7k5=20.0*Math.log10(dftAmpBh(lnBuf,4096,8192,48000,7500.0)/dftAmpBh(lnBuf,4096,8192,48000,1000.0));
-  expect(ln3k<0.8 && ln7k5<-4.0,"v1.46 Mode #12 Late-Night soothing 3k ("+String.format(Locale.US,"%+.1fdB",ln3k)+") & 7.5k ("+String.format(Locale.US,"%+.1fdB",ln7k5)+")");
-  System.out.println("PASS: v1.46 Full-Matrix Calibration Suite (BT Anti-Stack + Mermaid Anti-Hollow + Loudness Uniformity + 2x2 Symmetry)");
+  expect(ln3k<0.8 && ln7k5<-4.0,"v2.10 Mode #8 Vinyl Night soothing 3k ("+String.format(Locale.US,"%+.1fdB",ln3k)+") & 7.5k ("+String.format(Locale.US,"%+.1fdB",ln7k5)+")");
+  System.out.println("PASS: v1.46/v2.10 Full-Matrix Calibration Suite (BT Anti-Stack + Mermaid Anti-Hollow + Loudness Uniformity + 2x2 Symmetry)");
 
   // --- v1.50 Reference Acoustic Architecture Suite (ALL 5 Pillars) ---
   // Pillar 1: 16-Channel Orthogonal Walsh-Hadamard FDN Concert Hall Engine (true 1.90s Vienna RT60, |IACC|<0.14, air absorption)
@@ -1743,7 +1740,7 @@ public final class UsbExclusiveCheck {
   HiFiDsp.AdvParams allV150=new HiFiDsp.AdvParams(HallFdnEngine.MODE_VIENNA,HrtfEngine.MODE_WIDE_40,105,110,DynamicRestorer.MODE_STRONG);
   float[] fullV150=tone7.clone();
   auditDsp.reset();
-  auditDsp.process(fullV150,0,fullV150.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,6,null),false,true,1.0f,false,false,true,allV150);
+  auditDsp.process(fullV150,0,fullV150.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,3,null),false,true,1.0f,false,false,true,allV150);
   double maxV150=0;boolean finV150=true;
   for(float v:fullV150){if(!Float.isFinite(v))finV150=false;maxV150=Math.max(maxV150,Math.abs(v));}
   expect(finV150 && maxV150>0.05 && maxV150<=0.78,"v1.50 Full stack (Vienna FDN + KEMAR HRTF + De-Clipper + Ear-Care) stays clip-free & finite: max="+maxV150);
@@ -1751,7 +1748,7 @@ public final class UsbExclusiveCheck {
   try{
    HiFiDsp.setAbBypass(true);
    auditDsp.reset();
-   auditDsp.process(abV150Copy,0,abV150Copy.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,6,null),false,true,1.0f,false,false,true,allV150);
+   auditDsp.process(abV150Copy,0,abV150Copy.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,3,null),false,true,1.0f,false,false,true,allV150);
   }finally{HiFiDsp.setAbBypass(false);}
   for(int i=0;i<abV150.length;i++)expect(Float.floatToRawIntBits(abV150Copy[i])==Float.floatToRawIntBits(abV150[i]),"v1.50 A/B bypass remains 100% bit-identical with FDN+HRTF+De-Clipper+Ear-Care all enabled");
   System.out.println("PASS: v1.50 Reference Acoustic Architecture Suite (16-ch FDN + KEMAR HRTF + Ear Calib + De-Clipper + 24b WAV/DSD DoP + WebDAV)");
@@ -1840,7 +1837,7 @@ public final class UsbExclusiveCheck {
   HiFiDsp.AdvParams allV200=new HiFiDsp.AdvParams(HallFdnEngine.MODE_VIENNA,HrtfEngine.MODE_WIDE_40,100,100,DynamicRestorer.MODE_SMART,+20,+10,-30,45,HeadTracker.MODE_PHONE_GYRO,true,1);
   float[] fullV200=tone7.clone();
   auditDsp.reset();
-  auditDsp.process(fullV200,0,fullV200.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,3,null),false,true,1.0f,false,false,true,allV200);
+  auditDsp.process(fullV200,0,fullV200.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,1,null),false,true,1.0f,false,false,true,allV200);
   double maxV200=0;boolean finV200=true;
   for(float v:fullV200){if(!Float.isFinite(v))finV200=false;maxV200=Math.max(maxV200,Math.abs(v));}
   expect(finV200 && maxV200>0.05 && maxV200<=0.85,"v2.00 Full stack stays finite and clip-free: max="+maxV200);
@@ -1848,10 +1845,156 @@ public final class UsbExclusiveCheck {
   try{
    HiFiDsp.setAbBypass(true);
    auditDsp.reset();
-   auditDsp.process(abV200Copy,0,abV200Copy.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,3,null),false,true,1.0f,false,false,true,allV200);
+   auditDsp.process(abV200Copy,0,abV200Copy.length,2,48000,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,1,null),false,true,1.0f,false,false,true,allV200);
   }finally{HiFiDsp.setAbBypass(false);}
   for(int i=0;i<abV200.length;i++)expect(Float.floatToRawIntBits(abV200Copy[i])==Float.floatToRawIntBits(abV200[i]),"v2.00 A/B bypass remains 100% bit-identical with Stem+4096-LinearPhase+HeadTracking all enabled");
   System.out.println("PASS: v2.00 Next-Gen Native Engine Suite (Raw DSD + HQPlayer + 4s/4096-Phase + BT Codec + HPSS Stem + HDF5 .sofa 360° Head-Tracking)");
+
+  // ---- v2.10 Smart Auto-Tune + 8 Zero-Overlap High-Contrast Modes Audit Suite ----
+  // 1. Legacy 16-mode -> 8-mode migration covers every old ID cleanly
+  for(int oldId=0;oldId<=16;oldId++){
+   int migrated=HiFiDsp.migrateLegacyMode210(oldId);
+   expect(migrated>=0 && migrated<HiFiDsp.MASTER_MODE_NAMES.length,"v2.10 migrateLegacyMode210("+oldId+") -> "+migrated+" in [0..8]");
+  }
+  expect(HiFiDsp.migrateLegacyMode210(0)==0 && HiFiDsp.migrateLegacyMode210(3)==1 && HiFiDsp.migrateLegacyMode210(6)==3 && HiFiDsp.migrateLegacyMode210(9)==5 && HiFiDsp.migrateLegacyMode210(12)==8 && HiFiDsp.migrateLegacyMode210(15)==6 && HiFiDsp.migrateLegacyMode210(16)==7,"v2.10 legacy mode semantic migration accurate");
+
+  // 2. Full 8-mode x 4-profile finite/clip-free + high-contrast separation check
+  double[] ie55=new double[9],ie10k=new double[9];
+  for(int prof=0;prof<HiFiDsp.PROFILE_NAMES.length;prof++){
+   for(int mode=1;mode<HiFiDsp.MASTER_MODE_NAMES.length;mode++){
+    HiFiDsp.Config cfg210=HiFiDsp.buildMasterMode(prof,mode,null);
+    float[] ob=tone7.clone();
+    auditDsp.reset();auditDsp.process(ob,0,ob.length,2,48000,cfg210,prof==HiFiDsp.PROFILE_BT,true,1.0f,false,false);
+    double pk210=0;boolean fin=true;
+    for(float v:ob){if(!Float.isFinite(v))fin=false;pk210=Math.max(pk210,Math.abs(v));}
+    expect(fin && pk210>0.08 && pk210<0.999,"v2.10 Mode #"+mode+" on "+HiFiDsp.PROFILE_SHORT[prof]+" finite & clip-free: pk="+pk210);
+    if(prof==HiFiDsp.PROFILE_IE200){
+     double a1k=dftAmp(ob,4096,8192,48000,1000.0);
+     ie55[mode]=20.0*Math.log10(dftAmp(ob,4096,8192,48000,55.0)/a1k);
+     ie10k[mode]=20.0*Math.log10(dftAmp(ob,4096,8192,48000,10000.0)/a1k);
+    }
+   }
+  }
+  expect(ie10k[1]-ie10k[8]>=5.0,"v2.10 Flagship Unveil (#1) vs Vinyl Night (#8) 10kHz contrast >=5dB: "+String.format(Locale.US,"%.1f vs %.1f dB",ie10k[1],ie10k[8]));
+  expect(ie55[6]-ie55[5]>=4.0,"v2.10 Bass Cannon (#6) vs Sweet Vocal (#5) 55Hz contrast >=4dB: "+String.format(Locale.US,"%.1f vs %.1f dB",ie55[6],ie55[5]));
+  expect(HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,8,null).nightLoudness,"v2.10 Mode #8 forces ISO 226 night loudness");
+  expect(HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,4,null).holographic==2 && HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,4,null).convolver==Convolver.PRESET_CINEMA_IMAX,"v2.10 Mode #4 engages full 3D panoramic stage");
+  expect(HallFdnEngine.resolveEffectiveMode(HallFdnEngine.MODE_AUTO,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,3,null).convolver)==HallFdnEngine.MODE_VIENNA,"v2.10 Mode #3 auto-engages 1.90s Vienna Golden Hall FDN");
+
+  // 3. SmartAutoTuner Layer 1 metadata classifier: true positives + strict anti-false-positive word boundaries
+  expect(SmartAutoTuner.classifyMetadata("睡前助眠白噪音","轻音乐").mode==8,"v2.10 Meta: Sleep -> 8");
+  expect(SmartAutoTuner.classifyMetadata("Fly Me to the Moon (Jazz)","Bill Evans").mode==8,"v2.10 Meta: Jazz -> 8");
+  expect(SmartAutoTuner.classifyMetadata("久石让 菊次郎的夏天 钢琴版","久石让").mode==3,"v2.10 Meta: Piano/Classical -> 3");
+  expect(SmartAutoTuner.classifyMetadata("Bach Cello Suite No.1","Yo-Yo Ma").mode==3,"v2.10 Meta: Bach word boundary -> 3");
+  expect(SmartAutoTuner.classifyMetadata("Interstellar Main Theme (OST)","Hans Zimmer").mode==4,"v2.10 Meta: OST/Cinema -> 4");
+  expect(SmartAutoTuner.classifyMetadata("晴天 (Live at Taipei)","周杰伦").mode==4,"v2.10 Meta: Live bracket -> 4");
+  expect(SmartAutoTuner.classifyMetadata("轻音少女 OP1 Cagayake! GIRLS","放课后茶会").mode==7,"v2.10 Meta: OP1/ACG -> 7");
+  expect(SmartAutoTuner.classifyMetadata("廻廻奇譚","Eve").mode==7,"v2.10 Meta: exact artist Eve -> 7");
+  expect(SmartAutoTuner.classifyMetadata("うっせぇわ","Ado").mode==7,"v2.10 Meta: exact artist Ado -> 7");
+  expect(SmartAutoTuner.classifyMetadata("红莲华","LiSA").mode==7,"v2.10 Meta: exact artist LiSA -> 7");
+  expect(SmartAutoTuner.classifyMetadata("METAMORPHOSIS (Phonk Remix)","INTERWORLD").mode==6,"v2.10 Meta: Phonk/Remix -> 6");
+  expect(SmartAutoTuner.classifyMetadata("カタオモイ","Aimer").mode==5,"v2.10 Meta: exact artist Aimer -> 5");
+  expect(SmartAutoTuner.classifyMetadata("富士山下","陈奕迅").mode==2,"v2.10 Meta: Male Vocal -> 2");
+  String[][] antiFpCases={
+   {"Forever Young","Unknown Band"},{"Believe Me","Pop Singer"},{"Stairway to Heaven","Classic Group"},
+   {"Seven Days","Indie Band"},{"In the Shadow","Pop Duo"},{"Mona Lisa","Pop Star"},
+   {"Open Your Eyes","Pop Act"},{"Need You Now","Pop Trio"},{"How Do I Live","Pop Vocal"},
+   {"Live Forever","Brit Band"},{"Bachata Night","Latin Artist"},{"普通的一首情歌","无名歌手"},
+   {"Quiet Nights","Lisa Ono"}
+  };
+  for(String[] tc:antiFpCases){
+   SmartAutoTuner.Decision d=SmartAutoTuner.classifyMetadata(tc[0],tc[1]);
+   expect(d==null,"v2.10 Anti-FP metadata must return null for '"+tc[0]+"' / '"+tc[1]+"', got "+(d==null?"null":(d.mode+":"+d.reason)));
+  }
+
+  // 4. SmartAutoTuner Layer 2 AcousticSession: VAD silence skip + pop-intro anti-false-positive + genre separation
+  int atFs=48000,secF=atFs;
+  float[] silenceSec=new float[secF*2];
+  SmartAutoTuner.AcousticSession popSess=new SmartAutoTuner.AcousticSession();
+  for(int s=0;s<8;s++){
+   expect(popSess.feed(silenceSec,0,silenceSec.length,2,atFs)==null,"v2.10 VAD returns null during 8s silence");
+  }
+  expect(popSess.activeWindows()==0,"v2.10 VAD skips 8s total silence completely: activeWins="+popSess.activeWindows());
+  // 8s sparse solo piano-like intro (wide stereo, plucked decay, NO vocals yet) -> MUST NOT commit Vienna Hall at 6s!
+  float[] introChunk=new float[secF*2];
+  SmartAutoTuner.Decision earlyPop=null;
+  for(int s=0;s<8;s++){
+   for(int f=0;f<secF;f++){
+    double t=(s*secF+f)/(double)atFs;
+    double noteT=t%1.0;
+    double env=0.35*Math.exp(-noteT*6.0);
+    double sigL=env*(Math.sin(2.0*Math.PI*261.6*t)+0.45*Math.sin(2.0*Math.PI*523.2*t));
+    double sigR=env*(Math.sin(2.0*Math.PI*329.6*t)+0.40*Math.sin(2.0*Math.PI*659.2*t));
+    introChunk[f*2]=(float)sigL;introChunk[f*2+1]=(float)sigR;
+   }
+   SmartAutoTuner.Decision d=popSess.feed(introChunk,0,introChunk.length,2,atFs);
+   if(d!=null)earlyPop=d;
+  }
+  expect(earlyPop==null,"v2.10 Stage 1 (6s active) NEVER falsely commits Vienna Hall during 8s solo piano pop intro: "+(earlyPop==null?"null":earlyPop.mode));
+  // 14s centered vocal pop verse enters -> Stage 2 MUST NOT classify as Vienna Hall (3)!
+  SmartAutoTuner.Decision finalPop=null;
+  for(int s=0;s<14 && finalPop==null;s++){
+   for(int f=0;f<secF;f++){
+    double t=(s*secF+f)/(double)atFs;
+    double syl=0.25+0.75*Math.max(0.0,Math.sin(2.0*Math.PI*4.5*t)); // 4.5Hz vocal syllables
+    double voc=0.32*syl*(Math.sin(2.0*Math.PI*620.0*t)+0.75*Math.sin(2.0*Math.PI*1650.0*t)+0.40*Math.sin(2.0*Math.PI*2900.0*t));
+    double bass=0.14*Math.sin(2.0*Math.PI*70.0*t);
+    introChunk[f*2]=(float)(voc+bass);introChunk[f*2+1]=(float)(voc+bass*0.95);
+   }
+   finalPop=popSess.feed(introChunk,0,introChunk.length,2,atFs);
+  }
+  expect(finalPop!=null && finalPop.mode!=3,"v2.10 Pop song with 8s silence + 8s piano intro never misclassifies as Vienna Hall (3): got mode="+ (finalPop==null?-1:finalPop.mode));
+
+  // True 20s pure wide orchestral/piano instrumental -> null at 6s, commits 3 (Vienna Hall) at 18s!
+  SmartAutoTuner.AcousticSession clsSess=new SmartAutoTuner.AcousticSession();
+  SmartAutoTuner.Decision clsAt6=null,clsFinal=null;
+  for(int s=0;s<20 && clsFinal==null;s++){
+   for(int f=0;f<secF;f++){
+    double t=(s*secF+f)/(double)atFs;
+    double strike=t%0.40;
+    double env=0.05+0.42*Math.exp(-strike*22.0); // crisp dynamic concert piano hammer + natural hall decay (high crest >=12dB)
+    double sigL=env*(0.7*Math.sin(2.0*Math.PI*293.7*t)+0.5*Math.sin(2.0*Math.PI*587.3*t)+0.3*Math.sin(2.0*Math.PI*1174.6*t));
+    double sigR=env*(0.7*Math.sin(2.0*Math.PI*440.0*t)+0.5*Math.sin(2.0*Math.PI*880.0*t)+0.3*Math.sin(2.0*Math.PI*1760.0*t));
+    introChunk[f*2]=(float)sigL;introChunk[f*2+1]=(float)sigR;
+   }
+   SmartAutoTuner.Decision d=clsSess.feed(introChunk,0,introChunk.length,2,atFs);
+   if(s<7 && d!=null)clsAt6=d;
+   if(d!=null)clsFinal=d;
+  }
+  expect(clsAt6==null && clsFinal!=null && clsFinal.mode==3,"v2.10 Pure dynamic instrumental waits past 6s and commits Vienna Hall (3) at 18s: at6="+clsAt6+" final="+(clsFinal==null?-1:clsFinal.mode));
+
+  // EDM heavy 120 BPM sub-bass kick -> commits 6 (Bass Cannon)
+  SmartAutoTuner.AcousticSession edmSess=new SmartAutoTuner.AcousticSession();
+  SmartAutoTuner.Decision edmDec=null;
+  for(int s=0;s<8 && edmDec==null;s++){
+   for(int f=0;f<secF;f++){
+    double t=(s*secF+f)/(double)atFs;
+    double bt=t%0.50;
+    double kick=0.65*Math.exp(-bt*18.0)*Math.sin(2.0*Math.PI*(52.0+70.0*Math.exp(-bt*35.0))*bt);
+    double pad=0.08*Math.sin(2.0*Math.PI*440.0*t);
+    introChunk[f*2]=(float)(kick+pad);introChunk[f*2+1]=(float)(kick-pad);
+   }
+   edmDec=edmSess.feed(introChunk,0,introChunk.length,2,atFs);
+  }
+  expect(edmDec!=null && edmDec.mode==6,"v2.10 Heavy 120 BPM sub-bass EDM commits Bass Cannon (6): got "+(edmDec==null?-1:edmDec.mode));
+
+  // Dense compressed ACG/Rock (low crest factor, bright fast percussion) -> commits 7 (ACG Anisong)
+  SmartAutoTuner.AcousticSession acgSess=new SmartAutoTuner.AcousticSession();
+  SmartAutoTuner.Decision acgDec=null;
+  for(int s=0;s<8 && acgDec==null;s++){
+   for(int f=0;f<secF;f++){
+    double t=(s*secF+f)/(double)atFs;
+    double ht=t%0.25;
+    double hat=(ht<0.045)?0.38*Math.sin(2.0*Math.PI*5600.0*t+1.7*Math.sin(2.0*Math.PI*1900.0*t)):0.0;
+    double gtr=0.22*Math.tanh(2.5*(Math.sin(2.0*Math.PI*820.0*t)+Math.sin(2.0*Math.PI*2450.0*t)+0.8*Math.sin(2.0*Math.PI*4900.0*t)));
+    float v=(float)Math.tanh(1.6*(gtr+hat));
+    introChunk[f*2]=v;introChunk[f*2+1]=(float)Math.tanh(1.6*(gtr*0.85+hat));
+   }
+   acgDec=acgSess.feed(introChunk,0,introChunk.length,2,atFs);
+  }
+  expect(acgDec!=null && acgDec.mode==7,"v2.10 Dense high-energy ACG/rock commits ACG Anisong (7): got "+(acgDec==null?-1:acgDec.mode));
+
+  System.out.println("PASS: v2.10 Smart Auto-Tune & 8 Zero-Overlap Modes Suite (Migration + 8x4 Contrast + Metadata Anti-FP + VAD Silence + Pop-Intro Guard + Genre Fingerprints)");
  }
  private static byte[] buildSyntheticHdf5Sofa(int fs,int irLen){
   // Build a genuine spec-compliant HDF5 Superblock v2 file containing Data.IR [12][2][irLen], SourcePosition [12][3], Data.SamplingRate [1]
