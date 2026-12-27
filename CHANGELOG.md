@@ -1,5 +1,51 @@
 # G music 更新日志
 
+## 2.00（次世代原生声学大版本：手机 HQPlayer / 4s 卷积与 4096 阶线性相位 / AAudio MMAP + 蓝牙编码 / 0MB 四轨分轨 / `.sofa` + 60Hz 头追）
+
+- **手机端 HQPlayer 引擎与 UAC2 原生 Raw DSD 直通**（[jni/gmusic_hq.h](jni/gmusic_hq.h)、[HqUpsamplerEngine.java](src/cn/pulse/player/HqUpsamplerEngine.java)、[UsbDacDriver.java](src/cn/pulse/player/UsbDacDriver.java)、[NativeLosslessDecoder.java](src/cn/pulse/player/NativeLosslessDecoder.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：
+  1. 新增纯 C + ARM64 NEON **1024 阶 Apodizing Kaiser-Bessel Poly-Sinc** 整数倍升频引擎（最高 384 kHz，实测 0–20 kHz SNR 150.7 dB）；
+  2. 新增 5 阶（DSD64，116.0 dB）与 7 阶（DSD128/256，151.7 dB）CIFF 谐振零点实时 PCM→DSD Σ-Δ 调制器，并在调制前以 32-bit 浮点无损控音；
+  3. 完整解析 UAC2 `bmFormats & 0x80000000` 原生 Raw `DSD_U32_BE` 描述符，同时支持原生 `.dsf`/`.dff`（含 DSD256）及实时调制 DSD 硬件直通，不支持时自动平滑降级 DSD256→128→64→DoP v1.1→高精度 PCM。
+- **4 秒真脉冲 C+NEON UPOLS 卷积 + 4096 阶零相移线性相位校正**（[jni/gmusic_conv.h](jni/gmusic_conv.h)、[Convolver.java](src/cn/pulse/player/Convolver.java)）：
+  1. 2×2 真立体声分区卷积迁移至纯 C + ARM64 NEON，分区上限扩至 `MAX_PARTS = 192`（196,608 阶 / 4.096 秒 @ 48 kHz），外部 `.irs`/`.wav` 脉冲导入上限提至 24 MB；
+  2. 新增 **4096 阶严格 Type-I 对称零相移线性相位 FIR** 与 3071 样本精确干湿同相叠加（零 42ms 前置回声与梳状滤波）。
+- **非 USB 第二条独占通路（AAudio MMAP）+ 蓝牙真实编码监测**（[jni/gmusic_aaudio.h](jni/gmusic_aaudio.h)、[AAudioOutput.java](src/cn/pulse/player/AAudioOutput.java)、[BluetoothInspector.java](src/cn/pulse/player/BluetoothInspector.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)）：
+  1. 动态加载 `libaaudio.so` 为有线/手机直推开启低抖动 AAudio MMAP 独占直通，失败时无感回落 `AudioTrack`；
+  2. 权限安全读取蓝牙 A2DP 真实协议与码率（LDAC 990k/660k/330k/ABR、LHDC、aptX HD/Adaptive、AAC、SBC），检测到带宽降级（如 LDAC 330k / SBC）自动联动防闷高频补偿。
+- **0 MB 实时四轨物理分轨调音台**（[jni/gmusic_hpss.h](jni/gmusic_hpss.h)、[StemMixerEngine.java](src/cn/pulse/player/StemMixerEngine.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)）：
+  1. 纯 C 1024 点 75% 重叠 STFT 中值滤波 HPSS + 居中频谱分离（COLA 128.6 dB），零 AI 模型体积；
+  2. 提供人声、和声弦乐、鼓点瞬态、伴奏声场外扩 4 根实时滑块及 5 套一键模式（含一键伴奏、人声浮雕防闷、学习柔化鼓点、瞬态鼓点）。
+- **真 AES69 HDF5 `.sofa` 个人头模导入 + 60 Hz 360° 空间头部追踪**（[SofaHrtf.java](src/cn/pulse/player/SofaHrtf.java)、[HeadTracker.java](src/cn/pulse/player/HeadTracker.java)、[HrtfEngine.java](src/cn/pulse/player/HrtfEngine.java)、[MainActivity.java](src/cn/pulse/player/MainActivity.java)）：
+  1. 零第三方库纯 Java 解析二进制 HDF5 v0/v2（连续与 deflate 分块）`.sofa` 及 JSON/WAV HRIR，ITD 对齐 360° 插值；
+  2. 接入 Android 13+ 空间耳机动态 `TYPE_HEAD_TRACKER` IMU 与手机 60 Hz 陀螺仪，支持 360° 动态转头声像锁定与一键归中回正。
+
+## 1.50（参考级声学架构：16 路 FDN 厅堂 / KEMAR 真双耳 / 60 秒耳道校准 / 反削波 / 纯 C FLAC+DSD DoP / WebDAV NAS）
+
+- **16 路 FDN 厅堂余韵引擎**（[HallFdnEngine.java](src/cn/pulse/player/HallFdnEngine.java)）：突破 0.34s 短混响上限，以 16 路 Hadamard 反馈延迟网络 + 空气吸收滤网提供 1.9 秒黄金维也纳大厅与音乐厅自然长尾。
+- **KEMAR 真双耳颅外声场**（[HrtfEngine.java](src/cn/pulse/player/HrtfEngine.java)）：物理级 ITD + 耳廓廓形外化（±30° 监听三角 / ±40° 宽幕音场），支持头围比例与耳廓深度个人微调。
+- **60 秒交互式耳道校准 & 实时反削波微动态重建**（[EarCalibrationUi.java](src/cn/pulse/player/EarCalibrationUi.java)、[DynamicRestorer.java](src/cn/pulse/player/DynamicRestorer.java)）：支持扫频查找个人耳道共振峰生成专属校准曲线，并对响度战争削波母带做实时插值修复与微动态展开。
+- **纯 C 无损硬解 & WebDAV / NAS 曲库**（[jni/gmusic_dec.h](jni/gmusic_dec.h)、[NativeLosslessDecoder.java](src/cn/pulse/player/NativeLosslessDecoder.java)、[WebDavClient.java](src/cn/pulse/player/WebDavClient.java)、[WebDavBrowserUi.java](src/cn/pulse/player/WebDavBrowserUi.java)）：纯 C RFC 9639 16/24-bit FLAC、WAV 16/24/32-bit 与 DSD64/128 DoP v1.1 硬件直通；新增 Alist / 群晖 / Nextcloud WebDAV 远程无损浏览与直播。
+
+## 1.46（16×4 全矩阵 64 组合系统性声学排错校准）
+
+- 逐项排查 16 大师模式 × 4 耳机档位（通用 / IE 200 / TRN 美人鱼 / 蓝牙）全矩阵：根治蓝牙档位低频叠加与高频重复抬升、修正 TRN 美人鱼 220Hz 堆积、拉齐各模式响度落差并校准 2×2 声场左右对称性，版本号升至 `TUNING_VER = 146` 自动刷新旧配置。
+
+## 1.45（维也纳金色大厅 2.0 · 学习纯音乐专项优化）
+
+- 重制「维也纳厅」340ms 双频空气吸收丝绒声场与 21.3ms 黄金木质早期反射（ITDG），优化钢琴泛音与弦乐光泽，专为学习听纯音乐/古典打造且久听零疲劳。
+
+## 1.44（护耳听力保护系统）
+
+- 新增一键护耳模式（[UsbExclusive.java](src/cn/pulse/player/UsbExclusive.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)）：柔化 3.4k/7.2k 听觉疲劳峰、轻柔外化降脑内压迫、切歌防突响稳压 + `-2.5 dBTP` 尖峰护盾、USB 独占安全音量上限（60/70/80%）与 WHO 60/60 连续戴耳机久听提醒。
+
+## 1.43（PCHIP 样条 FIR、零互调甲类胆味与无梳状声场）
+
+- 耳机目标曲线 FIR 改用单调 PCHIP 三次样条消除频响纹波；重做零互调失真甲类胆机谐波、带齿音保护的揭纱解析与防梳状滤波空间算法。
+
+## 1.42（96-Tap Kaiser-Sinc 重采样与 DSEE 相位对齐）
+
+- 音频重采样由 32-Tap 升级为 96-Tap 线性/最小相位 Kaiser-Sinc 滤波器，同步完成 DSEE 2.0 支路相位对齐与 16 模式精细听感打磨。
+
 ## 1.41（手势切歌、主屏长按 A/B 对比与调音台细节打磨）
 
 - **主屏与横屏专注页交互升级**（[PulseView.java](src/cn/pulse/player/PulseView.java)、[MainActivity.java](src/cn/pulse/player/MainActivity.java)、[FocusActivity.java](src/cn/pulse/player/FocusActivity.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)）：
@@ -94,7 +140,7 @@
   2. [MainActivity.java](src/cn/pulse/player/MainActivity.java) 与 [FocusActivity.java](src/cn/pulse/player/FocusActivity.java) 将 `CoverArt.makeAmbientBackdrop()` 盒式模糊移至后台单线程池并加入滑块防抖与代数取消，主线程零阻塞；
   3. [SwipeTrackRow.java](src/cn/pulse/player/SwipeTrackRow.java) 新增 `bind()` 复用接口，播放列表、我的喜欢、主题管理与歌单选歌全部真正复用 `ListView` 视图。
 - **安全与原生并发加固**：
-  1. [CloudAccount.java](src/cn/pulse/player/CloudAccount.java) 与 [ListenTogether.java](src/cn/pulse/player/ListenTogether.java) 留空自动生成暗号升级为 10 位高熵字母数字串（~1.1×10^15 组合），保留自定义暗号兼容并加入短纯数字弱暗号提醒；
+  1. [CloudAccount.java](src/cn/pulse/player/CloudAccount.java) 与 `ListenTogether.java` 留空自动生成暗号升级为 10 位高熵字母数字串（~1.1×10^15 组合），保留自定义暗号兼容并加入短纯数字弱暗号提醒；
   2. [jni/gmusic_uac.c](jni/gmusic_uac.c) 将 URB 提交状态改为 `atomic_int` 并将 `played_frames` 归零/累加统一纳入 `ring_lock`，消除 `nativeClose` 与 seek 临界竞态；
   3. [build.sh](build.sh) 自动从 `AndroidManifest.xml` 提取版本号；清理公开仓库中失效的私有备份说明文档。
 
