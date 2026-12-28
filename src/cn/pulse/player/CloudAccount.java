@@ -39,10 +39,14 @@ public final class CloudAccount {
   public final Map<String,Long> playlistTrackOps;
   public final int playbackMode;
   public final VisualSettings visuals;
+  public final ListeningStats.Data listeningStats;
   public Snapshot(List<PlayerService.Track> favs,Map<String,Long> fOps,List<PlaylistStore.Playlist> pls,Map<String,Long> plDel,int mode,VisualSettings vis){
-   this(favs,fOps,pls,plDel,Collections.emptyMap(),mode,vis);
+   this(favs,fOps,pls,plDel,Collections.emptyMap(),mode,vis,null);
   }
   public Snapshot(List<PlayerService.Track> favs,Map<String,Long> fOps,List<PlaylistStore.Playlist> pls,Map<String,Long> plDel,Map<String,Long> plTrackOps,int mode,VisualSettings vis){
+   this(favs,fOps,pls,plDel,plTrackOps,mode,vis,null);
+  }
+  public Snapshot(List<PlayerService.Track> favs,Map<String,Long> fOps,List<PlaylistStore.Playlist> pls,Map<String,Long> plDel,Map<String,Long> plTrackOps,int mode,VisualSettings vis,ListeningStats.Data stats){
    this.favoritesOldestFirst=new ArrayList<>(favs);
    this.favOps=new HashMap<>(fOps);
    this.playlists=new ArrayList<>(pls);
@@ -50,6 +54,7 @@ public final class CloudAccount {
    this.playlistTrackOps=plTrackOps==null?new HashMap<>():new HashMap<>(plTrackOps);
    this.playbackMode=mode;
    this.visuals=vis;
+   this.listeningStats=stats;
   }
  }
 
@@ -440,7 +445,9 @@ public final class CloudAccount {
    }
    finalPlaylists.add(new PlaylistStore.Playlist(pid,name,kept));
   }
-  return new Snapshot(mergedFavs,winOps,finalPlaylists,plDel,winPtOps,local.playbackMode,local.visuals);
+  ListeningStats.Data rStats=(remote!=null && remote.has("listeningStats"))?ListeningStats.Data.fromJson(remote.optJSONObject("listeningStats")):null;
+  ListeningStats.Data mergedStats=ListeningStats.Data.mergeData(local.listeningStats,rStats);
+  return new Snapshot(mergedFavs,winOps,finalPlaylists,plDel,winPtOps,local.playbackMode,local.visuals,mergedStats.isEmpty()?null:mergedStats);
  }
 
  static String encodeSnapshotJson(Snapshot s)throws JSONException{
@@ -463,6 +470,9 @@ public final class CloudAccount {
    .put("playbackMode",s.playbackMode);
   if(s.visuals!=null){
    root.put("visuals",new JSONObject().put("circle",s.visuals.circle).put("motion",s.visuals.motion).put("bars",s.visuals.bars));
+  }
+  if(s.listeningStats!=null && !s.listeningStats.isEmpty()){
+   root.put("listeningStats",s.listeningStats.toJson());
   }
   return root.toString();
  }

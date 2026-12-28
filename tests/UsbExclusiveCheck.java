@@ -2029,6 +2029,159 @@ public final class UsbExclusiveCheck {
   expect(!UsbDacDriver.shouldWriteVolume(-18*256,-18*256) && UsbDacDriver.shouldWriteVolume(-18*256,-16*256),"v2.12 UAC volume deduplication skips unchanged hardware value");
 
   System.out.println("PASS: v2.10/v2.11/v2.12 Suite (Smart Auto-Tune + 8 Zero-Overlap Modes + USB Safety + WebDAV Security + v2.12 Fixes)");
+  runV213Suite();
+ }
+ private static void runV213Suite()throws Exception{
+  // 1. SleepAmbientEngine: 4 modes across 44.1k / 48k / 96k Hz (finite, bounded, stereo decorrelated)
+  int[] testRates={44100,48000,96000};
+  int[] ambModes={SleepAmbientEngine.OCEAN_01HZ,SleepAmbientEngine.RAIN,SleepAmbientEngine.PINK,SleepAmbientEngine.SPEECH_MASK};
+  for(int sr:testRates){
+   for(int mode:ambModes){
+    SleepAmbientEngine eng=new SleepAmbientEngine();
+    float[] stBuf=new float[2048*2];
+    double maxAbs=0.0,sumL2=0.0,sumR2=0.0,sumLR=0.0;
+    for(int b=0;b<6;b++){
+     eng.fillStereo(stBuf,0,2048,2,sr,mode,0.85f);
+     for(int i=0;i<2048;i++){
+      float l=stBuf[i*2],r=stBuf[i*2+1];
+      expect(Float.isFinite(l) && Float.isFinite(r),"v2.13 SleepAmbientEngine finite output sr="+sr+" mode="+mode);
+      maxAbs=Math.max(maxAbs,Math.max(Math.abs(l),Math.abs(r)));
+      if(b>=2){sumL2+=l*l;sumR2+=r*r;sumLR+=l*r;}
+     }
+    }
+    double rms=Math.sqrt(0.5*(sumL2+sumR2)/(4*2048));
+    double corr=sumLR/Math.max(1e-12,Math.sqrt(sumL2*sumR2));
+    expect(rms>0.005 && maxAbs<0.708,"v2.13 SleepAmbientEngine level bounded (< -3dBTP) sr="+sr+" mode="+mode+" rms="+rms+" pk="+maxAbs);
+    expect(Math.abs(corr)<0.85,"v2.13 SleepAmbientEngine stereo decorrelated sr="+sr+" mode="+mode+" corr="+corr);
+   }
+  }
+  // 0.1 Hz Ocean breathing curve (4s inhale peak at 0.40, 6s gentle exhale trough at 0.0 / 0.99)
+  double envStart=SleepAmbientEngine.oceanBreathingEnvelope(0.0);
+  double envPeak=SleepAmbientEngine.oceanBreathingEnvelope(0.40);
+  double envMidEx=SleepAmbientEngine.oceanBreathingEnvelope(0.70);
+  double envEnd=SleepAmbientEngine.oceanBreathingEnvelope(0.999);
+  expect(envPeak>0.99 && envStart<0.20 && envEnd<0.20 && envMidEx>envStart && envMidEx<envPeak,
+   "v2.13 0.1Hz Ocean 4s/6s breathing envelope accurate: start="+envStart+" pk="+envPeak+" mid="+envMidEx+" end="+envEnd);
+
+  // 2. HiFiDsp Sleep Mode softening (-3.0 dBTP brickwall + 4.5kHz high-shelf rolloff)
+  HiFiDsp.Processor slDsp=new HiFiDsp.Processor();
+  HiFiDsp.Config flatCfg=new HiFiDsp.Config(0,0);
+  HiFiDsp.AdvParams sleepAdv=new HiFiDsp.AdvParams(0,0,100,100,0,0,0,0,0,0,false,0,true,false,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0);
+  float[] hot8k=new float[8192*2];
+  for(int f=0;f<8192;f++){float s=(float)(0.95*Math.sin(2.0*Math.PI*8000.0*f/48000.0));hot8k[f*2]=s;hot8k[f*2+1]=s;}
+  slDsp.process(hot8k,0,hot8k.length,2,48000,flatCfg,false,true,1.0f,false,false,false,sleepAdv);
+  double slPk=0.0,slHiRms=0.0;
+  for(int f=2048;f<8192;f++){
+   double a=Math.max(Math.abs(hot8k[f*2]),Math.abs(hot8k[f*2+1]));
+   if(a>slPk)slPk=a;
+   slHiRms+=hot8k[f*2]*hot8k[f*2];
+  }
+  slHiRms=Math.sqrt(slHiRms/(8192-2048));
+  expect(slPk<=0.72,"v2.13 Sleep Mode -3.0 dBTP anti-startle ceiling holds hot 0.95 peak: pk="+slPk);
+  expect(slHiRms<0.25,"v2.13 Sleep Mode high-shelf + ear-care softens harsh 8kHz tone: rms="+slHiRms);
+
+  // 3. HiFiDsp Study Mode 16 Hz Beta rapid AM (smooth envelope depth ~24%, zero clipping)
+  HiFiDsp.Processor stDsp=new HiFiDsp.Processor();
+  HiFiDsp.AdvParams betaAdv=new HiFiDsp.AdvParams(0,0,100,100,0,0,0,0,0,0,false,0,false,false,StudyMode.BETA_STANDARD,SleepAmbientEngine.OFF,0);
+  float[] car=new float[12000*2]; // 250ms = 4 full cycles of 16 Hz @ 48kHz
+  for(int f=0;f<12000;f++){float s=(float)(0.40*Math.sin(2.0*Math.PI*1000.0*f/48000.0));car[f*2]=s;car[f*2+1]=s;}
+  stDsp.process(car,0,car.length,2,48000,flatCfg,false,true,1.0f,false,false,false,betaAdv);
+  // Measure RMS at modulation peak (phase=0 -> t=62.5ms = f=3000) vs trough (phase=pi -> t=93.75ms = f=4500)
+  double pkWin=0.0,trWin=0.0;
+  for(int i=-120;i<120;i++){
+   double a=car[(6000+i)*2];pkWin+=a*a;
+   double b=car[(7500+i)*2];trWin+=b*b;
+  }
+  double ratio=Math.sqrt(trWin/Math.max(1e-12,pkWin));
+  expect(ratio>0.70 && ratio<0.82,"v2.13 Study Mode 16Hz Beta AM standard 24% depth ratio ~0.76: ratio="+ratio);
+
+  // 4. Pre-limiter soundscape mix stays bounded under -3.0 dBTP
+  HiFiDsp.Processor mixDsp=new HiFiDsp.Processor();
+  HiFiDsp.AdvParams mixAdv=new HiFiDsp.AdvParams(0,0,100,100,0,0,0,0,0,0,false,0,true,false,StudyMode.BETA_OFF,SleepAmbientEngine.OCEAN_01HZ,40);
+  float[] hotMusic=new float[8192*2];
+  for(int f=0;f<8192;f++){float s=(float)(0.85*Math.sin(2.0*Math.PI*440.0*f/48000.0));hotMusic[f*2]=s;hotMusic[f*2+1]=s;}
+  mixDsp.process(hotMusic,0,hotMusic.length,2,48000,flatCfg,false,true,1.0f,false,false,false,mixAdv);
+  double mixPk=0.0;
+  for(int f=2048;f<8192;f++)mixPk=Math.max(mixPk,Math.max(Math.abs(hotMusic[f*2]),Math.abs(hotMusic[f*2+1])));
+  expect(mixPk<=0.725,"v2.13 Pre-limiter music + Ocean soundscape mix bounded under -3.0 dBTP: pk="+mixPk);
+
+  // 5. SleepMode & StudyMode pure helpers
+  expect(SleepMode.computeSysVolCapStep(15,35)==5 && SleepMode.computeSysVolCapStep(15,0)==15,"v2.13 SleepMode system volume cap step math accurate");
+  expect(SleepMode.isAmbientSource(SleepMode.URL_OCEAN) && SleepMode.isAmbientSource(SleepMode.URL_SSN) && !SleepMode.isAmbientSource("https://a.com/x.flac"),"v2.13 SleepMode ambient URL detection");
+  expect(StudyMode.betaDepth(StudyMode.BETA_OFF)==0.0 && Math.abs(StudyMode.betaDepth(StudyMode.BETA_LIGHT)-0.14)<1e-9 && Math.abs(StudyMode.betaDepth(StudyMode.BETA_STANDARD)-0.24)<1e-9,"v2.13 StudyMode beta modulation depths");
+
+  // 6. ListeningStats: midnight split, Mon-Sun week, month, year, total, study, 24h cap, legacy migration, CRDT merge
+  final String[] statsBox={""};
+  ListeningStats st=new ListeningStats(new ListeningStats.Storage(){
+   public String read(){return statsBox[0];}
+   public void write(String s){statsBox[0]=s;}
+  });
+  st.migrateBaselineIfNeeded(3_600_000L); // 1 hour legacy baseline
+  st.migrateBaselineIfNeeded(9_999_000L); // must be idempotent!
+  java.util.TimeZone utc=java.util.TimeZone.getTimeZone("UTC");
+  java.util.Calendar cal=java.util.Calendar.getInstance(utc,Locale.ROOT);
+  // Sunday 2026-12-27 00:10:00 UTC -> 15 min ending at 00:10 splits 5 min to Sat 12-26 & 10 min to Sun 12-27
+  cal.set(2026,java.util.Calendar.DECEMBER,27,0,10,0);cal.set(java.util.Calendar.MILLISECOND,0);
+  long sun0010=cal.getTimeInMillis();
+  st.record(15*60_000L,sun0010,true,utc);
+  // Prior Sunday 2026-12-20 12:00 UTC (outside Mon 12-21..Sun 12-27 week, inside Dec 2026 month)
+  cal.set(2026,java.util.Calendar.DECEMBER,20,12,0,0);
+  st.record(20*60_000L,cal.getTimeInMillis(),false,utc);
+  // Nov 2026 (same year, different month)
+  cal.set(2026,java.util.Calendar.NOVEMBER,15,12,0,0);
+  st.record(30*60_000L,cal.getTimeInMillis(),false,utc);
+  ListeningStats.Summary sum=st.summarize(sun0010,utc);
+  expect(sum.todayMs==10*60_000L,"v2.13 ListeningStats midnight split assigns exact 10m to Sunday: "+sum.todayMs);
+  expect(sum.weekMs==15*60_000L,"v2.13 ListeningStats Mon-Sun week sums Sat 5m + Sun 10m = 15m (excludes prior Sunday): "+sum.weekMs);
+  expect(sum.monthMs==35*60_000L,"v2.13 ListeningStats month sums Dec = 35m: "+sum.monthMs);
+  expect(sum.yearMs==65*60_000L,"v2.13 ListeningStats year sums 2026 = 65m: "+sum.yearMs);
+  expect(sum.totalMs==125*60_000L,"v2.13 ListeningStats total includes idempotent 60m legacy baseline = 125m: "+sum.totalMs);
+  expect(sum.studyTodayMs==10*60_000L && sum.studyTotalMs==15*60_000L,"v2.13 ListeningStats tracks study duration accurately");
+  expect(sum.last7Days.size()==7 && "今".equals(sum.last7Days.get(6).label) && sum.last7Days.get(5).millis==5*60_000L,"v2.13 ListeningStats 7-day bar chart aligns Sat/Sun");
+
+  // Single-day 24h cap
+  cal.set(2026,java.util.Calendar.DECEMBER,27,18,0,0);
+  long sun18=cal.getTimeInMillis();
+  for(int k=0;k<60;k++)st.record(30*60_000L,sun18,false,utc);
+  expect(st.summarize(sun18,utc).todayMs==86_400_000L,"v2.13 ListeningStats caps single calendar day at 24h");
+
+  // 7. ListeningSession excludes ambient:* and decouples ListeningStats from ListeningHistory.clear()
+  final String[] hBox={"[]"},s2Box={""};
+  ListeningHistory lh=new ListeningHistory(new ListeningHistory.Storage(){public String read(){return hBox[0];}public void write(String s){hBox[0]=s;}});
+  ListeningStats st2=new ListeningStats(new ListeningStats.Storage(){public String read(){return s2Box[0];}public void write(String s){s2Box[0]=s;}});
+  ListeningSession ls=new ListeningSession(lh,(d,w)->st2.record(d,w,false,utc));
+  PlayerService.Track realSong=new PlayerService.Track("Song","Artist","https://example.com/s.flac",200000);
+  PlayerService.Track ambSong=SleepMode.ambientTrackForType(SleepAmbientEngine.OCEAN_01HZ);
+  ls.sample(realSong,true,1000L,sun0010);
+  ls.sample(realSong,true,61000L,sun0010+60000L);
+  ls.sample(ambSong,true,61000L,sun0010+60000L);
+  ls.sample(ambSong,true,181000L,sun0010+180000L);
+  ls.end(182000L,sun0010+181000L);
+  expect(lh.totalMillis()==60_000L && st2.summarize(sun0010+181000L,utc).totalMs==60_000L,"v2.13 ListeningSession records real songs and skips ambient:* soundscapes");
+  lh.clear();
+  expect(lh.totalMillis()==0L && st2.summarize(sun0010+181000L,utc).totalMs==60_000L,"v2.13 Clearing ListeningHistory preserves independent ListeningStats intact");
+
+  // 8. LibraryBackup & CloudAccount backward compatibility + monotonic CRDT merge
+  String oldBackup="{\"format\":\"gmusic.library.v1\",\"queue\":[],\"favorites\":[],\"playbackMode\":0}";
+  LibraryBackup.Data oldParsed=LibraryBackup.parse(oldBackup);
+  expect(oldParsed.listeningStats==null,"v2.13 LibraryBackup parses legacy v2.12 JSON without listeningStats cleanly");
+
+  java.util.TreeMap<String,Long> devA=new java.util.TreeMap<>(),devB=new java.util.TreeMap<>();
+  devA.put("2026-12-26",600_000L);devA.put("2026-12-27",1_200_000L);
+  devB.put("2026-12-26",900_000L);devB.put("2026-12-28",300_000L);
+  ListeningStats.Data dA=new ListeningStats.Data(100_000L,0L,devA,Collections.emptyMap());
+  ListeningStats.Data dB=new ListeningStats.Data(250_000L,0L,devB,Collections.emptyMap());
+  CloudAccount.Snapshot snapA=new CloudAccount.Snapshot(Collections.emptyList(),Collections.emptyMap(),Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),0,null,dA);
+  CloudAccount.Snapshot snapB=new CloudAccount.Snapshot(Collections.emptyList(),Collections.emptyMap(),Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),0,null,dB);
+  org.json.JSONObject remoteJson=new org.json.JSONObject(CloudAccount.encodeSnapshotJson(snapB));
+  CloudAccount.Snapshot merged=CloudAccount.mergeSnapshots(snapA,remoteJson);
+  expect(merged.listeningStats!=null && merged.listeningStats.legacyMs==250_000L
+   && merged.listeningStats.days.get("2026-12-26")==900_000L
+   && merged.listeningStats.days.get("2026-12-27")==1_200_000L
+   && merged.listeningStats.days.get("2026-12-28")==300_000L,
+   "v2.13 CloudAccount CRDT merges multi-device listeningStats monotonically via Math.max");
+
+  System.out.println("PASS: v2.13 Suite (Sleep 0.1Hz/Rain/Pink/SSN + -3dBTP Softening + 16Hz Beta AM + Daily Stats & Cloud CRDT)");
  }
  private static byte[] buildSyntheticHdf5Sofa(int fs,int irLen){
   // Build a genuine spec-compliant HDF5 Superblock v2 file containing Data.IR [12][2][irLen], SourcePosition [12][3], Data.SamplingRate [1]

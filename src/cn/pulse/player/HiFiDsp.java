@@ -96,17 +96,25 @@ public final class HiFiDsp {
 
  /** v2.00 Advanced Acoustic Architecture parameters (16-ch FDN Hall, KEMAR/.sofa 360-deg HRTF + Head Tracking, De-Clipper, HPSS Stem Mixer, 4096-tap Phase Linear). */
  public static final class AdvParams {
-  public static final AdvParams DEFAULT=new AdvParams(HallFdnEngine.MODE_AUTO,HrtfEngine.MODE_OFF,100,100,DynamicRestorer.MODE_OFF,0,0,0,0,HeadTracker.MODE_OFF,false,0);
+  public static final AdvParams DEFAULT=new AdvParams(HallFdnEngine.MODE_AUTO,HrtfEngine.MODE_OFF,100,100,DynamicRestorer.MODE_OFF,0,0,0,0,HeadTracker.MODE_OFF,false,0,false,false,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0);
   public final int hallFdnMode,hrtfMode,hrtfHeadScale,hrtfPinnaDepth,dynRestoreMode;
   public final int stemVocalDbX10,stemHarmonicDbX10,stemPercussiveDbX10,stemBackingWidth;
   public final int headTrackingMode,sofaVersion;
   public final boolean phaseLinearMode;
+  public final boolean sleepSoft,studySteady;
+  public final int studyBetaMode,ambientType,ambientMixPct;
   public AdvParams(int hallFdnMode,int hrtfMode,int hrtfHeadScale,int hrtfPinnaDepth,int dynRestoreMode){
-   this(hallFdnMode,hrtfMode,hrtfHeadScale,hrtfPinnaDepth,dynRestoreMode,0,0,0,0,HeadTracker.MODE_OFF,false,0);
+   this(hallFdnMode,hrtfMode,hrtfHeadScale,hrtfPinnaDepth,dynRestoreMode,0,0,0,0,HeadTracker.MODE_OFF,false,0,false,false,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0);
   }
   public AdvParams(int hallFdnMode,int hrtfMode,int hrtfHeadScale,int hrtfPinnaDepth,int dynRestoreMode,
                    int stemVocalDbX10,int stemHarmonicDbX10,int stemPercussiveDbX10,int stemBackingWidth,
                    int headTrackingMode,boolean phaseLinearMode,int sofaVersion){
+   this(hallFdnMode,hrtfMode,hrtfHeadScale,hrtfPinnaDepth,dynRestoreMode,stemVocalDbX10,stemHarmonicDbX10,stemPercussiveDbX10,stemBackingWidth,headTrackingMode,phaseLinearMode,sofaVersion,false,false,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0);
+  }
+  public AdvParams(int hallFdnMode,int hrtfMode,int hrtfHeadScale,int hrtfPinnaDepth,int dynRestoreMode,
+                   int stemVocalDbX10,int stemHarmonicDbX10,int stemPercussiveDbX10,int stemBackingWidth,
+                   int headTrackingMode,boolean phaseLinearMode,int sofaVersion,
+                   boolean sleepSoft,boolean studySteady,int studyBetaMode,int ambientType,int ambientMixPct){
    this.hallFdnMode=Math.max(HallFdnEngine.MODE_AUTO,Math.min(HallFdnEngine.MODE_CATHEDRAL,hallFdnMode));
    this.hrtfMode=Math.max(HrtfEngine.MODE_OFF,Math.min(HrtfEngine.MODE_CUSTOM_SOFA,hrtfMode));
    this.hrtfHeadScale=HrtfEngine.clampHeadScale(hrtfHeadScale);
@@ -119,6 +127,11 @@ public final class HiFiDsp {
    this.headTrackingMode=Math.max(HeadTracker.MODE_OFF,Math.min(HeadTracker.MODE_PHONE_GYRO,headTrackingMode));
    this.phaseLinearMode=phaseLinearMode;
    this.sofaVersion=sofaVersion;
+   this.sleepSoft=sleepSoft;
+   this.studySteady=studySteady;
+   this.studyBetaMode=Math.max(StudyMode.BETA_OFF,Math.min(StudyMode.BETA_STANDARD,studyBetaMode));
+   this.ambientType=Math.max(SleepAmbientEngine.OFF,Math.min(SleepAmbientEngine.SPEECH_MASK,ambientType));
+   this.ambientMixPct=this.ambientType==SleepAmbientEngine.OFF?0:Math.max(0,Math.min(55,ambientMixPct));
   }
   public boolean hasStemMix(){
    return StemMixerEngine.isActive(stemVocalDbX10,stemHarmonicDbX10,stemPercussiveDbX10,stemBackingWidth);
@@ -127,12 +140,17 @@ public final class HiFiDsp {
    return HallFdnEngine.resolveEffectiveMode(hallFdnMode,convolverPreset)>HallFdnEngine.MODE_OFF
     || hrtfMode>HrtfEngine.MODE_OFF
     || dynRestoreMode>DynamicRestorer.MODE_OFF
-    || hasStemMix();
+    || hasStemMix()
+    || sleepSoft
+    || studySteady
+    || studyBetaMode>StudyMode.BETA_OFF
+    || (ambientType>SleepAmbientEngine.OFF && ambientMixPct>0);
   }
   public int hash(){
    int h=hallFdnMode*31+hrtfMode*131+hrtfHeadScale*17+hrtfPinnaDepth*19+dynRestoreMode*23;
    h=h*31+stemVocalDbX10*7+stemHarmonicDbX10*11+stemPercussiveDbX10*13+stemBackingWidth*29;
    h=h*31+headTrackingMode*41+(phaseLinearMode?97:0)+sofaVersion*101;
+   h=h*31+(sleepSoft?151:0)+(studySteady?173:0)+studyBetaMode*191+ambientType*211+ambientMixPct*233;
    return h;
   }
  }
@@ -554,14 +572,16 @@ public final class HiFiDsp {
   private final Biquad nightBass=new Biquad(),nightAir=new Biquad();
   private final Biquad subExtract=new Biquad(),subTight=new Biquad(),subMudCut=new Biquad();
   private final Biquad lossyMudCut=new Biquad(),lossyClarLift=new Biquad();
-  private final Biquad earFatigueCut=new Biquad(),earSibilanceCut=new Biquad();
+  private final Biquad earFatigueCut=new Biquad(),earSibilanceCut=new Biquad(),sleepShelfCut=new Biquad();
   private final Convolver convolver=new Convolver();
   private final MasteringEngine mastering=new MasteringEngine();
   private final HallFdnEngine hallFdn=new HallFdnEngine();
   private final HrtfEngine hrtf=new HrtfEngine();
   private final DynamicRestorer dynRestorer=new DynamicRestorer();
   private final StemMixerEngine stemMixer=new StemMixerEngine();
-  private boolean fdnWasActive=false,hrtfWasActive=false,dynWasActive=false,stemWasActive=false;
+  private final SleepAmbientEngine ambientSynth=new SleepAmbientEngine();
+  private boolean fdnWasActive=false,hrtfWasActive=false,dynWasActive=false,stemWasActive=false,ambientWasActive=false;
+  private double betaPhase=0.0;
   private double[] scratchL=new double[2048],scratchR=new double[2048];
 
   private int configuredRate,configuredEq=-1,configuredBass=999,configuredVocal=999,configuredAir=999,configuredDeess=999,configuredNightStep=-1,configuredSubBass=-1;
@@ -603,14 +623,16 @@ public final class HiFiDsp {
    nightBass.resetState();nightAir.resetState();
    subExtract.resetState();subTight.resetState();subMudCut.resetState();
    lossyMudCut.resetState();lossyClarLift.resetState();
-   earFatigueCut.resetState();earSibilanceCut.resetState();
+   earFatigueCut.resetState();earSibilanceCut.resetState();sleepShelfCut.resetState();
    convolver.reset();
    mastering.reset();
    hallFdn.reset();
    hrtf.reset();
    dynRestorer.reset();
    stemMixer.reset();
-   fdnWasActive=false;hrtfWasActive=false;dynWasActive=false;stemWasActive=false;
+   ambientSynth.reset();
+   fdnWasActive=false;hrtfWasActive=false;dynWasActive=false;stemWasActive=false;ambientWasActive=false;
+   betaPhase=0.0;
    java.util.Arrays.fill(haasBuf,0.0);haasIdx=0;sideLowState=midLpState=0;
    java.util.Arrays.fill(cfBufL,0.0);java.util.Arrays.fill(cfBufR,0.0);cfIdx=0;cfLpL=cfLpR=0;
    dcL=dcR=warmSilkL=warmSilkR=0;
@@ -651,6 +673,8 @@ public final class HiFiDsp {
     // Ear-Care acoustic fatigue relief: softens 3.4kHz ear-canal resonance peak & 7.2kHz harsh sibilance while keeping 12kHz+ air clear
     earFatigueCut.peaking(rate,3400.0,1.0,-2.1);
     earSibilanceCut.peaking(rate,7200.0,2.1,-2.6);
+    // Sleep Mode sedative high-shelf: gently rolls off bright >4.5kHz energy so bedtime listening feels warm and non-arousing
+    sleepShelfCut.highShelf(rate,4500.0,0.65,-3.2);
     subDcL=subDcR=subHp78L=subHp78R=subLp215L=subLp215R=0;
     trSplitAlpha=1.0-Math.exp(-2.0*Math.PI*850.0/rate);
     trHiAlpha=1.0-Math.exp(-2.0*Math.PI*Math.min(3800.0,rate*0.36)/rate);
@@ -841,13 +865,13 @@ public final class HiFiDsp {
     applyZeroClickFade(buf,offset,frames,channels);
     if(xfadePos>=xfadeLen){
      xfadeLen=0;xfadePos=0;
-     // Clear stale convolver/limiter/FDN/HRTF/Stem rings once settled into bypass so re-enabling DSP has zero ghost echo
-     convolver.reset();mastering.reset();hallFdn.reset();hrtf.reset();dynRestorer.reset();stemMixer.reset();
-     fdnWasActive=false;hrtfWasActive=false;dynWasActive=false;stemWasActive=false;
+     // Clear stale convolver/limiter/FDN/HRTF/Stem/Ambient rings once settled into bypass so re-enabling DSP has zero ghost echo
+     convolver.reset();mastering.reset();hallFdn.reset();hrtf.reset();dynRestorer.reset();stemMixer.reset();ambientSynth.reset();
+     fdnWasActive=false;hrtfWasActive=false;dynWasActive=false;stemWasActive=false;ambientWasActive=false;betaPhase=0.0;
     }
    }else if(started){
-    convolver.reset();mastering.reset();hallFdn.reset();hrtf.reset();dynRestorer.reset();stemMixer.reset();
-    fdnWasActive=false;hrtfWasActive=false;dynWasActive=false;stemWasActive=false;
+    convolver.reset();mastering.reset();hallFdn.reset();hrtf.reset();dynRestorer.reset();stemMixer.reset();ambientSynth.reset();
+    fdnWasActive=false;hrtfWasActive=false;dynWasActive=false;stemWasActive=false;ambientWasActive=false;betaPhase=0.0;
    }
    int last=offset+(frames-1)*channels;
    prevOutL=buf[last];prevOutR=channels>=2?buf[last+1]:prevOutL;
@@ -879,7 +903,11 @@ public final class HiFiDsp {
     :cfg;
    if(eff==null)return;
    final AdvParams ap=(adv==null?AdvParams.DEFAULT:adv);
-   final boolean doEarCare=earCare;
+   final boolean doSleepSoft=ap.sleepSoft;
+   final boolean doStudySteady=ap.studySteady;
+   final boolean doEarCare=earCare || doSleepSoft || doStudySteady;
+   final boolean doBetaMod=ap.studyBetaMode>StudyMode.BETA_OFF;
+   final boolean doAmbientMix=ap.ambientType>SleepAmbientEngine.OFF && ap.ambientMixPct>0 && channels>=2;
    int nightStep=(eff.nightLoudness || doEarCare)?(int)Math.round(nightLoudnessFactor(volumeLevel)*20.0):0;
    boolean btStarved=btAuto && BluetoothInspector.isBandwidthStarved();
    boolean doLossyRescue=(lowBitrateRescue || btStarved) && (!sourceLossless || btStarved) && !eff.isBitPerfectBypass();
@@ -897,7 +925,7 @@ public final class HiFiDsp {
    boolean doHrtf=ap.hrtfMode>HrtfEngine.MODE_OFF && channels>=2;
    boolean doDyn=ap.dynRestoreMode>DynamicRestorer.MODE_OFF;
    boolean doStem=ap.hasStemMix() && channels>=2;
-   boolean anyWork=doEarCare || btAuto || doEq || doPeq || nightStep>0 || doConv || doClarity || doSub || doMultiband || doHolo || doFdn || doHrtf || doDyn || doStem || eff.crossfeed>0 || eff.stage3d>0 || eff.warmth>0 || eff.balanceSteps!=0 || eff.loudnessNorm || eff.ispProtect || doDsee || doLossyRescue;
+   boolean anyWork=doEarCare || doBetaMod || doAmbientMix || btAuto || doEq || doPeq || nightStep>0 || doConv || doClarity || doSub || doMultiband || doHolo || doFdn || doHrtf || doDyn || doStem || eff.crossfeed>0 || eff.stage3d>0 || eff.warmth>0 || eff.balanceSteps!=0 || eff.loudnessNorm || eff.ispProtect || doDsee || doLossyRescue;
    if(!anyWork){
     finishBypassFade(buf,offset,frames,channels,sampleRate);
     return;
@@ -914,6 +942,8 @@ public final class HiFiDsp {
    if(!doHrtf && hrtfWasActive){hrtf.reset();hrtfWasActive=false;}
    if(!doDyn && dynWasActive){dynRestorer.reset();dynWasActive=false;}
    if(!doStem && stemWasActive){stemMixer.reset();stemWasActive=false;}
+   if(!doAmbientMix && ambientWasActive){ambientSynth.reset();ambientWasActive=false;}
+   if(!doBetaMod)betaPhase=0.0;
 
    final boolean runConv=doConv && convolver.isReady();
    final boolean earAutoCf=doEarCare && channels>=2 && !doHrtf && eff.crossfeed<=0 && !(runConv && convolver.isTrueStereo());
@@ -926,9 +956,9 @@ public final class HiFiDsp {
    final boolean doIsp=eff.ispProtect || doEarCare;
    final boolean doNight=nightStep>0;
    final boolean doMakeup=eff.loudnessMakeup;
-   final boolean useLookahead=doMakeup || doMultiband || doHolo || runConv || doEarCare || doFdn || doHrtf || doDyn || doStem;
+   final boolean useLookahead=doMakeup || doMultiband || doHolo || runConv || doEarCare || doFdn || doHrtf || doDyn || doStem || doBetaMod || doAmbientMix;
    final boolean useFastLimiter=!useLookahead && (doClarity || doSub || doDsee);
-   final boolean useScratch=runConv || doMultiband || doHolo || doDsee || doWarmth || doClarity || doFdn || doHrtf || doStem || useLookahead;
+   final boolean useScratch=runConv || doMultiband || doHolo || doDsee || doWarmth || doClarity || doFdn || doHrtf || doStem || doBetaMod || doAmbientMix || useLookahead;
    lastUsedLookahead=useLookahead;
    final boolean allowCutoffRescue=!doLossyRescue && doDsee && !sourceLossless;
    final double cutoffBlend;
@@ -965,7 +995,7 @@ public final class HiFiDsp {
    final double balAtt=doBal?Math.pow(10.0,-Math.abs(eff.balanceSteps)*0.2/20.0):1.0;
    final boolean balRightAtt=eff.balanceSteps<0;
    final double targetRms=0.178;
-   final double earSafeRms=0.145; // -16.8 dBFS downward-only comfortable ceiling (never boosts quiet tracks/noise floor!)
+   final double earSafeRms=doSleepSoft?0.125:0.145; // -18.0 dBFS calm sleep ceiling / -16.8 dBFS ear-care ceiling (downward-only)
 
    // Compute gentle loudness-matched makeup gain without slamming hot pop masters or jumping +6dB on SubBass/Cinema modes
    double makeupGain=1.0;
@@ -984,7 +1014,7 @@ public final class HiFiDsp {
 
    if(useScratch && scratchL.length<frames){scratchL=new double[frames];scratchR=new double[frames];}
 
-   // Stage 1: ISP / Norm / EQ / PEQ / Night Loudness / Ear-Care Fatigue Relief / Lossy Rescue / MaxxBass
+   // Stage 1: ISP / Norm / EQ / PEQ / Night Loudness / Ear-Care Fatigue Relief / Sleep High-Shelf / Lossy Rescue / MaxxBass
    for(int f=0;f<frames;f++){
     int idx=offset+f*channels;
     double l=buf[idx],r=channels>=2?buf[idx+1]:l;
@@ -1024,6 +1054,9 @@ public final class HiFiDsp {
     if(doEarCare){
      if(earFatigueCut.active){l=earFatigueCut.stepL(l);if(channels>=2)r=earFatigueCut.stepR(r);}
      if(earSibilanceCut.active){l=earSibilanceCut.stepL(l);if(channels>=2)r=earSibilanceCut.stepR(r);}
+    }
+    if(doSleepSoft && sleepShelfCut.active){
+     l=sleepShelfCut.stepL(l);if(channels>=2)r=sleepShelfCut.stepR(r);
     }
     if(channels<2)r=l;
     if(doLossyRescue){
@@ -1101,9 +1134,11 @@ public final class HiFiDsp {
     hrtf.processStereo(scratchL,scratchR,frames,sampleRate,ap.hrtfMode,ap.hrtfHeadScale,ap.hrtfPinnaDepth,yaw,SofaHrtf.current());
     hrtfWasActive=true;
    }
-   // With lookahead ISP protection active, hold true peak strictly at -0.8 dBTP (0.912); Ear-Care tightens ceiling to -2.5 dBTP (0.75) against sudden acoustic spikes!
+   // With lookahead ISP protection active, hold true peak strictly at -0.8 dBTP (0.912);
+   // Ear-Care / Study Steady tightens ceiling to -2.5 dBTP (0.75); Sleep Mode tightens to -3.0 dBTP (0.708) anti-startle brickwall!
    double ceiling=useLookahead?(doIsp?0.912:0.966):(doIsp?0.966:0.955);
    if(doEarCare)ceiling=Math.min(ceiling,0.75);
+   if(doSleepSoft)ceiling=Math.min(ceiling,0.708);
    if(doCf || do3d){
     for(int f=0;f<frames;f++){
      int idx=offset+f*channels;
@@ -1139,7 +1174,10 @@ public final class HiFiDsp {
    // Stage 3b: 2x Half-Band Anti-Aliased Class-A Triode Tube Warmth (>70 dB foldback rejection)
    if(doWarmth)mastering.processTubeWarmth2x(scratchL,scratchR,frames,eff.warmth);
 
-   // Stage 3c: Loudness Makeup / Balance / Fallback Limiter
+   // Stage 3c: Loudness Makeup / Balance / Study 16Hz Beta Rapid AM / Pre-Limiter Soundscape Mix / Fallback Limiter
+   final double betaDepth=doBetaMod?StudyMode.betaDepth(ap.studyBetaMode):0.0;
+   final double betaInc=doBetaMod?(2.0*Math.PI*16.0/Math.max(8000,sampleRate)):0.0;
+   final double twoPi=2.0*Math.PI;
    for(int f=0;f<frames;f++){
     int idx=offset+f*channels;
     double l=useScratch?scratchL[f]:buf[idx];
@@ -1147,6 +1185,13 @@ public final class HiFiDsp {
     if(doMakeup){l*=makeupGain;r*=makeupGain;}
     if(doBal){
      if(balRightAtt)r*=balAtt;else l*=balAtt;
+    }
+    if(doBetaMod){
+     // Woods & Loui (Commun. Biol. 2024): smooth 16 Hz sinusoidal rapid amplitude modulation (never exceeds unity)
+     double mod=1.0-betaDepth*0.5*(1.0-Math.cos(betaPhase));
+     l*=mod;r*=mod;
+     betaPhase+=betaInc;
+     if(betaPhase>=twoPi)betaPhase-=twoPi;
     }
     if(useLookahead){
      scratchL[f]=l;scratchR[f]=r;
@@ -1160,6 +1205,12 @@ public final class HiFiDsp {
      buf[idx]=softCeiling(l,ceiling);
      if(channels>=2)buf[idx+1]=softCeiling(r,ceiling);
     }
+   }
+
+   // Stage 3d: Pre-Limiter Stereo Soundscape Mix (Sleep 0.1Hz Ocean / Rain / Soft Pink or Study Low-Pitch SSN / Rain)
+   if(doAmbientMix){
+    ambientSynth.mixStereo(scratchL,scratchR,frames,sampleRate,ap.ambientType,ap.ambientMixPct);
+    ambientWasActive=true;
    }
 
    // Stage 4: True 3ms Lookahead Brickwall Mastering Limiter (FabFilter Pro-L2 topology, zero waveshaper grain!)

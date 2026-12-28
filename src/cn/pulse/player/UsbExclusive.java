@@ -182,10 +182,29 @@ public final class UsbExclusive {
    .putInt("stemPercussiveDbX10",p).putInt("stemBackingWidth",w).apply();
  }
  public static HiFiDsp.AdvParams loadAdvParams(Context c){
+  int voc=stemVocalDbX10(c),harm=stemHarmonicDbX10(c),perc=stemPercussiveDbX10(c),width=stemBackingWidth(c);
+  boolean sleepSoft=false,studySteady=false;
+  int betaMode=StudyMode.BETA_OFF,ambType=SleepAmbientEngine.OFF,ambMix=0;
+  if(SleepMode.isActive(c)){
+   sleepSoft=SleepMode.softProtect(c);
+   if(sleepSoft)perc=Math.min(perc,-60);
+   ambType=SleepMode.ambientType(c);
+   ambMix=ambType>SleepAmbientEngine.OFF?SleepMode.ambientMixPct(c):0;
+  }else if(StudyMode.isActive(c)){
+   studySteady=StudyMode.steadyEnabled(c);
+   int vm=StudyMode.vocalMode(c);
+   if(vm==StudyMode.VOCAL_SOFT)voc=Math.min(voc,-75);
+   else if(vm==StudyMode.VOCAL_INSTRUMENTAL)voc=-120;
+   if(studySteady)perc=Math.min(perc,-25);
+   betaMode=StudyMode.betaModMode(c);
+   ambType=StudyMode.ambientType(c);
+   ambMix=ambType>SleepAmbientEngine.OFF?StudyMode.ambientMixPct(c):0;
+  }
   return new HiFiDsp.AdvParams(
    hallFdnMode(c),hrtfMode(c),hrtfHeadScale(c),hrtfPinnaDepth(c),dynRestoreMode(c),
-   stemVocalDbX10(c),stemHarmonicDbX10(c),stemPercussiveDbX10(c),stemBackingWidth(c),
-   headTrackingMode(c),phaseLinearMode(c),SofaHrtf.version());
+   voc,harm,perc,width,
+   headTrackingMode(c),phaseLinearMode(c),SofaHrtf.version(),
+   sleepSoft,studySteady,betaMode,ambType,ambMix);
  }
 
  /** Continuous headphone listening exposure tracker (WHO 60/60 rule: resets automatically after >=5 min rest). */
@@ -584,6 +603,17 @@ public final class UsbExclusive {
   if(keepAliveNote!=null && !keepAliveNote.isEmpty())b.append(" · ").append(keepAliveNote);
   b.append("\n");
   if(lastPauseReason!=null && !lastPauseReason.isEmpty())b.append("【最近暂停】").append(lastPauseReason).append("\n");
+  if(SleepMode.isActive(context)){
+   b.append("【睡眠模式】已开启");
+   if(SleepMode.softProtect(context))b.append(" · 柔音防惊醒(-3dBTP/柔鼓点)");
+   int sat=SleepMode.ambientType(context);
+   if(sat>SleepAmbientEngine.OFF)b.append(" · ").append(SleepAmbientEngine.SHORT_NAMES[sat]);
+   int scap=SleepMode.volCapPct(context);
+   if(scap>0)b.append(" · 音量锁≤").append(scap).append("%");
+   b.append("\n");
+  }else if(StudyMode.isActive(context)){
+   b.append("【学习专注】").append(StudyMode.compactSummary(context)).append("\n");
+  }
   if(sleepDesc!=null && !sleepDesc.isEmpty())b.append("【助眠定时】").append(sleepDesc).append("\n");
   boolean hwVolPref=uacHwVolume(context);
   String hwTag=(uacSession!=null && uacSession.healthy())?(uacSession.hardwareVolumeActive()?" · DAC 硬件直控":" · 32bit 浮点控音"):(hwVolPref?" · 优先硬件直控":" · 浮点控音");

@@ -1,5 +1,22 @@
 # G music 更新日志
 
+## 2.13（循证耳机睡眠模式 + 神经科学学习专注模式 + 全周期听歌时长统计）
+
+- **循证耳机睡眠模式与定时**（[SleepMode.java](src/cn/pulse/player/SleepMode.java)、[SleepAmbientEngine.java](src/cn/pulse/player/SleepAmbientEngine.java)、[SleepModeUi.java](src/cn/pulse/player/SleepModeUi.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：
+  1. **严控有限定时与 2 分钟平滑淡出**：整合原有定时停止为「睡眠模式与定时」，默认 30 分钟、上限 120 分钟（严禁整夜连续播放噪声影响 REM 深睡），最后 2 分钟按平滑心理声学曲线 `r^2.2` 淡出至无声并自动释放 USB 小尾巴供电；
+  2. **防惊醒柔音与翻身误触音量锁**：以无损实时叠层方式自动压平切歌突响、启用 `-3.0 dBTP` 砖墙护峰、4.5 kHz 柔和滚降与 HPSS 鼓点柔化（`-6.0 dB`），不改写用户白天调音预设；联动 USB 与系统媒体音量上限锁（默认 35%），在主屏与横屏专注页拦截翻身误触音量加键；
+  3. **0 MB 离线实时助眠声景（可叠歌 / 可纯听）**：新增无锁零 GC 立体声合成引擎，支持 **0.1Hz 呼吸海浪（4 秒轻涨 / 6 秒缓退）**、**自然轻雨声** 与 **极柔粉红噪（3.6kHz 柔低通）**，直接复用单输出管线（与 USB 独占 / AAudio / 蓝牙零冲突）；
+  4. **醒来自动还原与跨进程防丢保护**：开启前将白天 USB 与系统音量快照落盘，定时结束、手动退出或整夜后台被杀后次日启动均自动恢复白天听感与音量。
+- **神经科学学习专注模式（克制 4 项声学调节，零冗余番茄钟）**（[StudyMode.java](src/cn/pulse/player/StudyMode.java)、[StudyModeUi.java](src/cn/pulse/player/StudyModeUi.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[UsbExclusive.java](src/cn/pulse/player/UsbExclusive.java)）：
+  1. **稳态抗干扰与久听护耳**：实时叠层压平切歌突响、缓解 3.4k/7.2k 耳道疲劳并轻度柔化强鼓点（`-2.5 dB`），与睡眠模式自动互斥，退出 100% 还原白天调音；
+  2. **歌词人声退隐（3 档）**：复用 0 MB 四轨物理分轨引擎，提供「原声 / 柔化人声 `-7.5 dB` / 仅留伴奏 `-12 dB`」，听熟悉歌单时大幅降低歌词抢占阅读工作记忆；
+  3. **可选 16Hz 神经锁相（默认关闭）**：基于 *Commun. Biol.* 2024 研究实现平滑正弦 16 Hz 快速幅调（关闭 / 轻度 14% / 标准 24%），走神日可选开启；
+  4. **宿舍 / 自习室语声掩蔽（SSN）**：内置低音语声频谱掩蔽（`<140 Hz` 暖底、`>5.6 kHz` 滚降、`3.2 kHz` 辅音掩蔽轮廓）与自然轻雨声，支持叠在音乐下方或纯听掩蔽声景。
+- **全周期听歌时长统计与云端合并**（[ListeningStats.java](src/cn/pulse/player/ListeningStats.java)、[ListeningStatsUi.java](src/cn/pulse/player/ListeningStatsUi.java)、[ListeningHistory.java](src/cn/pulse/player/ListeningHistory.java)、[ListeningSession.java](src/cn/pulse/player/ListeningSession.java)、[LibraryBackup.java](src/cn/pulse/player/LibraryBackup.java)、[CloudAccount.java](src/cn/pulse/player/CloudAccount.java)）：
+  1. **独立自然日账本与无损迁移**：独立于「清除推荐记录」存储，老版本已有历史总时长自动一次性迁移进累计基线；按本地午夜 00:00 精准切分跨夜会话，自动排除纯声景播放且单日封顶 24 小时；
+  2. **极简暗色数据视图**：清晰呈现 **今日 / 本周（周一至今）/ 本月 / 本年度 / 累计总时长**、学习专注累计时长、活跃天数与日均、WHO 周度护耳参考、自定义 Canvas 近 7 日分布柱状图以及可点击直播的常听 Top 5；
+  3. **备份与端到端云同步兼容**：本地 JSON 备份与 AES-256-GCM 加密云同步新增 `listeningStats` 可选字段，采用单调 `Math.max` G-Counter 合并，100% 向下兼容旧版备份与云端快照。
+
 ## 2.12（USB 小尾巴播歌关机根因根治 + 全仓库 11 组安全/稳定性大排查修复）
 
 - **P0 根治插 USB 小尾巴点击播放立即关机 / 硬件爆音风险**（[jni/gmusic_uac.c](jni/gmusic_uac.c)、[UsbDacDriver.java](src/cn/pulse/player/UsbDacDriver.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)）：

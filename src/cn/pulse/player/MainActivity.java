@@ -29,8 +29,8 @@ public class MainActivity extends Activity {
  private AlertDialog themeInputDialog,importDialog;private ProgressDialog recommendationProgress;private java.util.concurrent.atomic.AtomicBoolean recommendationCanceled;
  private SongImportTask songImport;private ArrayList<String> pendingImport;private Runnable pendingIrRefresh,pendingAutoEqRefresh,pendingSofaRefresh,pendingBtRefresh;
  private final ExecutorService imports=Executors.newSingleThreadExecutor();
- private LinearLayout batteryRow,sleepRow,earCareRow;
- private PulseView pulse;private TextView title,artist,state,time,lyricView,nextLyricView,batteryBanner,sleepBanner,earCareBanner;private Button order,toneBtn;private ImageButton play,like;private SlimProgressBar seek;private int lastUiAccent=0;
+ private LinearLayout batteryRow,sleepRow,studyRow,earCareRow;
+ private PulseView pulse;private TextView title,artist,state,time,lyricView,nextLyricView,batteryBanner,sleepBanner,studyBanner,earCareBanner;private Button order,toneBtn;private ImageButton play,like;private SlimProgressBar seek;private int lastUiAccent=0;
  private ProgressDialog activeProgress;
  private String lastSearchQuery="",lastSearchYtToken="";
  private int lastSearchMode=0,lastSearchYt=0,lastSearchBili=0,lastSearchNextBiliPage=3;
@@ -186,6 +186,8 @@ public class MainActivity extends Activity {
   LinearLayout.LayoutParams bannerLp=new LinearLayout.LayoutParams(-1,-2);bannerLp.topMargin=dp(6);root.addView(batteryRow,bannerLp);
   sleepRow=UiStyle.makeBannerRow(this,0xff7ab8e8,this::sleepTimerDialog);sleepBanner=UiStyle.bannerText(sleepRow);sleepRow.setVisibility(View.GONE);
   LinearLayout.LayoutParams slLp=new LinearLayout.LayoutParams(-1,-2);slLp.topMargin=dp(5);root.addView(sleepRow,slLp);
+  studyRow=UiStyle.makeBannerRow(this,0xff7ec8a8,this::studyModeDialog);studyBanner=UiStyle.bannerText(studyRow);studyRow.setVisibility(View.GONE);
+  LinearLayout.LayoutParams sdLp=new LinearLayout.LayoutParams(-1,-2);sdLp.topMargin=dp(5);root.addView(studyRow,sdLp);
   earCareRow=UiStyle.makeBannerRow(this,0xff6cd9a8,()->{if(service!=null)service.dismissEarCareReminder();});earCareBanner=UiStyle.bannerText(earCareRow);earCareRow.setVisibility(View.GONE);
   LinearLayout.LayoutParams ecLp=new LinearLayout.LayoutParams(-1,-2);ecLp.topMargin=dp(5);root.addView(earCareRow,ecLp);
   pulse=new PulseView(this);root.addView(pulse,new LinearLayout.LayoutParams(-1,0,1));
@@ -227,7 +229,7 @@ public class MainActivity extends Activity {
   ImageButton prevBtn=circleIconButton(R.drawable.ic_prev,24,0,0,"上一首",()->{if(service!=null)service.next(-1);});
   prevBtn.setPadding(dp(14),dp(14),dp(14),dp(14));
   controls.addView(prevBtn,new LinearLayout.LayoutParams(dp(52),dp(52)));
-  play=circleIconButton(R.drawable.ic_play,28,0xffeeeeee,0,"播放",()->{if(service!=null){if(service.tracks.isEmpty())toast("先导入歌曲或添加音频链接");else service.toggle();}});
+  play=circleIconButton(R.drawable.ic_play,28,0xffeeeeee,0,"播放",()->{if(service!=null){if(service.tracks.isEmpty() && !service.isAmbientOnlyActive())toast("先导入歌曲或添加音频链接");else service.toggle();}});
   play.setPadding(dp(16),dp(16),dp(16),dp(16));
   LinearLayout.LayoutParams playLp=new LinearLayout.LayoutParams(dp(62),dp(62));playLp.leftMargin=playLp.rightMargin=dp(26);
   controls.addView(play,playLp);
@@ -270,7 +272,8 @@ public class MainActivity extends Activity {
   MoreMenuSheet.show(this,pulse!=null?pulse.accent:0xffeeeeee,
    new MoreMenuSheet.Section("声音与播放",
     new MoreMenuSheet.Item("调音与音质","按歌自动智选 · 八大零重叠听感 · 双独占",this::usbExclusiveDialog),
-    new MoreMenuSheet.Item("定时停止播放","渐弱停播 · 自动断电小尾巴",this::sleepTimerDialog),
+    new MoreMenuSheet.Item("睡眠模式与定时","0.1Hz呼吸海浪 · 防惊醒柔音 · 音量锁与定时淡出",this::sleepTimerDialog),
+    new MoreMenuSheet.Item("学习专注模式","人声退隐 · 16Hz神经锁相 · 宿舍语声掩蔽",this::studyModeDialog),
     new MoreMenuSheet.Item("音频分析与诊断","采样状态与暂停原因记录",this::analysisInfo)
    ),
    new MoreMenuSheet.Section("视觉与歌词",
@@ -281,6 +284,7 @@ public class MainActivity extends Activity {
     new MoreMenuSheet.Item("静态主题","配色与壁纸代码导入分享",this::extensions)
    ),
    new MoreMenuSheet.Section("曲库与云同步",
+    new MoreMenuSheet.Item("听歌时长统计","今日 / 本周 / 本月 / 年度 · 近7日分布与常听",this::listeningStatsDialog),
     new MoreMenuSheet.Item("WebDAV / Alist 无损曲库","挂载 NAS / 网盘 · FLAC / DSD 直连播放",this::openWebDavBrowser),
     new MoreMenuSheet.Item("账号与云同步","手机/平板同步 · 传歌暗号",()->accountDialog(null)),
     new MoreMenuSheet.Item("导入其他软件歌单","网易云 · QQ · B站 · 文本批量",this::externalPlaylistDialog),
@@ -593,92 +597,9 @@ public class MainActivity extends Activity {
   syncUi[0].run();
   showStyled(new AlertDialog.Builder(this).setTitle("桌面悬浮歌词").setView(scroll).setPositiveButton("完成",null).create());
  }
- private void sleepTimerDialog(){
-  if(service==null){toast("播放器正在连接");return;}
-  ScrollView scroll=new ScrollView(this);
-  LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(16),dp(8),dp(16),dp(10));
-  scroll.addView(box);
-
-  TextView statusTv=text("",12,0xffd4d4dc);statusTv.setGravity(Gravity.LEFT);statusTv.setLineSpacing(0,1.25f);
-  statusTv.setBackground(UiStyle.roundedStrokeBg(this,UiStyle.SURFACE_SUBTLE,UiStyle.BORDER,0.8f,10));
-  statusTv.setPadding(dp(12),dp(9),dp(12),dp(9));UiStyle.applyTabular(statusTv);
-  LinearLayout.LayoutParams stLp=new LinearLayout.LayoutParams(-1,-2);stLp.bottomMargin=dp(10);
-  box.addView(statusTv,stLp);
-
-  final AlertDialog[] holder=new AlertDialog[1];
-  Runnable syncStatus=()->{
-   String s=service==null?"":service.sleepTimerSummary();
-   statusTv.setText(s.isEmpty()?"当前未开启定时\n到点前 30 秒平滑渐弱至无声后暂停，并自动释放小尾巴供电。":"当前生效："+s+"\n到点自动渐弱停播并释放 USB 小尾巴供电。");
-  };
-  syncStatus.run();
-
-  String[] labels={"播完本首停","5 分钟","10 分钟","15 分钟","30 分钟","45 分钟","60 分钟","90 分钟"};
-  int[] mins={0,5,10,15,30,45,60,90};
-  for(int i=0;i<labels.length;i+=2){
-   LinearLayout row=new LinearLayout(this);box.addView(row);
-   for(int j=0;j<2 && i+j<labels.length;j++){
-    final int idx=i+j;
-    addButton(row,button(labels[idx],()->{
-     if(service==null)return;
-     if(idx==0){
-      service.startSleepTimer(0,true);
-      toast("已开启：播完当前这首歌后自动停止");
-     }else{
-      service.startSleepTimer(mins[idx],false);
-      toast("已设置 "+mins[idx]+" 分钟后渐弱停止");
-     }
-     if(holder[0]!=null)holder[0].dismiss();
-     refresh();
-    }));
-   }
-  }
-
-  TextView customHint=text("自定义定时（1～480 分钟）",11,0xffaaaaaa);customHint.setGravity(Gravity.LEFT);
-  customHint.setPadding(dp(4),dp(10),dp(4),dp(4));box.addView(customHint);
-  LinearLayout customRow=new LinearLayout(this);customRow.setGravity(Gravity.CENTER_VERTICAL);box.addView(customRow);
-  EditText minInput=new EditText(this);minInput.setSingleLine(true);
-  minInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-  minInput.setHint("输入分钟数（如 1 / 20 / 120）");
-  UiStyle.styleInput(this,minInput);
-  customRow.addView(minInput,new LinearLayout.LayoutParams(0,dp(44),1));
-  Button customStart=button("开始定时",()->{
-   if(service==null)return;
-   String raw=minInput.getText().toString().trim();
-   int m;
-   try{m=Integer.parseInt(raw);}catch(Exception e){minInput.setError("请输入 1～480 的整数分钟");return;}
-   if(m<1 || m>480){minInput.setError("范围 1～480 分钟");return;}
-   service.startSleepTimer(m,false);
-   toast("已设置 "+m+" 分钟后渐弱停止");
-   if(holder[0]!=null)holder[0].dismiss();
-   refresh();
-  });
-  LinearLayout.LayoutParams csLp=new LinearLayout.LayoutParams(dp(92),dp(42));csLp.leftMargin=dp(6);
-  customRow.addView(customStart,csLp);
-
-  Button cancelBtn=button("关闭当前定时",()->{
-   if(service==null)return;
-   service.cancelSleepTimer();
-   toast("已关闭定时停止");
-   if(holder[0]!=null)holder[0].dismiss();
-   refresh();
-  });
-  LinearLayout.LayoutParams cbLp=new LinearLayout.LayoutParams(-1,dp(42));cbLp.topMargin=dp(10);
-  cancelBtn.setVisibility(service.sleepTimerActive()?View.VISIBLE:View.GONE);
-  box.addView(cancelBtn,cbLp);
-
-  final Runnable[] liveTick=new Runnable[1];
-  liveTick[0]=()->{
-   if(isFinishing() || isDestroyed() || holder[0]==null || !holder[0].isShowing())return;
-   syncStatus.run();
-   cancelBtn.setVisibility(service!=null && service.sleepTimerActive()?View.VISIBLE:View.GONE);
-   handler.postDelayed(liveTick[0],1000L);
-  };
-  AlertDialog dlg=new AlertDialog.Builder(this).setTitle("定时停止播放").setView(scroll).setNegativeButton("关闭",null).create();
-  holder[0]=dlg;
-  dlg.setOnDismissListener(d->handler.removeCallbacks(liveTick[0]));
-  showStyled(dlg);
-  handler.postDelayed(liveTick[0],1000L);
- }
+ private void sleepTimerDialog(){SleepModeUi.show(this,service,handler);}
+ private void studyModeDialog(){StudyModeUi.show(this,service);}
+ private void listeningStatsDialog(){ListeningStatsUi.show(this,service);}
  View hairlineDivider(){
   View v=new View(this);v.setBackgroundColor(UiStyle.DIVIDER);
   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Math.max(1,dp(0.7f)));
@@ -876,10 +797,18 @@ public class MainActivity extends Activity {
  public boolean onKeyDown(int keyCode,KeyEvent event){
   if((keyCode==KeyEvent.KEYCODE_VOLUME_UP || keyCode==KeyEvent.KEYCODE_VOLUME_DOWN) && service!=null){
    if(service.adjustUacVolumeByKey(keyCode==KeyEvent.KEYCODE_VOLUME_UP?1:-1)){
-    int curVol=UsbExclusive.uacVolume(this),cap=UsbExclusive.earCareMaxUacVol(this);
-    boolean hitCap=keyCode==KeyEvent.KEYCODE_VOLUME_UP && UsbExclusive.earCareEnabled(this) && cap<100 && curVol>=cap;
-    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(curVol)+(hitCap?" · 护耳上限":""));
+    int curVol=UsbExclusive.uacVolume(this),cap=SleepMode.effectiveUacCap(this);
+    boolean hitCap=keyCode==KeyEvent.KEYCODE_VOLUME_UP && cap<100 && curVol>=cap;
+    String capTag=SleepMode.isActive(this)?" · 睡眠音量锁":" · 护耳上限";
+    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(curVol)+(hitCap?capTag:""));
     return true;
+   }
+   if(keyCode==KeyEvent.KEYCODE_VOLUME_UP && SleepMode.isActive(this)){
+    android.media.AudioManager am=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
+    if(SleepMode.wouldExceedSystemCap(this,am)){
+     volumeHud.show("睡眠音量锁保护中（上限 "+SleepMode.volCapPct(this)+"%）");
+     return true;
+    }
    }
   }
   return super.onKeyDown(keyCode,event);
@@ -893,6 +822,10 @@ public class MainActivity extends Activity {
   if(sleepRow!=null && sleepBanner!=null){
    if(service!=null && service.sleepTimerActive()){sleepRow.setVisibility(View.VISIBLE);setText(sleepBanner,service.sleepBannerText());}
    else sleepRow.setVisibility(View.GONE);
+  }
+  if(studyRow!=null && studyBanner!=null){
+   if(service!=null && service.studyModeActive()){studyRow.setVisibility(View.VISIBLE);setText(studyBanner,service.studyBannerText());}
+   else studyRow.setVisibility(View.GONE);
   }
   if(earCareRow!=null && earCareBanner!=null){
    if(service!=null && service.earCareRestReminderActive()){earCareRow.setVisibility(View.VISIBLE);setText(earCareBanner,service.earCareRestBannerText());}
@@ -925,26 +858,30 @@ public class MainActivity extends Activity {
   String shortMode=pm==PlaybackOrder.ONE?"单曲":pm==PlaybackOrder.SHUFFLE?"随机":"循环";
   int modeIcon=pm==PlaybackOrder.ONE?R.drawable.repeat_one:(pm==PlaybackOrder.SHUFFLE?R.drawable.shuffle:R.drawable.repeat_all);
   setText(order,shortMode);setButtonIcon(order,modeIcon,14,0xddffffff);order.setContentDescription("播放模式："+mode+"，点击切换");
-  boolean favorite=service.isFavorite(t);
+  boolean canFav=t!=null && service.canFavorite(t);
+  boolean favorite=canFav && service.isFavorite(t);
   like.setImageResource(favorite?R.drawable.heart_filled:R.drawable.heart_outline);
   like.setColorFilter(favorite?0xffff748f:Color.WHITE);
-  like.setAlpha(t!=null?1f:0.42f);
-  like.setEnabled(t!=null);like.setContentDescription(favorite?"取消喜欢当前歌曲":"喜欢当前歌曲");
+  like.setAlpha(canFav?1f:0.32f);
+  like.setEnabled(canFav);like.setContentDescription(favorite?"取消喜欢当前歌曲":"喜欢当前歌曲");
   refreshProgress();if(resumed){boolean playing=service.playing();pulse.attach(service,playing);if(playing)handler.postDelayed(tick,service.lyrics().isEmpty()?250:180);}
  }
  private static void setText(TextView view,String value){if(!value.contentEquals(view.getText()))view.setText(value);}
  private void refreshProgress(){
   if(service==null || dragging || (seek!=null && seek.isDragging()))return;
   int duration=service.duration(),position=service.position();
-  seek.setProgress(position,duration);setText(time,clock(position)+"  /  "+clock(duration));
+  boolean isAmb=service.isAmbientOnlyActive();
+  seek.setProgress(isAmb?0:position,isAmb?0:duration);
+  setText(time,isAmb?"纯声景实时合成":(clock(position)+"  /  "+clock(duration)));
   if(sleepBanner!=null && service.sleepTimerActive())setText(sleepBanner,service.sleepBannerText());
+  if(studyBanner!=null && service.studyModeActive())setText(studyBanner,service.studyBannerText());
   if(earCareRow!=null && earCareBanner!=null){
    if(service.earCareRestReminderActive()){if(earCareRow.getVisibility()!=View.VISIBLE)earCareRow.setVisibility(View.VISIBLE);setText(earCareBanner,service.earCareRestBannerText());}
    else if(earCareRow.getVisibility()!=View.GONE)earCareRow.setVisibility(View.GONE);
   }
   LrcLyrics lrc=service.lyrics();
   if(lrc==null || lrc.isEmpty()){
-   if(service.current()==null){
+   if(service.current()==null || isAmb){
     if(lyricView.getVisibility()!=View.GONE)lyricView.setVisibility(View.GONE);
    }else{
     if(lyricView.getVisibility()!=View.VISIBLE)lyricView.setVisibility(View.VISIBLE);
@@ -1260,7 +1197,7 @@ public class MainActivity extends Activity {
   LinearLayout tools=new LinearLayout(this);box.addView(tools);
   final AlertDialog[] holder=new AlertDialog[1];
   addButton(tools,button(online?"从我的歌库重温":"切到双源发现新歌",()->{if(holder[0]!=null)holder[0].dismiss();if(online)localRecommendations(0);else recommendations(1);}));
-  addButton(tools,button("清除推荐记录",()->showStyled(new AlertDialog.Builder(this).setMessage("清除推荐统计用的听歌记录？我的喜欢和歌单会完整保留。").setPositiveButton("清除",(a,b)->{lastRecSongs=null;if(service!=null)service.clearListeningHistory();toast("已清除推荐记录");}).setNegativeButton("取消",null).create())));
+  addButton(tools,button("清除推荐记录",()->showStyled(new AlertDialog.Builder(this).setMessage("清除推荐算法用的曲目记录？听歌时长统计、我的喜欢和歌单均会完整保留。").setPositiveButton("清除",(a,b)->{lastRecSongs=null;if(service!=null)service.clearListeningHistory();toast("已清除推荐记录（听歌时长已保留）");}).setNegativeButton("取消",null).create())));
   final AlertDialog dialog=new AlertDialog.Builder(this).setTitle("猜你喜欢 · "+songs.size()+" 首").setView(box)
    .setPositiveButton("全部连播（私人电台）",(d,w)->{
     if(service==null || songs.isEmpty())return;

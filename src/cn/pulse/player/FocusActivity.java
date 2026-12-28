@@ -187,10 +187,18 @@ public final class FocusActivity extends Activity {
  public boolean onKeyDown(int keyCode,KeyEvent event){
   if((keyCode==KeyEvent.KEYCODE_VOLUME_UP || keyCode==KeyEvent.KEYCODE_VOLUME_DOWN) && service!=null){
    if(service.adjustUacVolumeByKey(keyCode==KeyEvent.KEYCODE_VOLUME_UP?1:-1)){
-    int curVol=UsbExclusive.uacVolume(this),cap=UsbExclusive.earCareMaxUacVol(this);
-    boolean hitCap=keyCode==KeyEvent.KEYCODE_VOLUME_UP && UsbExclusive.earCareEnabled(this) && cap<100 && curVol>=cap;
-    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(curVol)+(hitCap?" · 护耳上限":""));
+    int curVol=UsbExclusive.uacVolume(this),cap=SleepMode.effectiveUacCap(this);
+    boolean hitCap=keyCode==KeyEvent.KEYCODE_VOLUME_UP && cap<100 && curVol>=cap;
+    String capTag=SleepMode.isActive(this)?" · 睡眠音量锁":" · 护耳上限";
+    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(curVol)+(hitCap?capTag:""));
     return true;
+   }
+   if(keyCode==KeyEvent.KEYCODE_VOLUME_UP && SleepMode.isActive(this)){
+    android.media.AudioManager am=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
+    if(SleepMode.wouldExceedSystemCap(this,am)){
+     volumeHud.show("睡眠音量锁保护中（上限 "+SleepMode.volCapPct(this)+"%）");
+     return true;
+    }
    }
   }
   return super.onKeyDown(keyCode,event);
