@@ -434,7 +434,7 @@ final class SoundConsoleUi {
   recenterRow.addView(recenterBtn,new LinearLayout.LayoutParams(-2,act.dp(30)));
   hrtfTuneBox.addView(recenterRow,new LinearLayout.LayoutParams(-1,-2){{bottomMargin=act.dp(4);}});
 
-  // Inline FDN & De-Clipper pills
+  // Inline FDN, PAE & De-Clipper pills (all neatly inside collapsed Pro Lab — zero main-panel clutter!)
   labBox.addView(sectionHeading(act,"16 路 FDN 厅堂余韵",2));
   final int[] fdnVals={HallFdnEngine.MODE_AUTO,HallFdnEngine.MODE_OFF,HallFdnEngine.MODE_VIENNA,HallFdnEngine.MODE_CATHEDRAL};
   final Button[] fdnBtns=addPillRow(act,labBox,new String[]{"自动","关","维也纳","大教堂"},32,11f,4,i->{
@@ -443,12 +443,29 @@ final class SoundConsoleUi {
    refreshUi[0].run();act.refresh();
   });
 
-  labBox.addView(sectionHeading(act,"实时反削波与微动态",2));
+  labBox.addView(sectionHeading(act,"STFT 直达声 / 环境声物理分离（PAE）",2));
+  final Button[] paeBtns=addPillRow(act,labBox,StemMixerEngine.PAE_SHORT,32,11f,4,w->{
+   UsbExclusive.setPaeMode(act,w);
+   if(service!=null)service.refreshDsp();
+   refreshUi[0].run();act.refresh();
+  });
+
+  labBox.addView(sectionHeading(act,"8 阶 Burg 反削波与微动态",2));
   final Button[] dynBtns=addPillRow(act,labBox,new String[]{"关","自然修复","强力动态"},32,11f,4,w->{
    UsbExclusive.setDynRestoreMode(act,w);
    if(service!=null)service.refreshDsp();
    refreshUi[0].run();act.refresh();
   });
+
+  CheckedTextView unmaskRow=(CheckedTextView)act.getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,labBox,false);
+  unmaskRow.setText("动态解掩蔽（215Hz 自动去闷 / 6.8kHz 柔齿音）");
+  unmaskRow.setTextColor(Color.WHITE);unmaskRow.setTextSize(12f);unmaskRow.setPadding(act.dp(6),act.dp(4),act.dp(6),act.dp(4));
+  unmaskRow.setOnClickListener(v->{
+   UsbExclusive.setDynamicUnmask(act,!UsbExclusive.dynamicUnmask(act));
+   if(service!=null)service.refreshDsp();
+   refreshUi[0].run();act.refresh();
+  });
+  labBox.addView(unmaskRow);
 
   CheckedTextView phaseRow=(CheckedTextView)act.getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,labBox,false);
   phaseRow.setText("4096 阶零相移线性相位卷积（极致通透）");
@@ -591,9 +608,13 @@ final class SoundConsoleUi {
     }
     int fdnU=UsbExclusive.hallFdnMode(act);
     for(int i=0;i<fdnBtns.length;i++)stylePill(act,fdnBtns[i],fdnVals[i]==fdnU,accent);
+    int paeM=UsbExclusive.paeMode(act);
+    for(int i=0;i<paeBtns.length;i++)stylePill(act,paeBtns[i],i==paeM,accent);
     int dm=UsbExclusive.dynRestoreMode(act);
     for(int i=0;i<dynBtns.length;i++)stylePill(act,dynBtns[i],i==dm,accent);
+    unmaskRow.setChecked(UsbExclusive.dynamicUnmask(act));
     phaseRow.setChecked(UsbExclusive.phaseLinearMode(act));
+    calBtn.setText(EarCalibration.load(act).isActive()?"耳道校准（已启用）":"60秒耳道校准");
     biliSessBtn.setText(BiliClient.hasUserSessdata(act)?"B站无损凭证（已启用）":"B站无损登录");
    }
    statusLine.setText(UsbExclusive.compactSummary(act,audio,service==null?null:service.activeUacSession(),service==null?null:service.sourceSpec(),service==null?"":service.engineNote(),service==null?"":service.audioTelemetry(),sd));

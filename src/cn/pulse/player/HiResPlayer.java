@@ -1173,6 +1173,8 @@ final class HiResPlayer implements AudioPlayer {
        if(dspDone<wantDspEnd){
         feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate);
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,r128On,hasLimiter);
+        dsp.setLiveLoudnessLufs(r128.liveLufs(r128On));
+        dsp.setPostUpsampleHeadroom(hqDsdOn);
         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv,spkSafe);
         else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
@@ -1225,7 +1227,7 @@ final class HiResPlayer implements AudioPlayer {
       int wantDspEnd=floatOff+chunk;
       if(dspDone<wantDspEnd){
        feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
-       r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
+       r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);dsp.setLiveLoudnessLufs(r128.liveLufs(r128On));dsp.setPostUpsampleHeadroom(false);
        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv,spkSafe);
        else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
        sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
@@ -1247,7 +1249,7 @@ final class HiResPlayer implements AudioPlayer {
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
         feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
-        r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
+        r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);dsp.setLiveLoudnessLufs(r128.liveLufs(r128On));dsp.setPostUpsampleHeadroom(false);
         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv,spkSafe);
         else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
@@ -1267,7 +1269,7 @@ final class HiResPlayer implements AudioPlayer {
         int wantDspEnd=floatOff+chunk;
         if(dspDone<wantDspEnd){
          feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
-         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
+         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);dsp.setLiveLoudnessLufs(r128.liveLufs(r128On));dsp.setPostUpsampleHeadroom(false);
          if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv,spkSafe);
          else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
          sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
@@ -1828,6 +1830,8 @@ final class HiResPlayer implements AudioPlayer {
        if(dspDone<wantDspEnd){
         feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate);
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,r128On,hasLimiter);
+        dsp.setLiveLoudnessLufs(r128.liveLufs(r128On));
+        dsp.setPostUpsampleHeadroom(hqDsdOn);
         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv,spkSafe);
         else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
@@ -1880,7 +1884,7 @@ final class HiResPlayer implements AudioPlayer {
       int wantDspEnd=floatOff+chunk;
       if(dspDone<wantDspEnd){
        feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
-       r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
+       r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);dsp.setLiveLoudnessLufs(r128.liveLufs(r128On));dsp.setPostUpsampleHeadroom(false);
        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv,spkSafe);
        else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
        sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
@@ -1902,7 +1906,7 @@ final class HiResPlayer implements AudioPlayer {
        int wantDspEnd=floatOff+chunk;
        if(dspDone<wantDspEnd){
         feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
-        r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
+        r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);dsp.setLiveLoudnessLufs(r128.liveLufs(r128On));dsp.setPostUpsampleHeadroom(false);
         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv,spkSafe);
         else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
@@ -1922,7 +1926,7 @@ final class HiResPlayer implements AudioPlayer {
         int wantDspEnd=floatOff+chunk;
         if(dspDone<wantDspEnd){
          feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
-         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
+         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);dsp.setLiveLoudnessLufs(r128.liveLufs(r128On));dsp.setPostUpsampleHeadroom(false);
          if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv,spkSafe);
          else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
          sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);

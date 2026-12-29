@@ -28,37 +28,12 @@ public final class HrtfEngine {
  };
  public static final String[] MODE_SHORT={"关","KEMAR ±30°","KEMAR ±40°","个人 .sofa"};
 
- private static final class Bq {
-  double b0=1,b1,b2,a1,a2,z1L,z2L,z1R,z2R;
-  boolean active;
-  void reset(){z1L=z2L=z1R=z2R=0.0;}
-  void peaking(int fs,double f0,double q,double db){
-   if(Math.abs(db)<0.05 || f0<=20 || f0>=fs*0.45){active=false;return;}
-   double A=Math.pow(10.0,db/40.0),w0=2.0*Math.PI*f0/fs,cos=Math.cos(w0),alpha=Math.sin(w0)/(2.0*q);
-   double a0=1.0+alpha/A;
-   b0=(1.0+alpha*A)/a0;b1=(-2.0*cos)/a0;b2=(1.0-alpha*A)/a0;a1=(-2.0*cos)/a0;a2=(1.0-alpha/A)/a0;active=true;
-  }
-  void highShelf(int fs,double f0,double q,double db){
-   if(Math.abs(db)<0.05 || f0<=20 || f0>=fs*0.45){active=false;return;}
-   double A=Math.pow(10.0,db/40.0),w0=2.0*Math.PI*f0/fs,cos=Math.cos(w0),sin=Math.sin(w0);
-   double alpha=sin/(2.0*q),tsa=2.0*Math.sqrt(A)*alpha;
-   double a0=(A+1.0)-(A-1.0)*cos+tsa;
-   b0=A*((A+1.0)+(A-1.0)*cos+tsa)/a0;
-   b1=-2.0*A*((A-1.0)+(A+1.0)*cos)/a0;
-   b2=A*((A+1.0)+(A-1.0)*cos-tsa)/a0;
-   a1=2.0*((A-1.0)-(A+1.0)*cos)/a0;
-   a2=((A+1.0)-(A-1.0)*cos-tsa)/a0;active=true;
-  }
-  double stepL(double x){double y=b0*x+z1L;z1L=b1*x-a1*y+z2L;z2L=b2*x-a2*y;return y;}
-  double stepR(double x){double y=b0*x+z1R;z1R=b1*x-a1*y+z2R;z2R=b2*x-a2*y;return y;}
- }
-
  /** Per-virtual-speaker directional binaural filter bank for full 360-degree head-tracked KEMAR rendering. */
  private static final class DirPath {
-  final Bq earConcha=new Bq(),earNotch=new Bq(),earShadow=new Bq(),backMuffle=new Bq();
+  final HiFiDsp.Biquad earConcha=new HiFiDsp.Biquad(),earNotch=new HiFiDsp.Biquad(),earShadow=new HiFiDsp.Biquad(),backMuffle=new HiFiDsp.Biquad();
   double delayL=0.0,delayR=0.0,gainL=1.0,gainR=0.4;
   double lastAz=9999.0;
-  void reset(){earConcha.reset();earNotch.reset();earShadow.reset();backMuffle.reset();lastAz=9999.0;}
+  void reset(){earConcha.resetState();earNotch.resetState();earShadow.resetState();backMuffle.resetState();lastAz=9999.0;}
   void update(int fs,double azDeg,int headScalePct,int pinnaDepthPct){
    double az=SofaHrtf.wrapAz(azDeg);
    if(Math.abs(az-lastAz)<0.35)return;
@@ -85,11 +60,27 @@ public final class HrtfEngine {
   }
  }
 
+ // Pillar 2: Binaural Dark Velvet Noise (DVN) early-reflection grid (7.5..51.5 ms, Schlecht/Välimäki TASLP 2023 & PMC12444071 2025)
+ // 16 sparse decorrelated taps per ear with contralateral-dominant early energy & progressive dark wall absorption
+ private static final int DVN_TAPS=16;
+ private static final double[] DVN_MS_L={
+  7.6, 10.1, 12.8, 15.4, 18.2, 21.1, 24.3, 27.6,
+  30.9, 34.4, 37.8, 41.2, 44.5, 47.4, 49.6, 51.4
+ };
+ private static final double[] DVN_MS_R={
+  8.1, 10.7, 13.3, 16.0, 18.9, 21.8, 25.0, 28.4,
+  31.7, 35.1, 38.6, 41.9, 45.2, 48.0, 50.1, 51.8
+ };
+ // Alternating +/-1 velvet polarity (eliminates comb coloration) & ~62% contralateral routing (1 = opposite ear, 0 = same ear)
+ private static final int[] DVN_SIGN_L={ 1,-1, 1,-1,-1, 1,-1, 1, 1,-1, 1,-1,-1, 1,-1, 1};
+ private static final int[] DVN_SIGN_R={-1, 1,-1, 1, 1,-1, 1,-1,-1, 1,-1, 1, 1,-1, 1,-1};
+ private static final int[] DVN_CONTRA={ 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 0};
+
  private int rate=0,cfgMode=-1,cfgHead=-1,cfgPinna=-1;
- // Static front-KEMAR fast path (zero overhead when yaw == 0 and mode is KEMAR 30/40)
- private final Bq ipsiConcha=new Bq(),ipsiNotch=new Bq(),ipsiHelix=new Bq();
- private final Bq contraShadow=new Bq(),contraMidDip=new Bq(),contraPinna=new Bq();
- private final Bq dfBassTrim=new Bq();
+ // Static front-KEMAR fast path using Vicanek analog-matched de-cramped biquads
+ private final HiFiDsp.Biquad ipsiConcha=new HiFiDsp.Biquad(),ipsiNotch=new HiFiDsp.Biquad(),ipsiHelix=new HiFiDsp.Biquad();
+ private final HiFiDsp.Biquad contraShadow=new HiFiDsp.Biquad(),contraMidDip=new HiFiDsp.Biquad(),contraPinna=new HiFiDsp.Biquad();
+ private final HiFiDsp.Biquad dfBassTrim=new HiFiDsp.Biquad();
  // Dynamic 360-deg head-tracked KEMAR speaker paths (Virtual Left & Virtual Right)
  private final DirPath dynSpkL=new DirPath(),dynSpkR=new DirPath();
 
@@ -98,10 +89,13 @@ public final class HrtfEngine {
  private double itdDelaySamples=12.0;
  private double contraGain=0.40,outNorm=0.80;
 
- // Subtle front-wall desk/room spatial anchor (6.4 / 7.1 ms)
- private double[] ancL=new double[1],ancR=new double[1];
- private int ancLenL=1,ancLenR=1,ancIdxL=0,ancIdxR=0;
- private double ancLpL,ancLpR,ancHpL,ancHpR,ancLpA=0.35,ancHpA=0.04;
+ // Binaural Dark Velvet Noise (DVN) circular ring buffers & two-stage dark air-absorption filters
+ private double[] dvnBufL=new double[16],dvnBufR=new double[16];
+ private int dvnLen=16,dvnWp=0;
+ private final int[] dvnOffL=new int[DVN_TAPS],dvnOffR=new int[DVN_TAPS];
+ private final double[] dvnGainL=new double[DVN_TAPS],dvnGainR=new double[DVN_TAPS];
+ private double dvnHpL,dvnHpR,dvnEarlyLpL,dvnEarlyLpR,dvnMidLpL,dvnMidLpR;
+ private double dvnHpA=0.04,dvnEarlyLpA=0.42,dvnMidLpA=0.27;
 
  // Custom .sofa time-domain direct FIR convolver (up to 256 taps x 4 channels with click-free crossfade!)
  private int sofaVerLoaded=-1;
@@ -122,12 +116,12 @@ public final class HrtfEngine {
  }
 
  public void reset(){
-  ipsiConcha.reset();ipsiNotch.reset();ipsiHelix.reset();
-  contraShadow.reset();contraMidDip.reset();contraPinna.reset();dfBassTrim.reset();
+  ipsiConcha.resetState();ipsiNotch.resetState();ipsiHelix.resetState();
+  contraShadow.resetState();contraMidDip.resetState();contraPinna.resetState();dfBassTrim.resetState();
   dynSpkL.reset();dynSpkR.reset();
   Arrays.fill(itdBufL,0.0);Arrays.fill(itdBufR,0.0);itdWp=0;
-  Arrays.fill(ancL,0.0);Arrays.fill(ancR,0.0);ancIdxL=ancIdxR=0;
-  ancLpL=ancLpR=ancHpL=ancHpR=0.0;
+  Arrays.fill(dvnBufL,0.0);Arrays.fill(dvnBufR,0.0);dvnWp=0;
+  dvnHpL=dvnHpR=dvnEarlyLpL=dvnEarlyLpR=dvnMidLpL=dvnMidLpR=0.0;
   Arrays.fill(sofaHistL,0.0);Arrays.fill(sofaHistR,0.0);sofaWp=0;sofaFadePos=sofaFadeLen;
  }
 
@@ -141,11 +135,26 @@ public final class HrtfEngine {
    rate=fs;
    itdLen=Math.max(128,(int)Math.ceil(fs*0.0020)+16); // up to 2.0 ms for full 90 deg lateral ITD
    itdBufL=new double[itdLen];itdBufR=new double[itdLen];
-   ancLenL=Math.max(16,(int)Math.round(fs*0.0064));
-   ancLenR=Math.max(16,(int)Math.round(fs*0.0071));
-   ancL=new double[ancLenL];ancR=new double[ancLenR];
-   ancLpA=1.0-Math.exp(-2.0*Math.PI*Math.min(4200.0,fs*0.40)/fs);
-   ancHpA=1.0-Math.exp(-2.0*Math.PI*320.0/fs);
+   dvnLen=Math.max(128,(int)Math.ceil(fs*0.056)+16);
+   dvnBufL=new double[dvnLen];dvnBufR=new double[dvnLen];
+   double sumSqL=0.0,sumSqR=0.0;
+   for(int k=0;k<DVN_TAPS;k++){
+    dvnOffL[k]=Math.max(16,Math.min(dvnLen-4,(int)Math.round(fs*DVN_MS_L[k]*0.001)));
+    dvnOffR[k]=Math.max(16,Math.min(dvnLen-4,(int)Math.round(fs*DVN_MS_R[k]*0.001)));
+    // Contralateral early reflections weighted 1.25x stronger for maximal externalization (PMC12444071)
+    double wL=Math.exp(-DVN_MS_L[k]/30.0)*(DVN_CONTRA[k]==1?1.25:0.85);
+    double wR=Math.exp(-DVN_MS_R[k]/30.0)*(DVN_CONTRA[k]==1?1.25:0.85);
+    dvnGainL[k]=wL*DVN_SIGN_L[k];
+    dvnGainR[k]=wR*DVN_SIGN_R[k];
+    sumSqL+=wL*wL;sumSqR+=wR*wR;
+   }
+   double normL=1.0/Math.sqrt(Math.max(1e-9,sumSqL));
+   double normR=1.0/Math.sqrt(Math.max(1e-9,sumSqR));
+   for(int k=0;k<DVN_TAPS;k++){dvnGainL[k]*=normL;dvnGainR[k]*=normR;}
+   // 280 Hz HPF preserves sub-bass IC=1.0; two-tier dark wall LPF (4.4 kHz early / 2.5 kHz mid-early)
+   dvnHpA=1.0-Math.exp(-2.0*Math.PI*280.0/fs);
+   dvnEarlyLpA=1.0-Math.exp(-2.0*Math.PI*Math.min(4400.0,fs*0.40)/fs);
+   dvnMidLpA=1.0-Math.exp(-2.0*Math.PI*Math.min(2500.0,fs*0.35)/fs);
    sofaFadeLen=Math.max(64,Math.min(256,fs/350));
    reset();
   }
@@ -170,18 +179,41 @@ public final class HrtfEngine {
   }
  }
 
+ /** Runs one sample of Binaural Dark Velvet Noise contralateral early reflections into out[0..1]. */
+ private void stepDvn(double inL,double inR,double[] out){
+  dvnHpL+=dvnHpA*(inL-dvnHpL);double fL=inL-dvnHpL;
+  dvnHpR+=dvnHpA*(inR-dvnHpR);double fR=inR-dvnHpR;
+  dvnBufL[dvnWp]=fL;dvnBufR[dvnWp]=fR;
+  double eL=0.0,eR=0.0,mL=0.0,mR=0.0;
+  final int len=dvnLen,wp=dvnWp;
+  for(int k=0;k<DVN_TAPS;k++){
+   int pL=wp-dvnOffL[k];if(pL<0)pL+=len;
+   int pR=wp-dvnOffR[k];if(pR<0)pR+=len;
+   double sL=(DVN_CONTRA[k]==1?dvnBufR[pL]:dvnBufL[pL])*dvnGainL[k];
+   double sR=(DVN_CONTRA[k]==1?dvnBufL[pR]:dvnBufR[pR])*dvnGainR[k];
+   if(k<6){eL+=sL;eR+=sR;}else{mL+=sL;mR+=sR;}
+  }
+  if(++dvnWp>=len)dvnWp=0;
+  dvnEarlyLpL+=dvnEarlyLpA*(eL-dvnEarlyLpL);
+  dvnEarlyLpR+=dvnEarlyLpA*(eR-dvnEarlyLpR);
+  dvnMidLpL+=dvnMidLpA*(mL-dvnMidLpL);
+  dvnMidLpR+=dvnMidLpA*(mR-dvnMidLpR);
+  out[0]=dvnEarlyLpL+dvnMidLpL;
+  out[1]=dvnEarlyLpR+dvnMidLpR;
+ }
+
  /** Static-front convenience overload (compatible with v1.50 callers/tests). */
  public void processStereo(double[] lBuf,double[] rBuf,int frames,int sampleRate,int mode,int headScalePct,int pinnaDepthPct){
   processStereo(lBuf,rBuf,frames,sampleRate,mode,headScalePct,pinnaDepthPct,0.0,null);
  }
 
- /** Full v2.00 360-degree spatial binaural processor (supports custom .sofa HRIRs + live 60Hz yawDeg). */
+ /** Full v2.20 360-degree spatial binaural processor (Vicanek pinna + Binaural DVN early reflections + custom .sofa + 60Hz yawDeg). */
  public void processStereo(double[] lBuf,double[] rBuf,int frames,int sampleRate,int mode,
                            int headScalePct,int pinnaDepthPct,double yawDeg,SofaHrtf.Table customSofa){
   if(frames<=0 || mode<=MODE_OFF)return;
   ensureConfigured(sampleRate,mode,headScalePct,pinnaDepthPct);
 
-  // Path A: Custom AES69 .sofa 3D HRIR Rendering (with 360-deg head tracking!)
+  // Path A: Custom AES69 .sofa 3D HRIR Rendering (with 360-deg head tracking + Binaural DVN early reflections)
   SofaHrtf.Table sofa=(mode==MODE_CUSTOM_SOFA)?(customSofa!=null?customSofa:SofaHrtf.current()):null;
   if(sofa!=null && sofa.count()>0){
    processSofa(lBuf,rBuf,frames,sofa,yawDeg);
@@ -194,8 +226,9 @@ public final class HrtfEngine {
    return;
   }
 
-  // Path C: Static-front KEMAR (+/-30 or +/-40) ultra-fast path
-  final double ancMix=mode==MODE_WIDE_40?0.085:0.068;
+  // Path C: Static-front KEMAR (+/-30 or +/-40) + Binaural DVN contralateral early reflections
+  final double dvnMix=mode==MODE_WIDE_40?0.135:0.105;
+  final double[] dvnOut=new double[2];
   for(int f=0;f<frames;f++){
    double inL=lBuf[f],inR=rBuf[f];
    itdBufL[itdWp]=inL;itdBufR[itdWp]=inR;
@@ -213,14 +246,10 @@ public final class HrtfEngine {
    if(contraMidDip.active){ctRtoL=contraMidDip.stepL(ctRtoL);ctLtoR=contraMidDip.stepR(ctLtoR);}
    if(contraPinna.active){ctRtoL=contraPinna.stepL(ctRtoL);ctLtoR=contraPinna.stepR(ctLtoR);}
 
-   double aL=ancL[ancIdxL],aR=ancR[ancIdxR];
-   ancL[ancIdxL]=inL*0.65+inR*0.35;ancR[ancIdxR]=inR*0.65+inL*0.35;
-   if(++ancIdxL>=ancLenL)ancIdxL=0;if(++ancIdxR>=ancLenR)ancIdxR=0;
-   ancHpL+=ancHpA*(aL-ancHpL);aL-=ancHpL;ancLpL+=ancLpA*(aL-ancLpL);
-   ancHpR+=ancHpA*(aR-ancHpR);aR-=ancHpR;ancLpR+=ancLpA*(aR-ancLpR);
+   stepDvn(inL,inR,dvnOut);
 
-   double outL=(ipL+ctRtoL*contraGain+ancLpL*ancMix)*outNorm;
-   double outR=(ipR+ctLtoR*contraGain+ancLpR*ancMix)*outNorm;
+   double outL=(ipL+ctRtoL*contraGain+dvnOut[0]*dvnMix)*outNorm;
+   double outR=(ipR+ctLtoR*contraGain+dvnOut[1]*dvnMix)*outNorm;
    if(dfBassTrim.active){outL=dfBassTrim.stepL(outL);outR=dfBassTrim.stepR(outR);}
    lBuf[f]=outL;rBuf[f]=outR;
   }
@@ -237,7 +266,8 @@ public final class HrtfEngine {
   double dLL=Math.min(itdLen-6.0,dynSpkL.delayL),dLR=Math.min(itdLen-6.0,dynSpkL.delayR);
   double dRL=Math.min(itdLen-6.0,dynSpkR.delayL),dRR=Math.min(itdLen-6.0,dynSpkR.delayR);
   boolean lOnLeft=(azL>=0.0),rOnLeft=(azR>=0.0);
-  double norm=0.74;
+  double norm=0.74,dvnMix=mode==MODE_WIDE_40?0.125:0.10;
+  final double[] dvnOut=new double[2];
 
   for(int f=0;f<frames;f++){
    double inL=lBuf[f],inR=rBuf[f];
@@ -260,8 +290,9 @@ public final class HrtfEngine {
    if(dynSpkR.backMuffle.active){sRL=dynSpkR.backMuffle.stepL(sRL);sRR=dynSpkR.backMuffle.stepR(sRR);}
    if(dynSpkR.earShadow.active){if(rOnLeft)sRR=dynSpkR.earShadow.stepR(sRR);else sRL=dynSpkR.earShadow.stepL(sRL);}
 
-   double outL=(sLL*dynSpkL.gainL+sRL*dynSpkR.gainL)*norm;
-   double outR=(sLR*dynSpkL.gainR+sRR*dynSpkR.gainR)*norm;
+   stepDvn(inL,inR,dvnOut);
+   double outL=(sLL*dynSpkL.gainL+sRL*dynSpkR.gainL+dvnOut[0]*dvnMix)*norm;
+   double outR=(sLR*dynSpkL.gainR+sRR*dynSpkR.gainR+dvnOut[1]*dvnMix)*norm;
    if(dfBassTrim.active){outL=dfBassTrim.stepL(outL);outR=dfBassTrim.stepR(outR);}
    lBuf[f]=outL;rBuf[f]=outR;
   }
@@ -287,8 +318,10 @@ public final class HrtfEngine {
    sofaLastYaw=yaw;
   }
   final int mask=255;
+  final double[] dvnOut=new double[2];
   for(int f=0;f<frames;f++){
-   sofaHistL[sofaWp]=lBuf[f];sofaHistR[sofaWp]=rBuf[f];
+   double inL=lBuf[f],inR=rBuf[f];
+   sofaHistL[sofaWp]=inL;sofaHistR[sofaWp]=inR;
    double yL=0.0,yR=0.0;
    if(sofaFadePos<sofaFadeLen){
     double t=(double)sofaFadePos/(double)sofaFadeLen,mt=1.0-t;
@@ -312,7 +345,8 @@ public final class HrtfEngine {
     }
    }
    sofaWp=(sofaWp+1)&mask;
-   lBuf[f]=yL*0.72;rBuf[f]=yR*0.72;
+   stepDvn(inL,inR,dvnOut);
+   lBuf[f]=(yL+dvnOut[0]*0.095)*0.72;rBuf[f]=(yR+dvnOut[1]*0.095)*0.72;
   }
  }
 

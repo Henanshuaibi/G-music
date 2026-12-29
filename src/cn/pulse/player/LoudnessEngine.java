@@ -101,6 +101,7 @@ public final class LoudnessEngine {
   private double currentGain=1.0,targetGain=1.0,slewAlpha=0.000012;
   private double fastSlewAlpha=0.00035;
   private boolean fastTransition=false;
+  private double shortTermPwr=-1.0;
   private int rate=0;
 
   public void beginTrack(String key,Entry cached,int sampleRate,boolean hasLimiter,boolean keepCurrentGain){
@@ -109,7 +110,7 @@ public final class LoudnessEngine {
    kw.reset();
    configureRate(Math.max(8000,sampleRate));
    Arrays.fill(subPwr,0.0);
-   blockCount=0;subIdx=0;subFilled=0;subFrames=0;subAccum=0.0;absSum=0.0;absCount=0;maxPeak=0.0;
+   blockCount=0;subIdx=0;subFilled=0;subFrames=0;subAccum=0.0;absSum=0.0;absCount=0;maxPeak=0.0;shortTermPwr=-1.0;
    if(cached!=null && !Float.isNaN(cached.lufs)){
     hasCached=true;cachedLufs=cached.lufs;cachedPeak=Math.max(0.05f,cached.peak);
     targetGain=computeSafeGain(cachedLufs,cachedPeak,hasLimiter);
@@ -162,6 +163,8 @@ public final class LoudnessEngine {
      if(subFilled==4){
       double p400=0.25*(subPwr[0]+subPwr[1]+subPwr[2]+subPwr[3]);
       if(p400>ABS_GATE_PWR){
+       if(shortTermPwr<0.0)shortTermPwr=p400;
+       else shortTermPwr+=0.18*(p400-shortTermPwr);
        absSum+=p400;absCount++;
        if(blockCount<blockPwr.length)blockPwr[blockCount++]=(float)p400;
        else blockPwr[(absCount-1)%blockPwr.length]=(float)p400;
@@ -197,6 +200,14 @@ public final class LoudnessEngine {
    }
    double finalMean=relCnt>0?(relSum/relCnt):meanAbs;
    return -0.691+10.0*Math.log10(Math.max(1e-12,finalMean));
+  }
+
+  /** Returns live smoothed short-term K-weighted loudness (LUFS) seen downstream by DSP, or NaN if not yet measured. */
+  public double liveLufs(boolean applied){
+   double gainDb=applied?currentGainDb():0.0;
+   if(shortTermPwr>ABS_GATE_PWR)return -0.691+10.0*Math.log10(shortTermPwr)+gainDb;
+   if(hasCached && !Float.isNaN(cachedLufs))return cachedLufs+gainDb;
+   return Double.NaN;
   }
 
   public double currentGainDb(){return 20.0*Math.log10(Math.max(1e-4,currentGain));}

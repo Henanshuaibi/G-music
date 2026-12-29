@@ -23,7 +23,7 @@ public final class StudyMode {
  public static final int VOCAL_ORIG=0;
  public static final int VOCAL_SOFT=1;
  public static final int VOCAL_INSTRUMENTAL=2;
- public static final String[] VOCAL_NAMES={"原声","柔化人声","仅留伴奏"};
+ public static final String[] VOCAL_NAMES={"纯音乐直通","柔化人声","仅留伴奏"};
 
  public static final int BETA_OFF=0;
  public static final int BETA_LIGHT=1;   // ~14% smooth 16 Hz AM depth

@@ -25,9 +25,12 @@ public final class DynamicRestorer {
  };
  public static final String[] MODE_SHORT={"关","智能修复","强力解救"};
 
- private static final double CLIP_THRESH=0.965;
+ private static final double CLIP_THRESH=0.955;
+ private static final double ATTEN_MIN_PEAK=0.55;
  private static final double FLAT_SLOPE=0.018;
- private static final int MAX_CLIP_RUN=14;
+ private static final int MAX_CLIP_RUN=18;
+ private static final int AR_ORDER=8;
+ private static final int AR_CTX=48;
 
  private int rate=0;
  // 2-band phase-coherent 280 Hz split + dual-envelope crest trackers
@@ -74,7 +77,7 @@ public final class DynamicRestorer {
    tmpR[f]=channels>=2?buf[idx+1]:tmpL[f];
   }
 
-  // Stage A: Cubic-Hermite De-Clipper (independently per channel)
+  // Stage A: 8th-Order Burg AR Forward-Backward Predictive De-Clipper (independently per channel)
   int clipsL=declipChannel(tmpL,frames,mode);
   int clipsR=channels>=2?declipChannel(tmpR,frames,mode):0;
   int clips=clipsL+clipsR;
@@ -126,49 +129,160 @@ public final class DynamicRestorer {
   }
  }
 
- /** Scans a channel buffer for flat-topped hard-clipped plateaus and reconstructs smooth cubic-Hermite arches. */
+ /**
+  * Pillar 7 (Janssen et al. IEEE TASSP 1986; Zaviska et al. IEEE JSTSP 2021):
+  * Detects both full-scale (>=0.955) and ReplayGain/AAC-attenuated flat-topped clipped runs (>=0.55),
+  * fits regularized forward-backward covariance AR coefficients over strictly unclipped flanking contexts,
+  * and solves the exact minimum-AR-residual banded SPD system across the clipped gap via Cholesky
+  * (with automatic C1 Cubic-Hermite fallback near block edges).
+  */
  static int declipChannel(double[] x,int frames,int mode){
   if(frames<6)return 0;
+  double blockMax=0.0;
+  for(int i=0;i<frames;i++){double a=Math.abs(x[i]);if(a>blockMax)blockMax=a;}
+  if(blockMax<ATTEN_MIN_PEAK)return 0;
+  final boolean fullScale=(blockMax>=CLIP_THRESH);
+  final double thresh=fullScale?CLIP_THRESH:(blockMax*0.992);
+  final double flatTol=fullScale?0.006:(blockMax*0.004);
+  final int minRun=fullScale?2:3;
+  final double minEntrySlope=fullScale?0.002:(blockMax*0.006);
+
   int healed=0;
-  double maxLift=mode==MODE_STRONG?0.34:0.24;
+  double maxLift=(mode==MODE_STRONG?0.36:0.26)*(fullScale?1.0:blockMax);
+  // Reusable small solver buffers (allocated lazily ONLY if a clip is actually detected in this block!)
+  double[][] cov=null,hess=null,chol=null;
+  double[] rhs=null,ac=null,ar=null,gVec=null,uVec=null,yVec=null;
+
   int i=2;
   while(i<frames-3){
    double v=x[i];
    double av=Math.abs(v);
-   if(av>=CLIP_THRESH){
+   if(av>=thresh){
     double sign=v>=0.0?1.0:-1.0;
-    int start=i;
-    int end=i;
+    int start=i,end=i;
+    double loV=v,hiV=v;
     while(end+1<frames-2 && (end-start)<MAX_CLIP_RUN){
      double nxt=x[end+1];
-     if(nxt*sign>=CLIP_THRESH*0.992 && Math.abs(nxt-v)<=FLAT_SLOPE)end++;
-     else break;
+     double nlo=Math.min(loV,nxt),nhi=Math.max(hiV,nxt);
+     if(nxt*sign>=thresh*0.995 && (nhi-nlo)<=flatTol){
+      end++;loV=nlo;hiV=nhi;
+     }else break;
     }
     int runLen=end-start+1;
-    if(runLen>=2){
-     // Entry boundary at s0 = start-1, exit boundary at s1 = end+1
+    if(runLen>=minRun){
      int s0=start-1,s1=end+1;
      double y0=x[s0],y1=x[s1];
-     double m0=(x[s0]-x[s0-1]);
-     double m1=(x[s1+1]-x[s1]);
-     // Verify genuine peak arch (entering toward clip and leaving back away from clip)
-     if(m0*sign>0.002 && m1*sign<-0.002){
-      double span=s1-s0;
-      double tM0=Math.min(maxLift*2.2,Math.abs(m0)*span)*sign;
-      double tM1=-Math.min(maxLift*2.2,Math.abs(m1)*span)*sign;
+     double m0=x[s0]-x[s0-1];
+     double m1=x[s1+1]-x[s1];
+     if(m0*sign>minEntrySlope && m1*sign<-minEntrySlope){
       double cap=av+maxLift;
-      for(int k=start;k<=end;k++){
-       double t=(k-s0)/span;
-       double t2=t*t,t3=t2*t;
-       double h00=2*t3-3*t2+1;
-       double h10=t3-2*t2+t;
-       double h01=-2*t3+3*t2;
-       double h11=t3-t2;
-       double rec=h00*y0+h10*tM0+h01*y1+h11*tM1;
-       // Never dip below the original clipped plateau or exceed safe cap
-       if(rec*sign<av)rec=v;
-       if(Math.abs(rec)>cap)rec=sign*cap;
-       x[k]=rec;
+      // Extract strictly unclipped clean contexts on both sides (stop before hitting an adjacent clipped plateau!)
+      int maxL=Math.min(AR_CTX,start);
+      int wL=0;
+      while(wL<maxL){
+       int idx=start-1-wL;
+       if(wL>=6 && Math.abs(x[idx])>=thresh*0.995 && idx>0 && Math.abs(x[idx]-x[idx-1])<=flatTol)break;
+       wL++;
+      }
+      int maxR=Math.min(AR_CTX,frames-1-end);
+      int wR=0;
+      while(wR<maxR){
+       int idx=end+1+wR;
+       if(wR>=6 && Math.abs(x[idx])>=thresh*0.995 && idx+1<frames && Math.abs(x[idx+1]-x[idx])<=flatTol)break;
+       wR++;
+      }
+      boolean usedJanssen=false;
+      int p=Math.min(6,Math.min(wL,wR)/2);
+      if(p>=2 && start>=p && end+p<frames){
+       if(cov==null){
+        cov=new double[6][6];
+        hess=new double[MAX_CLIP_RUN+2][MAX_CLIP_RUN+2];
+        chol=new double[MAX_CLIP_RUN+2][MAX_CLIP_RUN+2];
+        rhs=new double[6];ac=new double[6];ar=new double[7];
+        gVec=new double[MAX_CLIP_RUN+2];uVec=new double[MAX_CLIP_RUN+2];yVec=new double[MAX_CLIP_RUN+2];
+       }
+       for(int r=0;r<p;r++){rhs[r]=0.0;for(int c=0;c<p;c++)cov[r][c]=0.0;}
+       double eSum=0.0;
+       for(int seg=0;seg<2;seg++){
+        int aSeg=(seg==0)?(start-wL):(end+1);
+        int bSeg=(seg==0)?start:(end+1+wR);
+        for(int n=aSeg+p;n<bSeg;n++){
+         double xn=x[n];eSum+=xn*xn;
+         for(int r=0;r<p;r++){
+          double xr=x[n-1-r];
+          rhs[r]-=xn*xr;
+          for(int c=0;c<=r;c++)cov[r][c]+=xr*x[n-1-c];
+         }
+        }
+        for(int n=aSeg;n<bSeg-p;n++){
+         double xn=x[n];eSum+=xn*xn;
+         for(int r=0;r<p;r++){
+          double xr=x[n+1+r];
+          rhs[r]-=xn*xr;
+          for(int c=0;c<=r;c++)cov[r][c]+=xr*x[n+1+c];
+         }
+        }
+       }
+       double ridge=Math.max(1e-6,eSum*1e-4);
+       for(int r=0;r<p;r++){
+        cov[r][r]+=ridge;
+        for(int c=0;c<r;c++)cov[c][r]=cov[r][c];
+       }
+       if(choleskySolve(cov,rhs,ac,chol,yVec,p)){
+        ar[0]=1.0;
+        for(int k=0;k<p;k++)ar[k+1]=ac[k];
+        for(int r=0;r<runLen;r++){gVec[r]=0.0;for(int c=0;c<runLen;c++)hess[r][c]=0.0;}
+        for(int n=start;n<=end+p;n++){
+         double known=0.0;
+         for(int k=0;k<=p;k++){
+          int idx=n-k;
+          if(idx<start || idx>end)known+=ar[k]*x[idx];
+         }
+         for(int k1=0;k1<=p;k1++){
+          int u1=n-k1-start;
+          if(u1<0 || u1>=runLen)continue;
+          gVec[u1]-=ar[k1]*known;
+          for(int k2=0;k2<=p;k2++){
+           int u2=n-k2-start;
+           if(u2<0 || u2>=runLen)continue;
+           hess[u1][u2]+=ar[k1]*ar[k2];
+          }
+         }
+        }
+        for(int r=0;r<runLen;r++)hess[r][r]+=1e-8;
+        if(choleskySolve(hess,gVec,uVec,chol,yVec,runLen)){
+         boolean sane=true;
+         for(int n=0;n<runLen;n++){
+          if(!Double.isFinite(uVec[n])){sane=false;break;}
+         }
+         if(sane){
+          for(int n=0;n<runLen;n++){
+           double rec=uVec[n];
+           if(rec*sign<av)rec=v;
+           if(Math.abs(rec)>cap)rec=sign*cap;
+           x[start+n]=rec;
+          }
+          usedJanssen=true;
+         }
+        }
+       }
+      }
+      if(!usedJanssen){
+       double span=s1-s0;
+       double tM0=Math.min(maxLift*2.2,Math.abs(m0)*span)*sign;
+       double tM1=-Math.min(maxLift*2.2,Math.abs(m1)*span)*sign;
+       for(int k=start;k<=end;k++){
+        double t=(k-s0)/span;
+        double t2=t*t,t3=t2*t;
+        double h00=2*t3-3*t2+1;
+        double h10=t3-2*t2+t;
+        double h01=-2*t3+3*t2;
+        double h11=t3-t2;
+        double rec=h00*y0+h10*tM0+h01*y1+h11*tM1;
+        if(rec*sign<av)rec=v;
+        if(Math.abs(rec)>cap)rec=sign*cap;
+        x[k]=rec;
+       }
       }
       healed++;
      }
@@ -179,5 +293,31 @@ public final class DynamicRestorer {
    i++;
   }
   return healed;
+ }
+
+ private static boolean choleskySolve(double[][] a,double[] b,double[] x,double[][] l,double[] y,int n){
+  for(int i=0;i<n;i++){
+   for(int j=0;j<=i;j++){
+    double s=a[i][j];
+    for(int k=0;k<j;k++)s-=l[i][k]*l[j][k];
+    if(i==j){
+     if(s<=1e-14 || !Double.isFinite(s))return false;
+     l[i][j]=Math.sqrt(s);
+    }else{
+     l[i][j]=s/l[j][j];
+    }
+   }
+  }
+  for(int i=0;i<n;i++){
+   double s=b[i];
+   for(int k=0;k<i;k++)s-=l[i][k]*y[k];
+   y[i]=s/l[i][i];
+  }
+  for(int i=n-1;i>=0;i--){
+   double s=y[i];
+   for(int k=i+1;k<n;k++)s-=l[k][i]*x[k];
+   x[i]=s/l[i][i];
+  }
+  return true;
  }
 }

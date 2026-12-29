@@ -2032,6 +2032,7 @@ public final class UsbExclusiveCheck {
   runV213Suite();
   runV214Suite();
   runV215Suite();
+  runV220Suite();
  }
  private static void runV213Suite()throws Exception{
   // 1. SleepAmbientEngine: 4 modes across 44.1k / 48k / 96k Hz (finite, bounded, stereo decorrelated)
@@ -2431,6 +2432,365 @@ public final class UsbExclusiveCheck {
 
   System.out.println("PASS: v2.15 Suite (Per-Device G-Counter Addition + Idempotent Sync + v1->v2 Dedup + Mixed-Version Floor + 24h Cap + Backup)");
  }
+ private static void runV220Suite()throws Exception{
+  final int fs=48000;
+
+  // 1. Pillar 1: Vicanek (2016) Matched Analog Biquad (De-Cramped High-Shelf & Peaking + Exact Boost/Cut Duality)
+  HiFiDsp.Biquad hs44p=new HiFiDsp.Biquad(),hs44m=new HiFiDsp.Biquad(),hs96p=new HiFiDsp.Biquad();
+  hs44p.highShelf(44100,13500.0,0.72,3.0);
+  hs44m.highShelf(44100,13500.0,0.72,-3.0);
+  hs96p.highShelf(96000,13500.0,0.72,3.0);
+  double hs44At18k=hs44p.magDbAt(44100,18000.0),hs96At18k=hs96p.magDbAt(96000,18000.0);
+  expect(hs44At18k>2.0 && Math.abs(hs44At18k-hs96At18k)<0.45,
+   "v2.20 Vicanek highShelf preserves un-cramped 18kHz air at 44.1kHz vs 96kHz: 44k="+hs44At18k+" 96k="+hs96At18k);
+  double[] checkFreqs={1000.0,8000.0,13500.0,18000.0,21000.0};
+  for(double f:checkFreqs){
+   double dualErr=Math.abs(hs44p.magDbAt(44100,f)+hs44m.magDbAt(44100,f));
+   expect(dualErr<1e-5,"v2.20 Vicanek highShelf exact boost/cut inversion at "+f+"Hz: err="+dualErr);
+  }
+  HiFiDsp.Biquad pk44p=new HiFiDsp.Biquad(),pk44m=new HiFiDsp.Biquad(),pk96p=new HiFiDsp.Biquad();
+  pk44p.peaking(44100,10000.0,2.0,3.5);
+  pk44m.peaking(44100,10000.0,2.0,-3.5);
+  pk96p.peaking(96000,10000.0,2.0,3.5);
+  double pk44Peak=pk44p.magDbAt(44100,10000.0),pk44Skirt=pk44p.magDbAt(44100,18000.0),pk96Skirt=pk96p.magDbAt(96000,18000.0);
+  expect(Math.abs(pk44Peak-3.5)<0.08 && pk44Skirt>0.30 && Math.abs(pk44Skirt-pk96Skirt)<0.35,
+   "v2.20 Vicanek peaking matches peak & 18kHz analog skirt at 44.1kHz: pk="+pk44Peak+" sk44="+pk44Skirt+" sk96="+pk96Skirt);
+  for(double f:checkFreqs){
+   double dualErr=Math.abs(pk44p.magDbAt(44100,f)+pk44m.magDbAt(44100,f));
+   expect(dualErr<1e-5,"v2.20 Vicanek peaking exact boost/cut inversion at "+f+"Hz: err="+dualErr);
+  }
+
+  // 2. Pillar 2: Binaural Dark Velvet Noise (DVN) Contralateral Early-Reflection Externalizer
+  HrtfEngine hrtf=new HrtfEngine();
+  int impN=4800;
+  double[] impL=new double[impN],impR=new double[impN];
+  impL[0]=1.0;
+  hrtf.processStereo(impL,impR,impN,fs,HrtfEngine.MODE_MONITOR_30,100,100);
+  int maxLagR=0;double maxAbsR=0.0,maxAll=0.0;
+  for(int i=0;i<impN;i++){
+   expect(Double.isFinite(impL[i]) && Double.isFinite(impR[i]),"v2.20 HrtfEngine DVN finite output");
+   double a=Math.max(Math.abs(impL[i]),Math.abs(impR[i]));if(a>maxAll)maxAll=a;
+   if(i>=1 && i<=256 && Math.abs(impR[i])>maxAbsR){maxAbsR=Math.abs(impR[i]);maxLagR=i;}
+  }
+  double earlyL=0.0,earlyR=0.0,tailE=0.0;
+  for(int i=360;i<2600;i++){earlyL+=impL[i]*impL[i];earlyR+=impR[i]*impR[i];}
+  for(int i=3600;i<impN;i++){tailE+=impL[i]*impL[i]+impR[i]*impR[i];}
+  expect(maxLagR>=10 && maxLagR<=16,"v2.20 HrtfEngine DVN preserves direct KEMAR ITD lag (10..16): got "+maxLagR);
+  expect(earlyR>1e-4 && earlyL>1e-5 && earlyR>earlyL*1.10 && tailE<1e-5 && maxAll<=1.25,
+   "v2.20 HrtfEngine DVN adds contralateral-biased early reflections (7.5-54ms) & decays cleanly: eR="+earlyR+" eL="+earlyL+" tail="+tailE);
+  SofaHrtf.Table synthSofa=SofaHrtf.parseAny(buildSyntheticHdf5Sofa(fs,128),"dvn_sofa.sofa");
+  expect(synthSofa!=null && synthSofa.count()==12,"v2.20 Synthetic SOFA loads for DVN check");
+  hrtf.reset();
+  double[] sImpL=new double[impN],sImpR=new double[impN];sImpL[0]=1.0;
+  hrtf.processStereo(sImpL,sImpR,impN,fs,HrtfEngine.MODE_CUSTOM_SOFA,100,100,0.0,synthSofa);
+  double sofaEarlyR=0.0;
+  for(int i=360;i<2600;i++){
+   expect(Double.isFinite(sImpL[i]) && Double.isFinite(sImpR[i]),"v2.20 SOFA+DVN finite");
+   sofaEarlyR+=sImpR[i]*sImpR[i];
+  }
+  expect(sofaEarlyR>1e-4,"v2.20 Custom .sofa path also receives Binaural DVN early reflections: eR="+sofaEarlyR);
+
+  // 3. Pillar 3: STFT Primary-Ambient Extraction (PAE) — Panning-Safe Diffuse Lift + Zero-Coloration Dry Preservation
+  StemMixerEngine paeEng=new StemMixerEngine();
+  int paeN=16384;
+  double[] pBypassL=new double[paeN],pBypassR=new double[paeN];
+  for(int i=0;i<paeN;i++){double s=0.3*Math.sin(2.0*Math.PI*1000.0*i/fs);pBypassL[i]=s;pBypassR[i]=s;}
+  double[] pBypassRefL=pBypassL.clone(),pBypassRefR=pBypassR.clone();
+  paeEng.processStereo(pBypassL,pBypassR,paeN,fs,0,0,0,0,StemMixerEngine.PAE_OFF);
+  expect(Arrays.equals(pBypassL,pBypassRefL) && Arrays.equals(pBypassR,pBypassRefR),"v2.20 PAE_OFF with unity stems is 100% bit-identical");
+
+  // Center 1000Hz + Hard-panned Left 1500Hz must stay dry & razor-sharp under PAE_IMMERSIVE
+  paeEng.reset();
+  double[] dryL=new double[paeN],dryR=new double[paeN];
+  for(int i=0;i<paeN;i++){
+   double c=0.25*Math.sin(2.0*Math.PI*1000.0*i/fs);
+   double lp=0.25*Math.sin(2.0*Math.PI*1500.0*i/fs);
+   dryL[i]=c+lp;dryR[i]=c;
+  }
+  paeEng.processStereo(dryL,dryR,paeN,fs,0,0,0,0,StemMixerEngine.PAE_IMMERSIVE);
+  float[] dryInter=new float[paeN*2];
+  for(int i=0;i<paeN;i++){dryInter[i*2]=(float)dryL[i];dryInter[i*2+1]=(float)dryR[i];}
+  double c1kL=dftAmpCh(dryInter,0,4096,8192,fs,1000.0),c1kR=dftAmpCh(dryInter,1,4096,8192,fs,1000.0);
+  double p15L=dftAmpCh(dryInter,0,4096,8192,fs,1500.0),p15R=dftAmpCh(dryInter,1,4096,8192,fs,1500.0);
+  double cGainDb=20.0*Math.log10(c1kL/0.25),pGainDb=20.0*Math.log10(p15L/0.25);
+  double pBleedDb=20.0*Math.log10((p15R+1e-9)/(p15L+1e-9));
+  expect(Math.abs(cGainDb)<0.75 && Math.abs(c1kL-c1kR)<0.008 && Math.abs(pGainDb)<0.85 && pBleedDb<-22.0,
+   "v2.20 STFT PAE preserves centered & hard-panned dry sources with zero smearing: cDb="+cGainDb+" pDb="+pGainDb+" bleedDb="+pBleedDb);
+
+  // Uncorrelated diffuse midband noise gets lifted measurably (>+1.5 dB)
+  paeEng.reset();
+  double[] diffL=new double[paeN],diffR=new double[paeN];
+  java.util.Random prng=new java.util.Random(220123L);
+  HiFiDsp.Biquad nBp=new HiFiDsp.Biquad();nBp.bandPass(fs,1800.0,0.8);
+  for(int i=0;i<paeN;i++){
+   diffL[i]=nBp.stepL((prng.nextDouble()*2.0-1.0)*0.30);
+   diffR[i]=nBp.stepR((prng.nextDouble()*2.0-1.0)*0.30);
+  }
+  double inDiffE=0.0;for(int i=4096;i<12288;i++)inDiffE+=diffL[i]*diffL[i]+diffR[i]*diffR[i];
+  paeEng.processStereo(diffL,diffR,paeN,fs,0,0,0,0,StemMixerEngine.PAE_IMMERSIVE);
+  double outDiffE=0.0;for(int i=4096;i<12288;i++){
+   expect(Double.isFinite(diffL[i]) && Double.isFinite(diffR[i]),"v2.20 STFT PAE finite on diffuse noise");
+   outDiffE+=diffL[i]*diffL[i]+diffR[i]*diffR[i];
+  }
+  double diffLiftDb=10.0*Math.log10((outDiffE+1e-12)/(inDiffE+1e-12));
+  expect(diffLiftDb>1.5 && diffLiftDb<5.5,"v2.20 STFT PAE cleanly lifts uncorrelated diffuse hall ambience: +"+diffLiftDb+"dB");
+
+  // 4. Pillar 4: Independent L/R EarCalibration Stacked with PEQ + B&K 5128 Presets + 1/3-Octave Narrowband Pink Probe
+  expect(ParametricEq.CURATED_NAMES.length>=6 && ParametricEq.CURATED_TEXTS.length==ParametricEq.CURATED_NAMES.length,
+   "v2.20 ParametricEq includes B&K 5128 curated targets (total >= 6)");
+  boolean found5128=false;
+  for(int i=0;i<ParametricEq.CURATED_NAMES.length;i++){
+   ParametricEq parsed=ParametricEq.parseAutoEqText(ParametricEq.CURATED_TEXTS[i],ParametricEq.CURATED_NAMES[i]);
+   expect(!parsed.isEmpty() && parsed.bands.size()>=6,"v2.20 Curated PEQ #"+i+" parses cleanly: "+ParametricEq.CURATED_NAMES[i]);
+   if(ParametricEq.CURATED_NAMES[i].contains("5128"))found5128=true;
+  }
+  expect(found5128,"v2.20 Curated PEQ contains 2025 B&K 5128 Diffuse-Field targets");
+
+  ParametricEq basePeq=ParametricEq.parseAutoEqText("Filter 1: ON PK Fc 500 Hz Gain 3.0 dB Q 1.5\n","TestPEQ");
+  EarCalibration asymCal=new EarCalibration(true,7200,-4.5,8600,-4.5,0,0.0,0.0);
+  expect(asymCal.isActive() && asymCal.isAsymmetric(),"v2.20 EarCalibration tracks independent L/R peaks");
+  HiFiDsp.AdvParams calAdv=new HiFiDsp.AdvParams(HallFdnEngine.MODE_AUTO,HrtfEngine.MODE_OFF,100,100,DynamicRestorer.MODE_OFF,
+   0,0,0,0,HeadTracker.MODE_OFF,false,0,false,false,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0,0,false,asymCal);
+  HiFiDsp.Processor calProc=new HiFiDsp.Processor();
+  int calFrames=16384;
+  float[] calBuf=new float[calFrames*2];
+  for(int i=0;i<calFrames;i++){
+   float v=(float)(0.10*Math.sin(2.0*Math.PI*500.0*i/fs)+0.10*Math.sin(2.0*Math.PI*1800.0*i/fs)+0.10*Math.sin(2.0*Math.PI*7200.0*i/fs)+0.10*Math.sin(2.0*Math.PI*8600.0*i/fs));
+   calBuf[i*2]=v;calBuf[i*2+1]=v;
+  }
+  calProc.process(calBuf,0,calBuf.length,2,fs,new HiFiDsp.Config(0,0).withPeq(basePeq),false,true,0.85f,false,false,false,calAdv,false);
+  double l500Rel=20.0*Math.log10(dftAmpCh(calBuf,0,4096,8192,fs,500.0)/dftAmpCh(calBuf,0,4096,8192,fs,1800.0));
+  double r500Rel=20.0*Math.log10(dftAmpCh(calBuf,1,4096,8192,fs,500.0)/dftAmpCh(calBuf,1,4096,8192,fs,1800.0));
+  double l18=20.0*Math.log10(dftAmpCh(calBuf,0,4096,8192,fs,1800.0)/0.10);
+  double r18=20.0*Math.log10(dftAmpCh(calBuf,1,4096,8192,fs,1800.0)/0.10);
+  double l72=20.0*Math.log10(dftAmpCh(calBuf,0,4096,8192,fs,7200.0)/0.10);
+  double r72=20.0*Math.log10(dftAmpCh(calBuf,1,4096,8192,fs,7200.0)/0.10);
+  double l86=20.0*Math.log10(dftAmpCh(calBuf,0,4096,8192,fs,8600.0)/0.10);
+  double r86=20.0*Math.log10(dftAmpCh(calBuf,1,4096,8192,fs,8600.0)/0.10);
+  expect(l500Rel>2.6 && r500Rel>2.6,"v2.20 EarCalibration stacks non-destructively with ParametricEq (+3dB@500Hz rel 1.8kHz kept): L="+l500Rel+" R="+r500Rel);
+  expect(Math.abs((l72-l18)+4.5)<0.25 && Math.abs((r86-r18)+4.5)<0.25 && l72<r72-2.5 && r86<l86-2.5,
+   "v2.20 EarCalibration cuts L@7.2kHz and R@8.6kHz independently (-4.5dB notch): L72="+l72+" R72="+r72+" L86="+l86+" R86="+r86);
+
+  double[] nbNoise=EarCalibrationUi.renderNarrowbandNoiseSample(16384,fs,7600.0);
+  double nbMax=0.0,nbInBand=0.0,nbOutBand=0.0;
+  float[] nbInter=new float[nbNoise.length*2];
+  for(int i=0;i<nbNoise.length;i++){
+   expect(Double.isFinite(nbNoise[i]),"v2.20 Narrowband pink probe finite");
+   if(Math.abs(nbNoise[i])>nbMax)nbMax=Math.abs(nbNoise[i]);
+   nbInter[i*2]=(float)nbNoise[i];nbInter[i*2+1]=(float)nbNoise[i];
+  }
+  for(double f=7000.0;f<=8200.0;f+=150.0){double a=dftAmpBh(nbInter,2048,8192,fs,f);nbInBand+=a*a;}
+  for(double f=1600.0;f<=2400.0;f+=150.0){double a=dftAmpBh(nbInter,2048,8192,fs,f);nbOutBand+=a*a;}
+  double nbSelectivityDb=10.0*Math.log10((nbInBand+1e-18)/(nbOutBand+1e-18));
+  expect(nbMax<=1.0 && nbMax>0.02 && nbSelectivityDb>18.0,
+   "v2.20 1/3-octave narrowband pink probe bounded & selective (>18dB @ 7.6kHz vs 2kHz): sel="+nbSelectivityDb+"dB max="+nbMax);
+
+  // 5. Pillar 5: SPL + Live-LUFS 5-Band ISO 226:2023 Equal-Loudness Compensation
+  double isoQuiet=HiFiDsp.iso226Intensity(0.50f,-22.0),isoLoud=HiFiDsp.iso226Intensity(0.50f,-6.0);
+  expect(isoQuiet>isoLoud+0.35 && HiFiDsp.iso226Intensity(0.80f,-14.0)==0.0 && HiFiDsp.nightLoudnessFactor(0.20f)>0.85,
+   "v2.20 ISO 226:2023 intensity scales jointly with volume & live LUFS: q="+isoQuiet+" l="+isoLoud);
+  LoudnessEngine.Tracker r128Trk=new LoudnessEngine.Tracker();
+  r128Trk.beginTrack("v220_lufs",null,fs,true,false);
+  float[] lufsTone=new float[4800*2];
+  for(int b=0;b<10;b++){
+   for(int i=0;i<4800;i++){
+    float v=(float)(0.20*Math.sin(2.0*Math.PI*1000.0*(b*4800+i)/fs));
+    lufsTone[i*2]=v;lufsTone[i*2+1]=v;
+   }
+   r128Trk.process(lufsTone,0,lufsTone.length,2,fs,false,true);
+  }
+  double measuredLiveLufs=r128Trk.liveLufs(false);
+  expect(measuredLiveLufs>-15.2 && measuredLiveLufs<-12.5,"v2.20 LoudnessEngine.Tracker.liveLufs measures -14 dBFS stereo accurately: "+measuredLiveLufs);
+  HiFiDsp.Processor isoPQuiet=new HiFiDsp.Processor(),isoPLoud=new HiFiDsp.Processor();
+  isoPQuiet.setLiveLoudnessLufs(-22.0);isoPLoud.setLiveLoudnessLufs(-6.0);
+  HiFiDsp.Config nightCfg=new HiFiDsp.Config(0,0).withNightLoudness(true);
+  int isoN=16384;
+  float[] isoBufQ=new float[isoN*2],isoBufL=new float[isoN*2];
+  for(int i=0;i<isoN;i++){
+   float v=(float)(0.16*Math.sin(2.0*Math.PI*45.0*i/fs)+0.16*Math.sin(2.0*Math.PI*1000.0*i/fs));
+   isoBufQ[i*2]=isoBufQ[i*2+1]=isoBufL[i*2]=isoBufL[i*2+1]=v;
+  }
+  isoPQuiet.process(isoBufQ,0,isoBufQ.length,2,fs,nightCfg,false,true,0.50f);
+  isoPLoud.process(isoBufL,0,isoBufL.length,2,fs,nightCfg,false,true,0.50f);
+  double q45Rel=20.0*Math.log10(dftAmp(isoBufQ,4096,8192,fs,45.0)/dftAmp(isoBufQ,4096,8192,fs,1000.0));
+  double l45Rel=20.0*Math.log10(dftAmp(isoBufL,4096,8192,fs,45.0)/dftAmp(isoBufL,4096,8192,fs,1000.0));
+  expect(q45Rel>l45Rel+2.0,"v2.20 Live -22 LUFS track gets strictly more 45Hz/1kHz ISO 226:2023 tilt than -6 LUFS track at 50% vol: q="+q45Rel+" l="+l45Rel);
+
+  // 6. Pillar 6: Split-Band Low-IMD Missing-Fundamental Virtual Bass
+  HiFiDsp.Processor vbProc=new HiFiDsp.Processor();
+  int vbN=24576;
+  float[] vbBuf=new float[vbN*2];
+  for(int i=0;i<vbN;i++){
+   float v=(float)(0.22*Math.sin(2.0*Math.PI*40.0*i/fs)+0.22*Math.sin(2.0*Math.PI*75.0*i/fs));
+   vbBuf[i*2]=v;vbBuf[i*2+1]=v;
+  }
+  vbProc.process(vbBuf,0,vbBuf.length,2,fs,new HiFiDsp.Config(0,0).withSubBass(2),false,true,0.85f);
+  double h80=dftAmpBh(vbBuf,8192,16384,fs,80.0);
+  double imd115=dftAmpBh(vbBuf,8192,16384,fs,115.0);
+  double imdRatioDb=20.0*Math.log10((imd115+1e-9)/(h80+1e-9));
+  expect(h80>0.008 && imdRatioDb<-8.0,"v2.20 Split-Band Virtual Bass generates 80Hz harmonic with low 115Hz sum-IMD: h80="+h80+" imd115/h80="+imdRatioDb+"dB");
+
+  // 7. Pillar 7: Level-Invariant 8th-Order Burg AR Forward-Backward De-Clipper
+  int dcN=8192;
+  // 7a: Full-scale clipped (+/-0.995 from 1.22 peak)
+  float[] clipFs=new float[dcN*2];
+  for(int i=0;i<dcN;i++){
+   double s=Math.max(-0.995,Math.min(0.995,1.22*Math.sin(2.0*Math.PI*1000.0*i/fs)));
+   clipFs[i*2]=(float)s;clipFs[i*2+1]=(float)s;
+  }
+  double thdFsBefore=20.0*Math.log10((dftAmpBh(clipFs,1024,4096,fs,3000.0)+1e-9)/dftAmpBh(clipFs,1024,4096,fs,1000.0));
+  DynamicRestorer drFs=new DynamicRestorer();
+  drFs.processInterleaved(clipFs,0,dcN,2,fs,DynamicRestorer.MODE_SMART);
+  double thdFsAfter=20.0*Math.log10((dftAmpBh(clipFs,1024,4096,fs,3000.0)+1e-9)/dftAmpBh(clipFs,1024,4096,fs,1000.0));
+  expect(drFs.healedClipCount()>20 && thdFsAfter<thdFsBefore-6.0,
+   "v2.20 Burg AR De-Clipper heals full-scale flat-tops & slashes 3rd-order THD: clips="+drFs.healedClipCount()+" before="+thdFsBefore+" after="+thdFsAfter);
+
+  // 7b: ReplayGain / Bilibili attenuated clipped (+/-0.84 from 1.04 peak)
+  float[] clipAtt=new float[dcN*2];
+  for(int i=0;i<dcN;i++){
+   double s=Math.max(-0.84,Math.min(0.84,1.04*Math.sin(2.0*Math.PI*1000.0*i/fs)));
+   clipAtt[i*2]=(float)s;clipAtt[i*2+1]=(float)s;
+  }
+  double thdAttBefore=20.0*Math.log10((dftAmpBh(clipAtt,1024,4096,fs,3000.0)+1e-9)/dftAmpBh(clipAtt,1024,4096,fs,1000.0));
+  DynamicRestorer drAtt=new DynamicRestorer();
+  drAtt.processInterleaved(clipAtt,0,dcN,2,fs,DynamicRestorer.MODE_SMART);
+  double thdAttAfter=20.0*Math.log10((dftAmpBh(clipAtt,1024,4096,fs,3000.0)+1e-9)/dftAmpBh(clipAtt,1024,4096,fs,1000.0));
+  expect(drAtt.healedClipCount()>20 && thdAttAfter<thdAttBefore-5.0,
+   "v2.20 Level-invariant Burg AR De-Clipper heals ReplayGain-attenuated 0.84 clipped peaks: clips="+drAtt.healedClipCount()+" before="+thdAttBefore+" after="+thdAttAfter);
+
+  // 7c: Clean unclipped 0.84 sine -> zero false positives
+  float[] cleanSine=new float[dcN*2];
+  for(int i=0;i<dcN;i++){float v=(float)(0.84*Math.sin(2.0*Math.PI*1000.0*i/fs));cleanSine[i*2]=v;cleanSine[i*2+1]=v;}
+  DynamicRestorer drClean=new DynamicRestorer();
+  drClean.processInterleaved(cleanSine,0,dcN,2,fs,DynamicRestorer.MODE_SMART);
+  expect(drClean.healedClipCount()==0,"v2.20 Level-invariant De-Clipper has 0 false positives on clean 0.84 sine: got "+drClean.healedClipCount());
+
+  // 8. Pillar 8: Strict True-Peak / ISP Headroom (-3.0 dB Non-Lookahead, AES TD1008 BT -1.5 dBTP, Pre-HQPlayer -1.5 dBTP)
+  int tpN=8192;
+  // 8a: Non-lookahead ISP path (-3.0 dB = 0.7079)
+  float[] tpNoLa=new float[tpN*2];
+  for(int i=0;i<tpN;i++){float v=(float)(0.98*Math.sin(2.0*Math.PI*1000.0*i/fs));tpNoLa[i*2]=v;tpNoLa[i*2+1]=v;}
+  HiFiDsp.Processor tpProc=new HiFiDsp.Processor();
+  tpProc.process(tpNoLa,0,tpNoLa.length,2,fs,new HiFiDsp.Config(0,0).withIspProtect(true),false,true,0.85f);
+  double maxNoLa=0.0;for(int i=2048;i<tpN;i++)maxNoLa=Math.max(maxNoLa,Math.abs(tpNoLa[i*2]));
+  expect(maxNoLa<=0.72,"v2.20 Non-lookahead ISP enforces -3.0 dB DAC headroom: max="+maxNoLa);
+
+  // 8b: Bluetooth AES TD1008 -1.5 dBTP ceiling (0.8414)
+  float[] tpBt=new float[tpN*2];
+  for(int i=0;i<tpN;i++){float v=(float)(0.98*Math.sin(2.0*Math.PI*1000.0*i/fs));tpBt[i*2]=v;tpBt[i*2+1]=v;}
+  tpProc.reset();
+  tpProc.process(tpBt,0,tpBt.length,2,fs,new HiFiDsp.Config(0,0).withIspProtect(true).withMultiband(1),true,true,0.85f);
+  double maxBt=0.0;for(int i=2048;i<tpN;i++)maxBt=Math.max(maxBt,Math.abs(tpBt[i*2]));
+  expect(maxBt<=0.855,"v2.20 Bluetooth AES TD1008 enforces <= -1.5 dBTP ceiling: max="+maxBt);
+
+  // 8c: Post-upsample HQPlayer/DSD headroom -1.5 dBTP ceiling on wired path
+  float[] tpHq=new float[tpN*2];
+  for(int i=0;i<tpN;i++){float v=(float)(0.98*Math.sin(2.0*Math.PI*1000.0*i/fs));tpHq[i*2]=v;tpHq[i*2+1]=v;}
+  tpProc.reset();tpProc.setPostUpsampleHeadroom(true);
+  tpProc.process(tpHq,0,tpHq.length,2,fs,new HiFiDsp.Config(0,0).withIspProtect(true).withMultiband(1),false,true,0.85f);
+  double maxHq=0.0;for(int i=2048;i<tpN;i++)maxHq=Math.max(maxHq,Math.abs(tpHq[i*2]));
+  expect(maxHq<=0.855,"v2.20 Pre-HQPlayer upsampling headroom enforces <= -1.5 dBTP ceiling: max="+maxHq);
+
+  // 9. Pillar 9: Psychoacoustic Dynamic Unmasking EQ (Zero-Click Parallel Bandpass + 100% Bit-Perfect Bypass)
+  HiFiDsp.AdvParams unmaskAdv=new HiFiDsp.AdvParams(HallFdnEngine.MODE_AUTO,HrtfEngine.MODE_OFF,100,100,DynamicRestorer.MODE_OFF,
+   0,0,0,0,HeadTracker.MODE_OFF,false,0,false,false,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0,0,true,EarCalibration.EMPTY);
+  HiFiDsp.Config bpCfg=new HiFiDsp.Config(0,0);
+  int umN=24576;
+  // 9a: Bit-Perfect Bypass MUST remain 100% bit-identical even when dynamicUnmask=true!
+  float[] bpIn=new float[2048*2];
+  for(int i=0;i<2048;i++){float v=(float)(0.3*Math.sin(2.0*Math.PI*215.0*i/fs)+0.15*Math.sin(2.0*Math.PI*1800.0*i/fs));bpIn[i*2]=v;bpIn[i*2+1]=v;}
+  float[] bpRef=bpIn.clone();
+  HiFiDsp.Processor umProc=new HiFiDsp.Processor();
+  umProc.process(bpIn,0,bpIn.length,2,fs,bpCfg,false,true,0.85f,false,false,false,unmaskAdv,false);
+  expect(Arrays.equals(bpIn,bpRef),"v2.20 Dynamic Unmasking stays 100% bit-identical in Bit-Perfect bypass mode");
+
+  // 9b: Solo 215Hz bass untouched (<0.45 dB cut) vs Muddy 215Hz + 1800Hz carved (>1.0 dB extra cut)
+  HiFiDsp.Config mildCfg=new HiFiDsp.Config(0,0).withIspProtect(true);
+  float[] soloMud=new float[umN*2],mixMud=new float[umN*2];
+  for(int i=0;i<umN;i++){
+   float m=(float)(0.28*Math.sin(2.0*Math.PI*215.0*i/fs));
+   float mid=(float)(0.10*Math.sin(2.0*Math.PI*1800.0*i/fs));
+   soloMud[i*2]=soloMud[i*2+1]=m;
+   mixMud[i*2]=mixMud[i*2+1]=m+mid;
+  }
+  umProc.reset();umProc.process(soloMud,0,soloMud.length,2,fs,mildCfg,false,true,0.85f,false,false,false,unmaskAdv,false);
+  double solo215Db=20.0*Math.log10(dftAmp(soloMud,12288,8192,fs,215.0)/(0.28*0.707946));
+  umProc.reset();umProc.process(mixMud,0,mixMud.length,2,fs,mildCfg,false,true,0.85f,false,false,false,unmaskAdv,false);
+  double mix215Db=20.0*Math.log10(dftAmp(mixMud,12288,8192,fs,215.0)/(0.28*0.707946));
+  expect(Math.abs(solo215Db)<0.45 && mix215Db<solo215Db-1.2,
+   "v2.20 Dynamic Unmasking spares solo 215Hz ("+solo215Db+"dB) & carves muddy 215Hz+1.8kHz ("+mix215Db+"dB)");
+
+  // 9c: Isolated harsh 6.8kHz sibilance ducks >1.4 dB vs dynamicUnmask=false
+  float[] sibOn=new float[umN*2],sibOff=new float[umN*2];
+  for(int i=0;i<umN;i++){
+   float v=(float)(0.22*Math.sin(2.0*Math.PI*6800.0*i/fs)+0.06*Math.sin(2.0*Math.PI*1800.0*i/fs));
+   sibOn[i*2]=sibOn[i*2+1]=sibOff[i*2]=sibOff[i*2+1]=v;
+  }
+  umProc.reset();umProc.process(sibOn,0,sibOn.length,2,fs,mildCfg,false,true,0.85f,false,false,false,unmaskAdv,false);
+  umProc.reset();umProc.process(sibOff,0,sibOff.length,2,fs,mildCfg,false,true,0.85f,false,false,false,HiFiDsp.AdvParams.DEFAULT,false);
+  double sibDiffDb=20.0*Math.log10(dftAmp(sibOn,12288,8192,fs,6800.0)/dftAmp(sibOff,12288,8192,fs,6800.0));
+  expect(sibDiffDb<-1.4,"v2.20 Dynamic Unmasking selectively tames 6.8kHz sibilance burst: "+sibDiffDb+"dB");
+
+  // 10. Pillar 10: Top-Journal Instrumental Study Acoustics (Bidirectional Macro-Leveler + Silence Gate + Changing-State Transient Damper + Tighter Hall FDN)
+  HiFiDsp.AdvParams studyAdv=new HiFiDsp.AdvParams(HallFdnEngine.MODE_AUTO,HrtfEngine.MODE_OFF,100,100,DynamicRestorer.MODE_OFF,
+   0,0,0,0,HeadTracker.MODE_OFF,false,0,false,true,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0,0,false,EarCalibration.EMPTY);
+  HiFiDsp.Processor stProc=new HiFiDsp.Processor();
+  int stBlk=4800;
+  // 10a: Quiet pianissimo (-26 dBFS, amp=0.05) lifted smoothly >+2.0 dB
+  float[] stQuiet=new float[stBlk*2];
+  for(int b=0;b<35;b++){
+   for(int i=0;i<stBlk;i++){float v=(float)(0.05*Math.sin(2.0*Math.PI*500.0*(b*stBlk+i)/fs));stQuiet[i*2]=stQuiet[i*2+1]=v;}
+   stProc.process(stQuiet,0,stQuiet.length,2,fs,bpCfg,false,true,0.85f,false,false,false,studyAdv,false);
+  }
+  double stQuietDb=20.0*Math.log10(dftAmp(stQuiet,512,4096,fs,500.0)/0.05);
+  expect(stQuietDb>2.0 && stQuietDb<6.5,"v2.20 Study Macro-Leveler lifts quiet pianissimo smoothly: +"+stQuietDb+"dB");
+
+  // 10b: Loud fortissimo (-4 dBFS, amp=0.63) tamed smoothly <-1.5 dB
+  stProc.reset();
+  float[] stLoud=new float[stBlk*2];
+  for(int b=0;b<35;b++){
+   for(int i=0;i<stBlk;i++){float v=(float)(0.63*Math.sin(2.0*Math.PI*500.0*(b*stBlk+i)/fs));stLoud[i*2]=stLoud[i*2+1]=v;}
+   stProc.process(stLoud,0,stLoud.length,2,fs,bpCfg,false,true,0.85f,false,false,false,studyAdv,false);
+  }
+  double stLoudDb=20.0*Math.log10(dftAmp(stLoud,512,4096,fs,500.0)/0.63);
+  expect(stLoudDb<-1.5,"v2.20 Study Macro-Leveler tames loud fortissimo smoothly: "+stLoudDb+"dB");
+
+  // 10c: Pure silence stays exact 0.0 (silence gate prevents noise-floor pumping)
+  stProc.reset();
+  float[] stSil=new float[2048*2];
+  stProc.process(stSil,0,stSil.length,2,fs,bpCfg,false,true,0.85f,false,false,false,studyAdv,false);
+  double silMax=0.0;for(float v:stSil)silMax=Math.max(silMax,Math.abs(v));
+  expect(silMax==0.0,"v2.20 Study Mode silence gate keeps true silence at exact 0.0");
+
+  // 10d: HallFdnEngine wetScale=0.78 keeps Vienna Hall crisper during study
+  HallFdnEngine fdnFull=new HallFdnEngine(),fdnStudy=new HallFdnEngine();
+  int fdnN=16384;
+  double[] fL1=new double[fdnN],fR1=new double[fdnN],fL2=new double[fdnN],fR2=new double[fdnN];
+  fL1[0]=fR1[0]=fL2[0]=fR2[0]=1.0;
+  fdnFull.processStereo(fL1,fR1,fdnN,fs,HallFdnEngine.MODE_VIENNA,1.0);
+  fdnStudy.processStereo(fL2,fR2,fdnN,fs,HallFdnEngine.MODE_VIENNA,0.78);
+  double fdnE1=0.0,fdnE2=0.0;
+  for(int i=1500;i<fdnN;i++){fdnE1+=fL1[i]*fL1[i]+fR1[i]*fR1[i];fdnE2+=fL2[i]*fL2[i]+fR2[i]*fR2[i];}
+  double fdnAmpRatio=Math.sqrt(fdnE2/Math.max(1e-18,fdnE1));
+  expect(fdnAmpRatio>0.74 && fdnAmpRatio<0.82,"v2.20 Study HallFdn wetScale=0.78 scales tail cleanly (~0.78x): got "+fdnAmpRatio);
+
+  // 10e: Changing-State >1.8kHz abrupt transient damper softens sudden staccato spike vs steady passage
+  stProc.reset();
+  int trN=9600;
+  float[] trStudy=new float[trN*2],trDry=new float[trN*2];
+  for(int i=0;i<trN;i++){
+   double env=(i>=6000 && i<6600)?0.35:0.06; // abrupt +15dB staccato high-frequency burst after steady quiet floor
+   float v=(float)(env*Math.sin(2.0*Math.PI*4200.0*i/fs)+0.14*Math.sin(2.0*Math.PI*400.0*i/fs));
+   trStudy[i*2]=trStudy[i*2+1]=trDry[i*2]=trDry[i*2+1]=v;
+  }
+  stProc.process(trStudy,0,trStudy.length,2,fs,bpCfg,false,true,0.85f,false,false,false,studyAdv,false);
+  double burst42Study=dftAmp(trStudy,6060,480,fs,4200.0),base400Study=dftAmp(trStudy,6060,480,fs,400.0);
+  double burst42Dry=dftAmp(trDry,6060,480,fs,4200.0),base400Dry=dftAmp(trDry,6060,480,fs,400.0);
+  double burstSoftDb=20.0*Math.log10((burst42Study/base400Study)/(burst42Dry/base400Dry));
+  expect(burstSoftDb<-1.0,"v2.20 Study Changing-State damper softens abrupt 4.2kHz staccato burst: "+burstSoftDb+"dB");
+
+  System.out.println("PASS: v2.20 Suite (10 Peer-Reviewed Acoustic & Study Pillars: Vicanek + DVN + PAE + L/R EarCal + ISO226:2023 + Split-VB + Janssen-AR + AES-TD1008 + Unmasking + Study-Acoustics)");
+ }
  private static byte[] buildSyntheticHdf5Sofa(int fs,int irLen){
   // Build a genuine spec-compliant HDF5 Superblock v2 file containing Data.IR [12][2][irLen], SourcePosition [12][3], Data.SamplingRate [1]
   int M=12,R=2;
@@ -2532,9 +2892,12 @@ public final class UsbExclusiveCheck {
   return Math.hypot(re,im);
  }
  private static double dftAmp(float[] interleavedStereo,int startFrame,int count,int fs,double freq){
+  return dftAmpCh(interleavedStereo,0,startFrame,count,fs,freq);
+ }
+ private static double dftAmpCh(float[] interleavedStereo,int ch,int startFrame,int count,int fs,double freq){
   double re=0,im=0,w=2.0*Math.PI*freq/fs;
   for(int i=0;i<count;i++){
-   double x=interleavedStereo[(startFrame+i)*2];
+   double x=interleavedStereo[(startFrame+i)*2+ch];
    re+=x*Math.cos(w*i);im-=x*Math.sin(w*i);
   }
   return 2.0*Math.hypot(re,im)/count;

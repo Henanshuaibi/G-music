@@ -1,5 +1,20 @@
 # G music 更新日志
 
+## 2.20（顶刊声学参考版：10 项顶刊底层声学与学习纯音乐升级，主面板零增按钮）
+
+- **底层 8 项顶刊声学引擎静默自动升级（主调音台零新增按钮与滑块，Bit-Perfect 与 A/B 原声直通 100% 保持逐位无损）**：
+  1. **Vicanek (2016) 抗高频畸变模拟匹配双二阶滤波器**（[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[HrtfEngine.java](src/cn/pulse/player/HrtfEngine.java)）：全链路 EQ / 10 段 PEQ / ISO 226 / 耳廓 HRTF 全面切换至 Vicanek 模拟原型匹配公式，消除传统双线性变换在 44.1/48 kHz 下 10–20 kHz 空气感被挤压畸变的问题，并保持精确的提升/衰减互逆对称；
+  2. **双耳暗色丝绒噪声（DVN）对侧早期反射外化**（[HrtfEngine.java](src/cn/pulse/player/HrtfEngine.java)）：将单点桌面反射升级为 16 抽头/耳（7.6–51.8 ms、~62% 对侧主导、280 Hz 高通保低频相干、4.4k/2.5k 两级暖墙低通）的真物理早期反射，全面覆盖 KEMAR 静态、60 Hz 动态头追与自定义 `.sofa` 头模，脱塞外化自然无金属感；
+  3. **真实 SPL + 实时 LUFS 5 段 ISO 226:2023 等响补偿**（[LoudnessEngine.java](src/cn/pulse/player/LoudnessEngine.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)）：新增 `liveLufs()` 实时短时 K 计权响度接入，小声夜听与护耳模式自动联立音量挡位与曲目实时响度（`-22 LUFS` 古典与 `-6 LUFS` 流行区别对待），驱动精确 5 段 ISO 226:2023 曲线；
+  4. **分频低互调缺失基频虚拟低音**（[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)）：按 Oo, Gan & Hawksford (JAES) 拆分为 40 Hz 与 71 Hz 双子带并各自包络归一化生成 `{2f, 3f, 4f}` 谐波，显著降低双低音叠加时的互调浑浊；
+  5. **电平无关 Janssen (1986) 协方差 AR 最小残差反削波**（[DynamicRestorer.java](src/cn/pulse/player/DynamicRestorer.java)）：新增自适应平顶削波检测（不再局限于满幅，连 ReplayGain/B 站压低到 0.55–0.90 的削波平顶也能精准识别、且对干净正弦零误触），严格避开相邻削波提取干净上下文，通过 Cholesky 联立求解 Janssen 最小 AR 残差带状方程实现零塌陷补峰；
+  6. **AES TD1008 蓝牙防爆峰与全链路真峰值护航**（[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)）：非前瞻 ISP 路径收紧至 `-3.0 dB` 硬件冗余，蓝牙自动按编码启用 `-1.5 dBTP`（LDAC/LHDC/aptX）或 `-2.0 dBTP`（SBC/AAC/LDAC 330k），开启手机端 HQPlayer 升频/DSD 前自动预留 `-1.5 dBTP`；
+  7. **无爆音心理声学动态解掩蔽 EQ**（[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[UsbExclusive.java](src/cn/pulse/player/UsbExclusive.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)）：默认随调音模式静默开启（极客实验室内可一键关闭；Bit-Perfect 与睡眠模式零开销旁路），仅在人声中频存在时动态削减 215 Hz 浑浊堆积（独奏大提琴/贝斯不误伤），并仅对孤立 6.8 kHz 齿音瞬态精准压制；
+  8. **2025 顶级期刊学习纯音乐声学引擎**（[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[HallFdnEngine.java](src/cn/pulse/player/HallFdnEngine.java)、[StudyMode.java](src/cn/pulse/player/StudyMode.java)、[StudyModeUi.java](src/cn/pulse/player/StudyModeUi.java)）：综合 2025 *Annals of the NYAS*、*Cognitive Research* 与 FUEL 听觉负荷模型，在学习专注模式中自动叠加 **双向宏观响度稳态器（轻托极弱乐段、稳压突响强音、纯静音零底噪抬升）**、`>1.8 kHz` 突变尖锐起音柔化、`220 Hz` 温润底托 / `9 kHz` 防疲劳滚降，以及更清晰不糊音符的 `0.78×` 维也纳厅混响比例。
+- **极客实验室与耳道校准无感精进（复用旧入口，零界面负担）**：
+  1. **STFT 直达声 / 环境声分离（PAE）**（[jni/gmusic_hpss.h](jni/gmusic_hpss.h)、[StemMixerEngine.java](src/cn/pulse/player/StemMixerEngine.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)）：复用 0 MB 纯 C/NEON 1024 点 STFT 管线实现 Avendano & Jot 声像安全的环境声提取（极客实验室折叠区 3 档胶囊：关 / 自然厅堂 / 全景氛围），居中人声与极左/极右干声零模糊，仅真实录音厅堂漫反射获得包围提升；纯 PAE 模式下跳过 9 帧中值排序省约 60% 算力；
+  2. **独立左右耳道 HpTF 校准层 + 1/3 倍频程窄带粉红噪 + B&K 5128 参考目标**（[EarCalibration.java](src/cn/pulse/player/EarCalibration.java)、[EarCalibrationUi.java](src/cn/pulse/player/EarCalibrationUi.java)、[ParametricEq.java](src/cn/pulse/player/ParametricEq.java)）：60 秒耳道校准默认升级为不刺耳的 ANSI S1.11 1/3 倍频程窄带粉红噪探针（可一键切回纯正弦），支持双耳同步 / 仅左耳 / 仅右耳独立定位共振峰，并独立存为后置 HpTF 滤层（**绝不覆盖用户 PEQ**）；内置 PEQ 精选新增 **森海 IE 200 与 TRN 美人鱼 2025 B&K 5128 扩散场参考曲线**。
+
 ## 2.15（手机 + 平板多设备听歌时长精准相加：分设备 G-Counter CRDT 云同步账本）
 
 - **多设备同账号听歌时长精准相加（零重复累加）**（[ListeningStats.java](src/cn/pulse/player/ListeningStats.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[ListeningStatsUi.java](src/cn/pulse/player/ListeningStatsUi.java)）：

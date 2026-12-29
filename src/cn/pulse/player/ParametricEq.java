@@ -14,14 +14,18 @@ public final class ParametricEq {
 
  public static final String[] CURATED_NAMES={
   "森海 IE 200 · Harman IE 2019v2（8 段发烧参考）",
+  "森海 IE 200 · B&K 5128 扩散场参考（8 段 2025 旗舰）",
   "森海 IE 200 · IEF Neutral 2023（7 段监听中性）",
   "TRN 美人鱼 · Harman 顺滑人声（8 段圈铁精调）",
+  "TRN 美人鱼 · B&K 5128 自然平衡（7 段 2025 旗舰）",
   "TRN 美人鱼 · 柔和低疲劳（6 段睡前耐听）"
  };
  public static final String[] CURATED_TEXTS={
   "Preamp: -3.8 dB\nFilter 1: ON LSC Fc 55 Hz Gain 3.2 dB Q 0.71\nFilter 2: ON PK Fc 180 Hz Gain -1.6 dB Q 1.20\nFilter 3: ON PK Fc 1150 Hz Gain 1.4 dB Q 1.10\nFilter 4: ON PK Fc 2900 Hz Gain 1.5 dB Q 1.50\nFilter 5: ON PK Fc 4500 Hz Gain 1.8 dB Q 2.00\nFilter 6: ON PK Fc 7650 Hz Gain -4.2 dB Q 3.80\nFilter 7: ON PK Fc 11500 Hz Gain -1.5 dB Q 3.00\nFilter 8: ON HSC Fc 14000 Hz Gain 1.5 dB Q 0.71",
+  "Preamp: -3.2 dB\nFilter 1: ON LSC Fc 52 Hz Gain 2.6 dB Q 0.71\nFilter 2: ON PK Fc 195 Hz Gain -1.3 dB Q 1.25\nFilter 3: ON PK Fc 1450 Hz Gain 1.1 dB Q 1.15\nFilter 4: ON PK Fc 3050 Hz Gain -0.8 dB Q 1.60\nFilter 5: ON PK Fc 4650 Hz Gain 2.0 dB Q 1.90\nFilter 6: ON PK Fc 7650 Hz Gain -3.9 dB Q 4.00\nFilter 7: ON PK Fc 11200 Hz Gain -1.0 dB Q 2.80\nFilter 8: ON HSC Fc 13800 Hz Gain 1.6 dB Q 0.71",
   "Preamp: -2.4 dB\nFilter 1: ON LSC Fc 45 Hz Gain 1.8 dB Q 0.71\nFilter 2: ON PK Fc 210 Hz Gain -1.1 dB Q 1.30\nFilter 3: ON PK Fc 1650 Hz Gain 1.2 dB Q 1.20\nFilter 4: ON PK Fc 4400 Hz Gain 1.4 dB Q 2.00\nFilter 5: ON PK Fc 7600 Hz Gain -3.6 dB Q 3.60\nFilter 6: ON PK Fc 11200 Hz Gain -0.8 dB Q 2.50\nFilter 7: ON HSC Fc 13500 Hz Gain 1.0 dB Q 0.71",
   "Preamp: -2.6 dB\nFilter 1: ON LSC Fc 40 Hz Gain 1.2 dB Q 0.71\nFilter 2: ON PK Fc 165 Hz Gain -2.1 dB Q 1.15\nFilter 3: ON PK Fc 850 Hz Gain 1.5 dB Q 1.10\nFilter 4: ON PK Fc 1750 Hz Gain 1.8 dB Q 1.30\nFilter 5: ON PK Fc 3200 Hz Gain -1.2 dB Q 2.20\nFilter 6: ON PK Fc 5600 Hz Gain -3.2 dB Q 3.00\nFilter 7: ON PK Fc 8200 Hz Gain -2.8 dB Q 3.50\nFilter 8: ON HSC Fc 13200 Hz Gain 1.4 dB Q 0.71",
+  "Preamp: -2.2 dB\nFilter 1: ON LSC Fc 48 Hz Gain 1.0 dB Q 0.71\nFilter 2: ON PK Fc 170 Hz Gain -1.7 dB Q 1.35\nFilter 3: ON PK Fc 1350 Hz Gain 1.3 dB Q 1.15\nFilter 4: ON PK Fc 3100 Hz Gain -0.9 dB Q 1.80\nFilter 5: ON PK Fc 5650 Hz Gain -2.6 dB Q 3.20\nFilter 6: ON PK Fc 8200 Hz Gain -2.4 dB Q 3.60\nFilter 7: ON HSC Fc 13200 Hz Gain 1.7 dB Q 0.71",
   "Preamp: -1.8 dB\nFilter 1: ON PK Fc 180 Hz Gain -1.4 dB Q 1.10\nFilter 2: ON PK Fc 1250 Hz Gain 1.6 dB Q 1.00\nFilter 3: ON PK Fc 3800 Hz Gain -1.5 dB Q 1.80\nFilter 4: ON PK Fc 5700 Hz Gain -3.5 dB Q 2.80\nFilter 5: ON PK Fc 8200 Hz Gain -3.0 dB Q 3.20\nFilter 6: ON HSC Fc 12500 Hz Gain -1.0 dB Q 0.71"
  };
 

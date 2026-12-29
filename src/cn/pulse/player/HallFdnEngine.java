@@ -149,12 +149,18 @@ public final class HallFdnEngine {
 
  /** Processes stereo scratch buffers in-place, adding liquid 16-channel orthogonal FDN hall tail. */
  public void processStereo(double[] lBuf,double[] rBuf,int frames,int sampleRate,int effectiveMode){
+  processStereo(lBuf,rBuf,frames,sampleRate,effectiveMode,1.0);
+ }
+
+ /** Processes stereo scratch buffers in-place with optional wetScale (e.g. 0.78x in Study Mode to prevent note blur). */
+ public void processStereo(double[] lBuf,double[] rBuf,int frames,int sampleRate,int effectiveMode,double wetScale){
   if(frames<=0 || effectiveMode<=MODE_OFF)return;
   ensureConfigured(sampleRate,effectiveMode);
-  if(wetGain<=1e-6)return;
+  double effWet=wetGain*Math.max(0.25,Math.min(1.25,wetScale));
+  if(effWet<=1e-6)return;
 
   final double inScale=0.25; // 1/sqrt(N) balanced injection across 16 channels
-  final double outScale=wetGain*0.25;
+  final double outScale=effWet*0.25;
   final int maxMod=(int)Math.ceil(modDepthSamples)+4;
 
   for(int f=0;f<frames;f++){

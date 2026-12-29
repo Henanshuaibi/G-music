@@ -68,15 +68,14 @@ final class StudyModeUi {
   box.addView(spacedDivider(act));
 
   // Control 2: Vocal Recede (HPSS 0-MB)
-  box.addView(sectionLabel(act,"2 · 歌词人声退隐（熟悉歌单不抢文字记忆）"));
-  final String[] vocLabels={"原声","柔化人声","仅留伴奏"};
+  box.addView(sectionLabel(act,"2 · 人声处理（听纯音乐请选第一项）"));
   final Button[] vocBtns=new Button[3];
   LinearLayout vocRow=new LinearLayout(act);
   LinearLayout.LayoutParams vrLp=new LinearLayout.LayoutParams(-1,-2);
   vrLp.topMargin=UiStyle.dp(act,6);
   box.addView(vocRow,vrLp);
   for(int i=0;i<3;i++){
-   Button b=makePill(act,vocLabels[i]);
+   Button b=makePill(act,StudyMode.VOCAL_NAMES[i]);
    vocBtns[i]=b;
    LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(0,UiStyle.dp(act,36),1f);
    if(i>0)blp.leftMargin=UiStyle.dp(act,6);
@@ -145,7 +144,7 @@ final class StudyModeUi {
   mixWrap.addView(soloBtn,sbLp);
 
   TextView note=makeText(act,
-   "循证说明：纯器乐与熟悉去词音乐更利于读写工作记忆；16Hz 柔和快速幅调源于 Commun. Biol. 2024 专注研究，敏感耳可保持关闭。",
+   "循证说明：依据 2025 NYAS 与认知声学研究，稳态低起伏纯音乐最不易抢占工作记忆；16Hz 柔和幅调源于 Commun. Biol. 2024，敏感耳可保持关闭。",
    10.5f,UiStyle.TEXT_MUTED);
   note.setLineSpacing(0,1.3f);
   note.setPadding(UiStyle.dp(act,2),UiStyle.dp(act,12),UiStyle.dp(act,2),0);
@@ -176,14 +175,14 @@ final class StudyModeUi {
    styleFlatNeutral(act,exitAmbBtn);
 
    steadyBtn.setText(UiStyle.twoLineText(
-    "稳态护耳与柔鼓点："+(steady?"已开启":"已关闭"),
-    "压平切歌突响 · 缓解 3.4kHz 耳道疲劳 · 轻度柔化强鼓点",
+    "纯音乐稳态护耳与防跳戏："+(steady?"已开启":"已关闭"),
+    "双向抚平古典/钢琴强弱巨差 · 柔化突兀起音 · 3.4k/9k 省力防疲劳 · 维也纳厅自动控混响",
     steady?Color.WHITE:UiStyle.TEXT_SUB,UiStyle.TEXT_MUTED));
    styleToggleRow(act,steadyBtn,steady);
 
    for(int i=0;i<3;i++)stylePill(act,vocBtns[i],i==vm);
-   vocHint.setText(vm==StudyMode.VOCAL_ORIG?"保留原曲人声（适合纯音乐、古典、影视原声）"
-    :(vm==StudyMode.VOCAL_SOFT?"柔化人声 -7.5 dB · 听熟悉歌单时大幅降低歌词阅读干扰"
+   vocHint.setText(vm==StudyMode.VOCAL_ORIG?"完整保留钢琴/小提琴中置结像（听纯音乐、古典、OST 强烈推荐）"
+    :(vm==StudyMode.VOCAL_SOFT?"柔化人声 -7.5 dB · 听熟悉流行歌单时大幅降低歌词阅读干扰"
     :"仅留伴奏 -12 dB · 通过 0 MB HPSS 物理分轨尽量隐去人声"));
 
    for(int i=0;i<3;i++)stylePill(act,betaBtns[i],i==bm);

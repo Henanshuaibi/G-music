@@ -181,6 +181,20 @@ public final class UsbExclusive {
    .putInt("stemVocalDbX10",v).putInt("stemHarmonicDbX10",h)
    .putInt("stemPercussiveDbX10",p).putInt("stemBackingWidth",w).apply();
  }
+ public static int paeMode(Context c){
+  int v=c==null?StemMixerEngine.PAE_OFF:c.getSharedPreferences("playback",0).getInt("paeMode",StemMixerEngine.PAE_OFF);
+  return Math.max(StemMixerEngine.PAE_OFF,Math.min(StemMixerEngine.PAE_IMMERSIVE,v));
+ }
+ public static void setPaeMode(Context c,int m){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("paeMode",Math.max(StemMixerEngine.PAE_OFF,Math.min(StemMixerEngine.PAE_IMMERSIVE,m))).apply();
+ }
+ /** Dynamic psychoacoustic unmasking (215Hz anti-mud + 6.8kHz anti-sibilance): default ON automatically for tuned modes, 0-op on Bit-Perfect. */
+ public static boolean dynamicUnmask(Context c){
+  return c==null || c.getSharedPreferences("playback",0).getBoolean("dynamicUnmask",true);
+ }
+ public static void setDynamicUnmask(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("dynamicUnmask",on).apply();
+ }
  public static HiFiDsp.AdvParams loadAdvParams(Context c){
   int voc=stemVocalDbX10(c),harm=stemHarmonicDbX10(c),perc=stemPercussiveDbX10(c),width=stemBackingWidth(c);
   boolean sleepSoft=false,studySteady=false;
@@ -204,7 +218,8 @@ public final class UsbExclusive {
    hallFdnMode(c),hrtfMode(c),hrtfHeadScale(c),hrtfPinnaDepth(c),dynRestoreMode(c),
    voc,harm,perc,width,
    headTrackingMode(c),phaseLinearMode(c),SofaHrtf.version(),
-   sleepSoft,studySteady,betaMode,ambType,ambMix);
+   sleepSoft,studySteady,betaMode,ambType,ambMix,
+   paeMode(c),dynamicUnmask(c),EarCalibration.load(c));
  }
 
  /** Continuous headphone listening exposure tracker (WHO 60/60 rule: resets automatically after >=5 min rest). */
@@ -543,9 +558,12 @@ public final class UsbExclusive {
    if(StemMixerEngine.isActive(stemVocalDbX10(context),stemHarmonicDbX10(context),stemPercussiveDbX10(context),stemBackingWidth(context))){
     sb.append(" · ").append(StemMixerEngine.PRESET_SHORT[stemPreset(context)]);
    }
+   int paeM=paeMode(context);
+   if(paeM>StemMixerEngine.PAE_OFF)sb.append(" · PAE").append(StemMixerEngine.PAE_SHORT[paeM]);
+   if(EarCalibration.load(context).isActive())sb.append(" · 个人耳道");
    if(phaseLinearMode(context) && dsp.convolver>0)sb.append(" · 4096线性相位");
    int dm=dynRestoreMode(context);
-   if(dm>DynamicRestorer.MODE_OFF)sb.append(" · 反削波");
+   if(dm>DynamicRestorer.MODE_OFF)sb.append(" · Burg反削波");
    if(earCareEnabled(context))sb.append(" · 护耳");
    if(sleepOn)sb.append(SleepMode.softProtect(context)?" · 睡眠柔音":" · 睡眠模式");
    else if(studyOn)sb.append(" · 学习专注");
@@ -578,20 +596,24 @@ public final class UsbExclusive {
   b.append("【B站无损】").append(BiliClient.hasUserSessdata(context)?"已填 SESSDATA（优先直拉 24bit/96kHz Hi-Res FLAC）":"游客模式（多为 128–204k AAC；下方填 SESSDATA 可解锁真无损）").append("\n");
   if(telemetry!=null && !telemetry.isEmpty())b.append("【实时监测】").append(telemetry).append("\n");
   int fdnU=hallFdnMode(context),effFdn=HallFdnEngine.resolveEffectiveMode(fdnU,dsp.convolver);
-  int hm=hrtfMode(context),dm=dynRestoreMode(context),hqm=hqMode(context),htm=hm>HrtfEngine.MODE_OFF?headTrackingMode(context):HeadTracker.MODE_OFF,sp=stemPreset(context);
+  int hm=hrtfMode(context),dm=dynRestoreMode(context),hqm=hqMode(context),htm=hm>HrtfEngine.MODE_OFF?headTrackingMode(context):HeadTracker.MODE_OFF,sp=stemPreset(context),paeM=paeMode(context);
+  EarCalibration earCal=EarCalibration.load(context);
   b.append("【核心引擎】")
    .append("HQ ").append(HqUpsamplerEngine.MODE_SHORT[hqm])
    .append(" · RawDSD ").append(usbRawDsdEnabled(context)?"优先":"关")
    .append(" · AAudio ").append(aaudioExclusive(context)?"MMAP独占":"关")
    .append(" · 4096相位 ").append(phaseLinearMode(context)?"开":"关")
    .append(" · 分轨 ").append(StemMixerEngine.PRESET_SHORT[sp])
+   .append(" · PAE ").append(StemMixerEngine.PAE_SHORT[paeM])
    .append(" · 头追 ").append(HeadTracker.MODE_SHORT[htm]);
   if(hm>HrtfEngine.MODE_OFF && HeadTracker.isActive())b.append(String.format(Locale.US,"(%.0f°)",HeadTracker.currentYawDeg()));
   b.append("\n");
   b.append("【参考架构】")
-   .append("厅堂FDN ").append(effFdn>0?HallFdnEngine.modeLabel(effFdn):(fdnU==HallFdnEngine.MODE_AUTO?"自动待命":"关"))
-   .append(" · HRTF ").append(hm>0?(HrtfEngine.MODE_SHORT[hm]+(hm==HrtfEngine.MODE_CUSTOM_SOFA && SofaHrtf.hasCustom(context)?("["+SofaHrtf.savedName(context)+"]"):("(头围"+hrtfHeadScale(context)+"%/耳廓"+hrtfPinnaDepth(context)+"%)"))):"关")
-   .append(" · 反削波 ").append(DynamicRestorer.MODE_SHORT[dm])
+   .append("Vicanek去压缩 · 动态解掩蔽 ").append(dynamicUnmask(context)?"开":"关")
+   .append(" · 厅堂FDN ").append(effFdn>0?HallFdnEngine.modeLabel(effFdn):(fdnU==HallFdnEngine.MODE_AUTO?"自动待命":"关"))
+   .append(" · HRTF+DVN ").append(hm>0?(HrtfEngine.MODE_SHORT[hm]+(hm==HrtfEngine.MODE_CUSTOM_SOFA && SofaHrtf.hasCustom(context)?("["+SofaHrtf.savedName(context)+"]"):("(头围"+hrtfHeadScale(context)+"%/耳廓"+hrtfPinnaDepth(context)+"%)"))):"关")
+   .append(" · Burg反削波 ").append(DynamicRestorer.MODE_SHORT[dm])
+   .append(" · 耳道HpTF ").append(earCal.isActive()?earCal.summary():"关")
    .append(" · 原生硬解 ").append(nativeLosslessDecode(context)?"开":"关")
    .append(" · DoP ").append(dsdDopEnabled(context)?"开":"关").append("\n");
   b.append("【护耳保护】").append(earCareEnabled(context)?("已开启（3.4k/7.2k 防疲劳 + 防切歌突响 + -2.5dBTP 尖峰护盾 · USB上限 "+earCareCapLabel(earCareMaxUacVol(context))+(earCareRestMinutes(context)>0?" · 连听 "+earCareRestMinutes(context)+" 分钟提醒":"")+"）"):"未开启").append("\n");
