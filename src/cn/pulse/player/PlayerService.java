@@ -120,6 +120,13 @@ public class PlayerService extends MediaBrowserService {
   else update();
  }
  private final BroadcastReceiver noisy=new BroadcastReceiver(){public void onReceive(Context c,Intent i){if(uacOpening || (uacSession!=null && uacSession.healthy()))return;pauseWithReason("耳机/蓝牙断开广播");}};
+ private final BroadcastReceiver volumeReceiver=new BroadcastReceiver(){
+  public void onReceive(Context c,Intent i){
+   if(audio==null || !SleepMode.isActive(PlayerService.this))return;
+   if(uacSession!=null && uacSession.healthy())return;
+   SleepMode.clampSystemVolumeIfNeeded(PlayerService.this,audio);
+  }
+ };
  public void onCreate(){
   super.onCreate();BluetoothInspector.attach(this);BiliClient.loadUserSessdata(this);SharedPreferences favoritePrefs=getSharedPreferences("favorites",0);favorites=new FavoriteStore(new FavoriteStore.Storage(){public String read(){return favoritePrefs.getString("items","[]");}public void write(String data){favoritePrefs.edit().putString("items",data).apply();}});playbackMode=getSharedPreferences("playback",0).getInt("mode",0);removedFromQueue.addAll(favoritePrefs.getStringSet("removedFromQueue",Collections.emptySet()));audio=(AudioManager)getSystemService(AUDIO_SERVICE);
   coverExec.execute(()->{
@@ -128,8 +135,9 @@ public class PlayerService extends MediaBrowserService {
    main.post(this::refreshDsp);
   });
   musicStores();restoreQueue();
-  if(SleepMode.hasPendingSnapshot(this) && !sleepTimerActive()){
-   SleepMode.restoreSnapshotIfPending(this,audio,false);
+  if(SleepMode.hasPendingSnapshot(this) || SleepMode.isActive(this)){
+   SleepMode.restoreSnapshotIfPending(this,audio,true);
+   SleepMode.setActive(this,false);
   }
   if(UsbExclusive.smartAutoTune(this) && current()!=null){
    smartDecision=SmartAutoTuner.resolveInitial(this,current().url,current().title,current().artist);
@@ -170,6 +178,8 @@ public class PlayerService extends MediaBrowserService {
   setSessionToken(session.getSessionToken());
   IntentFilter f=new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
   if(Build.VERSION.SDK_INT>=33)registerReceiver(noisy,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(noisy,f);
+  IntentFilter vf=new IntentFilter("android.media.VOLUME_CHANGED_ACTION");
+  if(Build.VERSION.SDK_INT>=33)registerReceiver(volumeReceiver,vf,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(volumeReceiver,vf);
   IntentFilter uf=new IntentFilter(UsbDacDriver.ACTION_USB_PERMISSION);
   uf.addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED);
   uf.addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED);
@@ -242,7 +252,7 @@ public class PlayerService extends MediaBrowserService {
   if(count>0){invalidateNext();persistRemoved();persistQueue();update();}
   return count;
  }
- public void play(int n){ambientTrack=null;consecutiveLoadErrors=0;autoRecoverCount=0;load(n,0);}
+ public void play(int n){if(n<0 || n>=tracks.size())return;ambientTrack=null;consecutiveLoadErrors=0;autoRecoverCount=0;load(n,0);}
  private void loadAmbientTrack(Track amb){
   if(amb==null || !SleepMode.isAmbientSource(amb.url))return;
   clearPrePicked();resetPlayer();
@@ -269,10 +279,17 @@ public class PlayerService extends MediaBrowserService {
      }
      if(player instanceof HiResPlayer && ((HiResPlayer)player).consumeAaudioRouteLost()){
       syncProfileForCurrentOutput();
+      if(audio!=null)BluetoothInspector.refresh();
+      long nowMs=SystemClock.elapsedRealtime();
+      if(nowMs-aaRouteWindowMs>6000L){aaRouteWindowMs=nowMs;aaRouteRebuildCount=0;}
+      if(++aaRouteRebuildCount>=3)HiResPlayer.disableAaudioForSession();
       boolean cont=playWhenReady;Track keep=ambientTrack;resetPlayer();ambientTrack=keep;
       if(cont && keep!=null){
+       loading=true;playWhenReady=true;
+       status="音频输出已切换，正在无缝衔接声景…";
+       ensureForeground();update();
        final int rg=generation;
-       main.postDelayed(()->{if(rg==generation && ambientTrack!=null)loadAmbientTrack(ambientTrack);},80L);
+       main.postDelayed(()->{if(rg==generation && playWhenReady && ambientTrack!=null)loadAmbientTrack(ambientTrack);},80L);
       }else{status="音频输出已切换，点播放继续";update();}
       return;
      }
@@ -539,7 +556,7 @@ public class PlayerService extends MediaBrowserService {
     refreshDsp();
     return;
    }
-   if(UsbExclusive.smartAutoTune(this) && current()!=null){
+   if(UsbExclusive.smartAutoTune(this) && current()!=null && ambientTrack==null){
     HiFiDsp.setAbBypass(false);
     SmartAutoTuner.saveUserOverride(this,current().url,mode);
     smartDecision=new SmartAutoTuner.Decision(mode,"已锁定本首手动调音",true,true);
@@ -552,11 +569,11 @@ public class PlayerService extends MediaBrowserService {
   }
   public void resetTrackAutoTune(){
    Track cur=current();
-   if(cur!=null)SmartAutoTuner.clearUserOverride(this,cur.url);
+   if(cur!=null && ambientTrack==null)SmartAutoTuner.clearUserOverride(this,cur.url);
    applySmartAutoTuneForCurrentTrack();
   }
   private void onAutoTuneResult(int ticket,String trackUrl,SmartAutoTuner.Decision d){
-   if(ticket!=generation || d==null || trackUrl==null || !UsbExclusive.smartAutoTune(this))return;
+   if(ticket!=generation || d==null || trackUrl==null || !UsbExclusive.smartAutoTune(this) || SleepMode.isActive(this))return;
    Track cur=current();
    if(cur==null || !trackUrl.equals(cur.url))return;
    if(smartDecision!=null && smartDecision.userLocked)return;
@@ -683,7 +700,7 @@ public class PlayerService extends MediaBrowserService {
        boolean isDsd=!isAmb && spec.codec!=null && spec.codec.startsWith("DSD");
        HiFiDsp.Config curCfg=resolveEffectiveDspConfig();
        HiFiDsp.AdvParams curAdv=UsbExclusive.loadAdvParams(this);
-       boolean wantBp=!isAmb && !UsbExclusive.earCareEnabled(this) && (HiFiDsp.isAbBypass() || (curCfg.isBitPerfectBypass() && !curAdv.hasActiveProcess(curCfg.convolver)));
+       boolean wantBp=!isAmb && !UsbExclusive.earCareEnabled(this) && !SleepMode.isActive(this) && currentSleepGain>=0.999f && (HiFiDsp.isAbBypass() || (curCfg.isBitPerfectBypass() && !curAdv.hasActiveProcess(curCfg.convolver)));
        boolean preferRawDsd=UsbExclusive.usbRawDsdEnabled(this);
        boolean tryNativeDsd=isDsd && wantBp && (UsbExclusive.dsdDopEnabled(this) || preferRawDsd);
        int hqMode=isAmb?HqUpsamplerEngine.MODE_OFF:UsbExclusive.hqMode(this);
@@ -1117,35 +1134,57 @@ public class PlayerService extends MediaBrowserService {
  };
  private volatile String preProbedUrl="";
  private volatile UsbExclusive.SourceSpec preProbedSpec=UsbExclusive.SourceSpec.UNKNOWN;
- private long sleepDeadlineElapsed,sleepTotalMs;private boolean stopAfterCurrent;private float currentSleepGain=1f;private String lastSleepSummary="";
+ private long sleepDeadlineElapsed,sleepTotalMs;private boolean stopAfterCurrent;private float currentSleepGain=1f;private String lastSleepNotifKey="";
+ private void applyRestoredUacVolume(int percent){
+  int cap=SleepMode.effectiveUacCap(this);
+  int clamped=Math.max(0,Math.min(cap,percent));
+  UsbExclusive.setUacVolume(this,clamped);
+  boolean ultra=UsbExclusive.uacUltraFineVol(this);
+  if(uacVolumeProvider!=null)uacVolumeProvider.setCurrentVolume(ultra?clamped:(clamped+1)/2);
+  if(player instanceof HiResPlayer)((HiResPlayer)player).setListeningVolume(clamped/100f);
+  UsbDacDriver.Session uac=uacSession;
+  if(player instanceof HiResPlayer && ((HiResPlayer)player).isDopActive() && (uac==null || !uac.hardwareVolumeActive()) && clamped<100){
+   outputModeChanged();
+   return;
+  }
+  applyCurrentUacVolume(clamped);
+ }
  private final Runnable sleepTick=new Runnable(){
   public void run(){
    if(sleepDeadlineElapsed<=0)return;
    long rem=sleepDeadlineElapsed-SystemClock.elapsedRealtime();
    boolean sleepOn=SleepMode.isActive(PlayerService.this);
    if(rem<=0){
-    sleepDeadlineElapsed=0;sleepTotalMs=0;stopAfterCurrent=false;lastSleepSummary="";
+    sleepDeadlineElapsed=0;sleepTotalMs=0;stopAfterCurrent=false;lastSleepNotifKey="";
     applySleepGain(0f);
     pauseWithReason(sleepOn?"睡眠模式定时结束":"助眠定时结束");
-    if(ambientTrack!=null){ambientTrack=null;resetPlayer();}
-    else parkPlayer(position());
+    if(ambientTrack!=null){
+     ambientTrack=null;
+     resetPlayer();
+     Track q=current();
+     if(q!=null){savedDuration=Math.max(0,q.expectedMs);reloadLyrics();reloadCover();}
+    }else parkPlayer(position());
     closeUacSession(true);
     if(sleepOn){
-     int restoredUac=SleepMode.restoreSnapshotIfPending(PlayerService.this,audio,false);
-     if(restoredUac>=0)applyCurrentUacVolume(restoredUac);
+     int restoredUac=SleepMode.restoreSnapshotIfPending(PlayerService.this,audio,true);
+     if(restoredUac>=0)applyRestoredUacVolume(restoredUac);
     }
-    applySleepGain(1f);
+    if(player==null)currentSleepGain=1f;
+    if(stats!=null)stats.flush();
+    maybeSyncDirtyStats();
     status=sleepOn?"睡眠定时已到，已淡出停播并还原白天设置":"助眠定时已到，已温柔渐弱暂停";
     refreshDsp();
     return;
    }
+   if(sleepOn && (uacSession==null || !uacSession.healthy()))SleepMode.clampSystemVolumeIfNeeded(PlayerService.this,audio);
    long fadeMs=(sleepOn && sleepTotalMs>180_000L)?120_000L:30_000L;
    if(rem<=fadeMs){
     double r=Math.max(0.0,Math.min(1.0,rem/(double)fadeMs));
     applySleepGain((float)Math.pow(r,sleepOn?2.2:2.0));
    }else if(currentSleepGain<0.999f)applySleepGain(1f);
-   String curSum=sleepTimerSummary();
-   if(!curSum.equals(lastSleepSummary)){lastSleepSummary=curSum;update();}
+   String notifKey=((rem+59999L)/60000L)+"|"+(rem<=fadeMs);
+   if(!notifKey.equals(lastSleepNotifKey)){lastSleepNotifKey=notifKey;update();}
+   else if(!listeners.isEmpty())notifyUiListeners();
    main.postDelayed(this,rem<=fadeMs+5000L?200L:1000L);
   }
  };
@@ -1155,25 +1194,39 @@ public class PlayerService extends MediaBrowserService {
   else if(ready && player!=null)player.volume(currentSleepGain);
  }
  public void startSleepTimer(int minutes,boolean afterTrack){
+  if(ambientTrack!=null && afterTrack)afterTrack=false;
   main.removeCallbacks(sleepTick);applySleepGain(1f);
   stopAfterCurrent=afterTrack;
   if(afterTrack)clearPlayerGapless();
-  sleepTotalMs=(!afterTrack && minutes>0)?minutes*60000L:0L;
+  int effMin=minutes>0?minutes:SleepMode.defaultMinutes(this);
+  sleepTotalMs=(!afterTrack && effMin>0)?effMin*60000L:0L;
   sleepDeadlineElapsed=sleepTotalMs>0?SystemClock.elapsedRealtime()+sleepTotalMs:0L;
-  lastSleepSummary=sleepTimerSummary();
+  lastSleepNotifKey="";
   if(sleepDeadlineElapsed>0)main.postDelayed(sleepTick,200L);
   update();
  }
  public void cancelSleepTimer(){
   if(SleepMode.isActive(this)){stopSleepMode(true);return;}
-  main.removeCallbacks(sleepTick);sleepDeadlineElapsed=0;sleepTotalMs=0;stopAfterCurrent=false;lastSleepSummary="";applySleepGain(1f);update();
+  main.removeCallbacks(sleepTick);sleepDeadlineElapsed=0;sleepTotalMs=0;stopAfterCurrent=false;lastSleepNotifKey="";applySleepGain(1f);update();
  }
  public boolean sleepModeActive(){return SleepMode.isActive(this);}
+ public boolean sleepStopAfterCurrent(){return stopAfterCurrent;}
  public boolean studyModeActive(){return StudyMode.isActive(this);}
  public void startSleepMode(int minutes,boolean afterTrack){
+  sampleListening();
+  HiFiDsp.setAbBypass(false);
   StudyMode.setActive(this,false);
   SleepMode.saveSnapshotIfNeeded(this,audio);
   SleepMode.setActive(this,true);
+  if(ambientTrack!=null){
+   int sat=SleepMode.ambientType(this);
+   if(SleepMode.URL_SSN.equals(ambientTrack.url) || sat<=SleepAmbientEngine.OFF){
+    ambientTrack=null;resetPlayer();
+    Track q=current();
+    if(q!=null){savedDuration=Math.max(0,q.expectedMs);reloadLyrics();reloadCover();}
+   }
+  }
+  if(ambientTrack!=null && afterTrack)afterTrack=false;
   int cap=SleepMode.effectiveUacCap(this);
   if(UsbExclusive.uacVolume(this)>cap)setUacVolume(cap);
   if(uacSession==null || !uacSession.healthy())SleepMode.clampSystemVolumeIfNeeded(this,audio);
@@ -1189,16 +1242,16 @@ public class PlayerService extends MediaBrowserService {
    sleepDeadlineElapsed=SystemClock.elapsedRealtime()+sleepTotalMs;
    main.postDelayed(sleepTick,200L);
   }
-  lastSleepSummary=sleepTimerSummary();
+  lastSleepNotifKey="";
   refreshDsp();
  }
  public void stopSleepMode(boolean restoreAudio){
   main.removeCallbacks(sleepTick);
-  sleepDeadlineElapsed=0L;sleepTotalMs=0L;stopAfterCurrent=false;lastSleepSummary="";
+  sleepDeadlineElapsed=0L;sleepTotalMs=0L;stopAfterCurrent=false;lastSleepNotifKey="";
   applySleepGain(1f);
   SleepMode.setActive(this,false);
-  int restoredUac=SleepMode.restoreSnapshotIfPending(this,audio,false);
-  if(restoreAudio && restoredUac>=0)setUacVolume(restoredUac);
+  int restoredUac=SleepMode.restoreSnapshotIfPending(this,audio,restoreAudio);
+  if(restoreAudio && restoredUac>=0)applyRestoredUacVolume(restoredUac);
   if(ambientTrack!=null)exitAmbientTrack();
   else refreshDsp();
  }
@@ -1211,17 +1264,25 @@ public class PlayerService extends MediaBrowserService {
     int sat=SleepMode.ambientType(this);
     if(sat<=SleepAmbientEngine.OFF){exitAmbientTrack();return;}
     String wantUrl=SleepMode.urlForAmbientType(sat);
-    if(!wantUrl.equals(ambientTrack.url)){loadAmbientTrack(SleepMode.ambientTrackForType(sat));return;}
+    if(!wantUrl.equals(ambientTrack.url)){
+     Track nextAmb=SleepMode.ambientTrackForType(sat);
+     if(playWhenReady)loadAmbientTrack(nextAmb);
+     else{ambientTrack=nextAmb;resetPlayer();status="已切换声景，点播放继续";update();}
+     return;
+    }
    }
   }
   refreshDsp();
  }
  public void startStudyMode(){
+  sampleListening();
+  HiFiDsp.setAbBypass(false);
   if(SleepMode.isActive(this) || sleepTimerActive())stopSleepMode(true);
   StudyMode.setActive(this,true);
   refreshDsp();
  }
  public void stopStudyMode(){
+  sampleListening();
   StudyMode.setActive(this,false);
   if(ambientTrack!=null)exitAmbientTrack();
   else refreshDsp();
@@ -1231,7 +1292,12 @@ public class PlayerService extends MediaBrowserService {
    int st=StudyMode.ambientType(this);
    if(st<=SleepAmbientEngine.OFF){exitAmbientTrack();return;}
    String wantUrl=SleepMode.urlForAmbientType(st);
-   if(!wantUrl.equals(ambientTrack.url)){loadAmbientTrack(SleepMode.ambientTrackForType(st));return;}
+   if(!wantUrl.equals(ambientTrack.url)){
+    Track nextAmb=SleepMode.ambientTrackForType(st);
+    if(playWhenReady)loadAmbientTrack(nextAmb);
+    else{ambientTrack=nextAmb;resetPlayer();status="已切换声景，点播放继续";update();}
+    return;
+   }
   }
   refreshDsp();
  }
@@ -1239,7 +1305,9 @@ public class PlayerService extends MediaBrowserService {
   if(ambType<=SleepAmbientEngine.OFF){exitAmbientTrack();return;}
   if(forSleep){
    SleepMode.setAmbientType(this,ambType);
-   if(!SleepMode.isActive(this) || !sleepTimerActive())startSleepMode(SleepMode.defaultMinutes(this),false);
+   if(!SleepMode.isActive(this) || sleepDeadlineElapsed<=0L || stopAfterCurrent){
+    startSleepMode(SleepMode.defaultMinutes(this),false);
+   }
   }else{
    StudyMode.setAmbientType(this,ambType);
    if(!StudyMode.isActive(this))startStudyMode();
@@ -1302,7 +1370,7 @@ public class PlayerService extends MediaBrowserService {
    HiResPlayer hp=(HiResPlayer)player;
    boolean isDsd=sourceSpec!=null && sourceSpec.codec!=null && sourceSpec.codec.startsWith("DSD");
    if(isDsd && uacOn){
-    boolean wantBp=!UsbExclusive.earCareEnabled(this) && (HiFiDsp.isAbBypass() || (cfg.isBitPerfectBypass() && !advOn));
+    boolean wantBp=!UsbExclusive.earCareEnabled(this) && !SleepMode.isActive(this) && currentSleepGain>=0.999f && (HiFiDsp.isAbBypass() || (cfg.isBitPerfectBypass() && !advOn));
     boolean wantDop=(UsbExclusive.dsdDopEnabled(this) || UsbExclusive.usbRawDsdEnabled(this)) && wantBp && (uacSession.hardwareVolumeActive() || UsbExclusive.uacVolume(this)==100);
     if(hp.isDopActive()!=wantDop && current()!=null && (ready || loading)){outputModeChanged();return;}
    }
@@ -1470,13 +1538,21 @@ public class PlayerService extends MediaBrowserService {
  public UsbExclusive.SourceSpec sourceSpec(){return sourceSpec;}
  public String displayStatus(){
   if(!"正在播放".equals(status))return status;
-  String badge=sourceSpec==null?"":sourceSpec.badge();
   UsbDacDriver.Session uac=uacSession;
   boolean uacOn=uac!=null && uac.healthy();
   boolean btOn=audio!=null && !uacOn && UsbExclusive.hasBluetoothOutput(audio) && UsbExclusive.btEnhance(this);
   boolean spkSafe=audio!=null && !uacOn && !UsbExclusive.hasExternalOutput(audio);
   boolean dopOn=(player instanceof HiResPlayer) && ((HiResPlayer)player).isDopActive();
   String mode=dopOn?"DSD DoP直通":(uacOn?("USB 硬件独占 "+UsbExclusive.rateName(uac.sampleRate)+"/"+uac.profile.bitResolution+"bit"):(usbBitPerfectActive?"USB 独占":(btOn?"蓝牙音质增强":(player instanceof HiResPlayer?"Hi-Res 浮点":""))));
+  if(ambientTrack!=null){
+   StringBuilder b=new StringBuilder("正在播放 · 纯声景实时合成");
+   if(!mode.isEmpty())b.append(" · ").append(mode);
+   if(SleepMode.isActive(this))b.append(" · 睡眠");
+   else if(StudyMode.isActive(this))b.append(" · 学习");
+   if(sleepDeadlineElapsed>0){long m=Math.max(1L,(sleepDeadlineElapsed-SystemClock.elapsedRealtime()+59999L)/60000L);b.append(" · ").append(m).append("分");}
+   return b.toString();
+  }
+  String badge=sourceSpec==null?"":sourceSpec.badge();
   HiFiDsp.Config dspCfg=resolveEffectiveDspConfig();
   SmartAutoTuner.Decision sd=smartAutoDecision();
   String dspTag=spkSafe?"外放保护":((sd!=null && !HiFiDsp.isAbBypass())?((sd.userLocked?"已锁·":"智选·")+HiFiDsp.MASTER_MODE_NAMES[sd.mode]):dspCfg.shortTag());
@@ -1579,7 +1655,7 @@ public class PlayerService extends MediaBrowserService {
  void audioFocusChanged(int change){
   boolean uacActive=uacSession!=null && uacSession.healthy();
   if(change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK){
-   if(ready && !uacActive && !UsbExclusive.pureFocus(this) && !(audio!=null && UsbExclusive.ignoreFocusLoss(this)))player.volume(.2f);
+   if(ready && !uacActive && !UsbExclusive.pureFocus(this) && !(audio!=null && UsbExclusive.ignoreFocusLoss(this)))player.volume(player instanceof HiResPlayer?.2f:Math.min(.2f,currentSleepGain));
   }else if(change==AudioManager.AUDIOFOCUS_LOSS || change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT){
    boolean resist=audio!=null && (UsbExclusive.ignoreFocusLoss(this) || (uacActive && UsbExclusive.pureFocus(this)));
    if(resist){
@@ -1592,7 +1668,7 @@ public class PlayerService extends MediaBrowserService {
    pauseWithReason(change==AudioManager.AUDIOFOCUS_LOSS_TRANSIENT?"其他应用短暂占用音频焦点":"其他应用抢占音频焦点");
    resumeFocus=again;
   }else if(change==AudioManager.AUDIOFOCUS_GAIN){
-   if(ready)player.volume(1);
+   if(ready)player.volume(player instanceof HiResPlayer?1f:currentSleepGain);
    if(resumeFocus){resumeFocus=false;resume();}
   }
  }
@@ -1637,15 +1713,33 @@ public class PlayerService extends MediaBrowserService {
   tracks.addAll(restored);int remembered=prefs.getInt("queueIndex",-1);
   if(remembered>=0 && remembered<tracks.size() && tracks.get(remembered).url.equals(prefs.getString("queueSource",""))){index=remembered;savedDuration=Math.max(0,prefs.getInt("queueDuration",current().expectedMs));savedPosition=clampPosition(prefs.getInt("queuePosition",0));status="已恢复上次播放，点播放继续";reloadLyrics();reloadCover();}
  }
+ private long statsDirtySinceSyncMs=0L;
+ private void maybeSyncDirtyStats(){
+  if(statsDirtySinceSyncMs>=60_000L){
+   statsDirtySinceSyncMs=0L;
+   scheduleCloudSync();
+  }
+ }
  private ListeningSession newListeningSession(ListeningHistory h){
-  return new ListeningSession(h,(deltaMs,wallMs)->{if(stats!=null)stats.record(deltaMs,wallMs,StudyMode.isActive(PlayerService.this));});
+  return new ListeningSession(h,(deltaMs,wallMs)->{
+   if(stats!=null){
+    stats.record(deltaMs,wallMs,StudyMode.isActive(PlayerService.this));
+    statsDirtySinceSyncMs+=deltaMs;
+   }
+  });
  }
  private void musicStores(){
   SharedPreferences p=getSharedPreferences("library",0);
   if(playlists==null)playlists=new PlaylistStore(new PlaylistStore.Storage(){public String read(){return p.getString("playlists","[]");}public void write(String s){p.edit().putString("playlists",s).apply();}});
   if(history==null){history=new ListeningHistory(new ListeningHistory.Storage(){public String read(){return p.getString("history","[]");}public void write(String s){p.edit().putString("history",s).apply();}});}
   if(stats==null){
-   stats=new ListeningStats(new ListeningStats.Storage(){public String read(){return p.getString("listening_stats","");}public void write(String s){p.edit().putString("listening_stats",s).apply();}});
+   SharedPreferences sp=getSharedPreferences("listening_stats",0);
+   if(!sp.contains("data") && p.contains("listening_stats")){
+    String legacy=p.getString("listening_stats","");
+    if(legacy!=null && !legacy.isEmpty())sp.edit().putString("data",legacy).apply();
+    p.edit().remove("listening_stats").apply();
+   }
+   stats=new ListeningStats(new ListeningStats.Storage(){public String read(){return sp.getString("data","");}public void write(String s){sp.edit().putString("data",s).apply();}});
    stats.migrateBaselineIfNeeded(history.totalMillis());
   }
   if(listening==null)listening=newListeningSession(history);
@@ -1710,7 +1804,7 @@ public class PlayerService extends MediaBrowserService {
  public void syncCloudAccount(SyncCallback cb){
   if(!CloudAccount.isLoggedIn(this)){if(cb!=null)cb.done(false,"请先登录云同步账号");return;}
   if(cloudSyncing){if(cb!=null)cb.done(false,"正在同步中，请稍候");return;}
-  cloudSyncing=true;musicStores();sampleListening();
+  cloudSyncing=true;musicStores();sampleListening();stats.flush();
   final String user=CloudAccount.username(this),pass=CloudAccount.password(this);
   final String davUrl=CloudAccount.webdavUrl(this),davUser=CloudAccount.webdavUser(this),davPass=CloudAccount.webdavPass(this);
   final CloudAccount.Snapshot snap=new CloudAccount.Snapshot(favorites.oldestFirst(),CloudAccount.loadFavOps(this),playlists.list(),CloudAccount.loadPlaylistDeleted(this),CloudAccount.loadPlaylistTrackOps(this),playbackMode,VisualSettings.load(this),stats.snapshot());
@@ -1725,6 +1819,7 @@ public class PlayerService extends MediaBrowserService {
       favorites.replaceAll(finalSnap.favoritesOldestFirst);
       playlists.replaceAll(finalSnap.playlists);
       if(finalSnap.listeningStats!=null)stats.merge(finalSnap.listeningStats);
+      statsDirtySinceSyncMs=0L;
       String summary=finalSnap.favoritesOldestFirst.size()+" 首喜欢 · "+finalSnap.playlists.size()+" 个歌单";
       CloudAccount.saveSyncState(this,finalSnap.favOps,finalSnap.playlistDeleted,finalSnap.playlistTrackOps,System.currentTimeMillis(),summary);
       lastAutoSyncElapsed=SystemClock.elapsedRealtime();
@@ -1767,7 +1862,7 @@ public class PlayerService extends MediaBrowserService {
   boolean continuing=playWhenReady;QueueEdits.Removal removal=QueueEdits.remove(tracks,index,target);if(removal==null)return false;
   clearPrePicked();clearPlayerGapless();preProbedKey="";
   removedFromQueue.add(removal.track.url);persistRemoved();index=removal.nextIndex;
-  if(removal.currentRemoved || tracks.isEmpty()){
+  if(ambientTrack==null && (removal.currentRemoved || tracks.isEmpty())){
    resetPlayer();if(current()!=null)savedDuration=current().expectedMs;
    if(tracks.isEmpty()){status="播放列表已清空";stopPlaybackService();}
    else if(continuing)play(index);else status="已移出歌曲，点播放继续";
@@ -1778,7 +1873,19 @@ public class PlayerService extends MediaBrowserService {
   QueueEdits.Movement result=QueueEdits.move(tracks,index,source,anchor,after);if(result==null)return false;
   index=result.currentIndex;if(result.changed){clearPrePicked();clearPlayerGapless();preProbedKey="";persistQueue();}return true;
  }
- public int[] restoreLibrary(LibraryBackup.Data data){musicStores();try{playlists.merge(data.playlists);history.merge(data.history);}catch(Exception e){throw new IllegalArgumentException("歌单或播放记录合并失败："+e.getMessage());}if(data.listeningStats!=null)stats.merge(data.listeningStats);int queued=LibraryBackup.mergeQueue(tracks,data.queue),liked=favorites.merge(data.favorites);playbackMode=data.mode;invalidateNext();getSharedPreferences("playback",0).edit().putInt("mode",playbackMode).apply();if(data.visuals!=null)data.visuals.save(this);persistQueue();update();return new int[]{queued,liked};}
+ public int[] restoreLibrary(LibraryBackup.Data data){
+  musicStores();
+  try{playlists.merge(data.playlists);history.merge(data.history);}catch(Exception e){throw new IllegalArgumentException("歌单或播放记录合并失败："+e.getMessage());}
+  if(data.listeningStats!=null)stats.merge(data.listeningStats);
+  else if(history.totalMillis()>0)stats.ensureLegacyFloor(history.totalMillis());
+  stats.flush();
+  int queued=LibraryBackup.mergeQueue(tracks,data.queue),liked=favorites.merge(data.favorites);
+  playbackMode=data.mode;invalidateNext();
+  getSharedPreferences("playback",0).edit().putInt("mode",playbackMode).apply();
+  if(data.visuals!=null)data.visuals.save(this);
+  persistQueue();scheduleCloudSync();update();
+  return new int[]{queued,liked};
+ }
  public int playbackMode(){return playbackMode;}
  public void cyclePlaybackMode(){playbackMode=PlaybackOrder.nextMode(playbackMode);clearPrePicked();clearPlayerGapless();preProbedKey="";getSharedPreferences("playback",0).edit().putInt("mode",playbackMode).apply();update();}
  public void setPlaybackMode(int mode){
@@ -1805,13 +1912,15 @@ public class PlayerService extends MediaBrowserService {
   if(listening!=null)listening.end(SystemClock.elapsedRealtime(),System.currentTimeMillis());
   if(stopAfterCurrent){
    boolean sleepOn=SleepMode.isActive(this);
-   stopAfterCurrent=false;sleepTotalMs=0L;applySleepGain(1f);
+   stopAfterCurrent=false;sleepTotalMs=0L;lastSleepNotifKey="";applySleepGain(1f);
    pauseWithReason(sleepOn?"睡眠模式：播完本首停止":"助眠定时：播完本首停止");
    parkPlayer(0);closeUacSession(true);
    if(sleepOn){
-    int restoredUac=SleepMode.restoreSnapshotIfPending(this,audio,false);
-    if(restoredUac>=0)applyCurrentUacVolume(restoredUac);
+    int restoredUac=SleepMode.restoreSnapshotIfPending(this,audio,true);
+    if(restoredUac>=0)applyRestoredUacVolume(restoredUac);
    }
+   if(stats!=null)stats.flush();
+   maybeSyncDirtyStats();
    status=sleepOn?"睡眠模式：播完本首已停播并还原设置":"助眠定时：播完本首已自动停止";
    refreshDsp();return;
   }
@@ -1835,27 +1944,27 @@ public class PlayerService extends MediaBrowserService {
   String reason=pendingPauseReason;pendingPauseReason="";
   if(audio!=null)recordPause(reason.isEmpty()?"手动暂停":reason);
   stablePlaySinceElapsed=0L;
-  playWhenReady=false;resumeFocus=false;if(!ready && loading && player==null)loading=false;if(playing())player.pause();status="已暂停";savePlayback();update();
+  playWhenReady=false;resumeFocus=false;if(!ready && loading && player==null)loading=false;if(playing())player.pause();status="已暂停";savePlayback();if(stats!=null)stats.flush();maybeSyncDirtyStats();update();
  }
- public void next(int step){ambientTrack=null;int n=PlaybackOrder.choose(tracks.size(),index,playbackMode,step,false,selectionRandom);if(n>=0)play(n);}
+ public void next(int step){int n=PlaybackOrder.choose(tracks.size(),index,playbackMode,step,false,selectionRandom);if(n>=0){ambientTrack=null;play(n);}}
  private int clampPosition(int p){int length=duration();return Math.max(0,length>0?Math.min(p,length):p);}
  private void issueSeek(){seeking=true;seekTarget=savedPosition;player.seek(seekTarget);}
  public void seek(int p){
   if(current()==null || ambientTrack!=null)return;savedPosition=clampPosition(p);if(ready && !seeking)issueSeek();savePlayback();update();
  }
- private void notificationFavorite(String source){Track track=current();if(track==null || source==null || !track.url.equals(source)){update();return;}if(!canFavorite(track)){android.widget.Toast.makeText(this,"歌曲载入后可喜欢",android.widget.Toast.LENGTH_SHORT).show();return;}if(!isFavorite(track) && duplicateFavorite(track)!=null){android.widget.Toast.makeText(this,"已有相似收藏，可在我的喜欢中检查重复",android.widget.Toast.LENGTH_LONG).show();return;}boolean added=toggleFavorite(track);android.widget.Toast.makeText(this,added?"已加入我的喜欢":"已取消喜欢",android.widget.Toast.LENGTH_SHORT).show();}
+ private void notificationFavorite(String source){Track track=current();if(track==null || source==null || !track.url.equals(source)){update();return;}if(!canFavorite(track)){android.widget.Toast.makeText(this,SleepMode.isAmbientSource(track.url)?"纯声景无需收藏":"歌曲载入后可喜欢",android.widget.Toast.LENGTH_SHORT).show();return;}if(!isFavorite(track) && duplicateFavorite(track)!=null){android.widget.Toast.makeText(this,"已有相似收藏，可在我的喜欢中检查重复",android.widget.Toast.LENGTH_LONG).show();return;}boolean added=toggleFavorite(track);android.widget.Toast.makeText(this,added?"已加入我的喜欢":"已取消喜欢",android.widget.Toast.LENGTH_SHORT).show();}
  private PendingIntent favoriteAction(){Track track=current();String source=track==null?"":track.url;Intent intent=new Intent(this,PlayerService.class).setAction("favorite").setData(Uri.parse("gmusic://favorite/"+Uri.encode(source))).putExtra("source",source);return PendingIntent.getService(this,4,intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);}
  private PendingIntent action(String a,int code){return PendingIntent.getService(this,code,new Intent(this,PlayerService.class).setAction(a),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);}
  private Notification notification(){
-  Track t=current();String shown=displayStatus();
+  Track t=current();String shown=displayStatus();boolean isAmb=(ambientTrack!=null);
   Notification.Builder nb=new Notification.Builder(this,"music").setSmallIcon(R.drawable.icon).setContentTitle(t==null?"G music":t.title).setContentText(t==null?shown:t.artist+" · "+shown)
    .setCategory(Notification.CATEGORY_TRANSPORT)
    .setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE))
    .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous,"上一首",action("prev",1)).build())
    .addAction(new Notification.Action.Builder(playWhenReady?android.R.drawable.ic_media_pause:android.R.drawable.ic_media_play,playWhenReady?"暂停":"播放",action("toggle",2)).build())
-   .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next,"下一首",action("next",3)).build())
-   .addAction(new Notification.Action.Builder(isFavorite(t)?R.drawable.heart_filled:R.drawable.heart_outline,isFavorite(t)?"取消喜欢":"喜欢",favoriteAction()).build())
-   .addAction(new Notification.Action.Builder(PlaybackControls.modeIcon(playbackMode),PlaybackOrder.label(playbackMode),action("playback_mode",5)).build())
+   .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next,"下一首",action("next",3)).build());
+  if(!isAmb)nb.addAction(new Notification.Action.Builder(isFavorite(t)?R.drawable.heart_filled:R.drawable.heart_outline,isFavorite(t)?"取消喜欢":"喜欢",favoriteAction()).build());
+  nb.addAction(new Notification.Action.Builder(PlaybackControls.modeIcon(playbackMode),PlaybackOrder.label(playbackMode),action("playback_mode",5)).build())
    .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0,1,2)).setOngoing(playWhenReady).setVisibility(Notification.VISIBILITY_PUBLIC);
   if(Build.VERSION.SDK_INT>=31)nb.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
   CoverArt.Result cov=currentCover;
@@ -2084,19 +2193,28 @@ public class PlayerService extends MediaBrowserService {
   }else{
    lastMetaKey="";lastVivoLrcSig="";
   }
+  boolean isAmb=(ambientTrack!=null);
   long actions=PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE
    |PlaybackState.ACTION_STOP|PlaybackState.ACTION_SKIP_TO_NEXT|PlaybackState.ACTION_SKIP_TO_PREVIOUS
-   |PlaybackState.ACTION_SEEK_TO|PlaybackState.ACTION_PLAY_FROM_MEDIA_ID
-   |PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM|PlaybackState.ACTION_SET_RATING;
+   |PlaybackState.ACTION_PLAY_FROM_MEDIA_ID|PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
+   |(isAmb?0L:(PlaybackState.ACTION_SEEK_TO|PlaybackState.ACTION_SET_RATING));
   int pbState=playWhenReady && (loading || seeking)?PlaybackState.STATE_BUFFERING:playing()?PlaybackState.STATE_PLAYING:PlaybackState.STATE_PAUSED;
   PlaybackState.Builder state=new PlaybackState.Builder()
    .setActions(actions)
-   .setState(pbState,position(),playing()?1f:0f,SystemClock.elapsedRealtime())
-   .setActiveQueueItemId(index>=0 && index<tracks.size()?index:MediaSession.QueueItem.UNKNOWN_ID);
+   .setState(pbState,isAmb?0:position(),playing()?1f:0f,SystemClock.elapsedRealtime())
+   .setActiveQueueItemId(!isAmb && index>=0 && index<tracks.size()?index:MediaSession.QueueItem.UNKNOWN_ID);
   PlaybackControls.addCustomActions(state,canFavorite(t)?t.url:null,isFavorite(t),playbackMode);
   session.setPlaybackState(state.build());
   if(foreground)((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(1,notification());
  }
- public void onTaskRemoved(Intent root){savePlayback();super.onTaskRemoved(root);}
- public void onDestroy(){savePlayback();headTracker.stop();BluetoothInspector.detach();main.removeCallbacks(checkpoint);main.removeCallbacks(sleepTick);main.removeCallbacks(debouncedCloudSync);listeners.clear();analysisOwners.clear();releaseAnalysis();closeWarmedHttp();if(floatingLyrics!=null)floatingLyrics.detach();generation++;resolver.shutdownNow();lyricsExec.shutdownNow();coverExec.shutdownNow();cloudExec.shutdownNow();uacVolExec.shutdownNow();closeUacSession(true);releasePowerLocks();if(audio!=null){audio.unregisterAudioDeviceCallback(usbDeviceCallback);UsbExclusive.clear(audio);audio.abandonAudioFocusRequest(focus);}try{unregisterReceiver(usbReceiver);}catch(Exception ignored){}unregisterReceiver(noisy);if(player!=null)player.release();session.release();super.onDestroy();}
+ public void onTaskRemoved(Intent root){savePlayback();if(stats!=null)stats.flush();super.onTaskRemoved(root);}
+ public void onDestroy(){
+  savePlayback();
+  if(stats!=null)stats.flush();
+  if(SleepMode.hasPendingSnapshot(this) || SleepMode.isActive(this)){
+   SleepMode.restoreSnapshotIfPending(this,audio,true);
+   SleepMode.setActive(this,false);
+  }
+  headTracker.stop();BluetoothInspector.detach();main.removeCallbacks(checkpoint);main.removeCallbacks(sleepTick);main.removeCallbacks(debouncedCloudSync);listeners.clear();analysisOwners.clear();releaseAnalysis();closeWarmedHttp();if(floatingLyrics!=null)floatingLyrics.detach();generation++;resolver.shutdownNow();lyricsExec.shutdownNow();coverExec.shutdownNow();cloudExec.shutdownNow();uacVolExec.shutdownNow();closeUacSession(true);releasePowerLocks();if(audio!=null){audio.unregisterAudioDeviceCallback(usbDeviceCallback);UsbExclusive.clear(audio);audio.abandonAudioFocusRequest(focus);}try{unregisterReceiver(usbReceiver);}catch(Exception ignored){}try{unregisterReceiver(volumeReceiver);}catch(Exception ignored){}try{unregisterReceiver(noisy);}catch(Exception ignored){}if(player!=null)player.release();session.release();super.onDestroy();
+ }
 }

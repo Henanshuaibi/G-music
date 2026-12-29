@@ -172,7 +172,7 @@ final class StudyModeUi {
     stylePrimaryBtn(act,primaryBtn,false,"开启学习专注模式");
    }
 
-   exitAmbBtn.setVisibility(service.isAmbientOnlyActive()?View.VISIBLE:View.GONE);
+   exitAmbBtn.setVisibility((service.isAmbientOnlyActive() && active)?View.VISIBLE:View.GONE);
    styleFlatNeutral(act,exitAmbBtn);
 
    steadyBtn.setText(UiStyle.twoLineText(
@@ -233,7 +233,7 @@ final class StudyModeUi {
    final int mode=i;
    vocBtns[i].setOnClickListener(v->{
     StudyMode.setVocalMode(act,mode);
-    if(!service.studyModeActive())service.startStudyMode();
+    if(mode>StudyMode.VOCAL_ORIG && !service.studyModeActive())service.startStudyMode();
     else service.applyStudySettingsChanged();
     syncRef[0].run();
     act.refresh();

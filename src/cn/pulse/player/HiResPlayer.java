@@ -144,9 +144,17 @@ final class HiResPlayer implements AudioPlayer {
   return adv!=null && adv.hasActiveProcess(cfg==null?0:cfg.convolver);
  }
  void setDspConfig(HiFiDsp.Config cfg){
+  HiFiDsp.Config prevCfg=this.dspConfig;
+  HiFiDsp.AdvParams prevAdv=this.advParams;
+  HiFiDsp.AdvParams nextAdv=UsbExclusive.loadAdvParams(this.app);
   this.dspConfig=cfg;
-  this.advParams=UsbExclusive.loadAdvParams(this.app);
-  this.meterMaxPeakDb=-96f;this.meterClipCount=0L;this.dsp.resetTelemetry();
+  this.advParams=nextAdv;
+  boolean onlyMixChanged=(prevCfg!=null && cfg!=null
+   && HiFiDsp.Processor.configHash(prevCfg,false)==HiFiDsp.Processor.configHash(cfg,false)
+   && prevAdv!=null && nextAdv!=null && prevAdv.hash()==nextAdv.hash());
+  if(!onlyMixChanged){
+   this.meterMaxPeakDb=-96f;this.meterClipCount=0L;this.dsp.resetTelemetry();
+  }
   this.dspInteractiveUntilMs=SystemClock.elapsedRealtime()+15000L;
   synchronized(lock){lock.notifyAll();}
  }
@@ -1035,9 +1043,11 @@ final class HiResPlayer implements AudioPlayer {
    String initKey=(trackKey!=null && !trackKey.isEmpty())?trackKey:uri;
    HiFiDsp.Config initCfg=dspConfig;
    HiFiDsp.AdvParams initAdv=advParams;
+   boolean initSpkSafe=!useUac && speakerSafeActive;
+   boolean initOverlayOn=initAdv!=null && initAdv.hasOverlayActive();
    boolean initAdvOn=initAdv!=null && initAdv.hasActiveProcess(initCfg==null?0:initCfg.convolver);
-   boolean initRunDsp=!HiFiDsp.isAbBypass() && !(!useUac && speakerSafeActive) && (initAdvOn || (initCfg!=null && !initCfg.isBitPerfectBypass()) || (!useUac && btOutputActive));
-   boolean initLim=configHasLimiter(initRunDsp,initCfg,initAdv);
+   boolean initRunDsp=!HiFiDsp.isAbBypass() && (initSpkSafe?initOverlayOn:(initAdvOn || (initCfg!=null && !initCfg.isBitPerfectBypass()) || (!useUac && btOutputActive)));
+   boolean initLim=(initSpkSafe && initOverlayOn) || configHasLimiter(initRunDsp,initCfg,initAdv);
    boolean lastHasLimiter=initLim;
    r128.beginTrack(initKey,LoudnessEngine.load(app,initKey),dspRate,initLim,false);
    prepared=true;
@@ -1130,18 +1140,19 @@ final class HiResPlayer implements AudioPlayer {
      HiFiDsp.Config cfg=dspConfig;HiFiDsp.AdvParams adv=advParams;boolean btAuto=!useUac && btOutputActive;
      boolean abBypass=HiFiDsp.isAbBypass();
      boolean spkSafe=!useUac && speakerSafeActive;
-     boolean forceBypass=abBypass || spkSafe;
-     boolean earCareOn=!forceBypass && UsbExclusive.earCareEnabled(app);
+     boolean forceBypass=abBypass;
+     boolean earCareOn=!abBypass && !spkSafe && UsbExclusive.earCareEnabled(app);
+     boolean overlayOn=adv!=null && adv.hasOverlayActive();
      boolean advOn=adv!=null && adv.hasActiveProcess(cfg==null?0:cfg.convolver);
      boolean lowBr=!spec.lossless && spec.bitrateKbps>0 && spec.bitrateKbps<=165;
-     boolean runDsp=!forceBypass && (earCareOn || advOn || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+     boolean runDsp=!abBypass && (spkSafe?overlayOn:(earCareOn || advOn || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto));
      boolean callDsp=runDsp || dsp.needsBypassProcess();
-     lowBitrateActive=runDsp && lowBr;
-     boolean hasLimiter=earCareOn || configHasLimiter(runDsp,cfg,adv);
+     lowBitrateActive=runDsp && !spkSafe && lowBr;
+     boolean hasLimiter=earCareOn || (runDsp && (overlayOn || configHasLimiter(runDsp,cfg,adv)));
      if(hasLimiter!=lastHasLimiter){lastHasLimiter=hasLimiter;r128.refreshLimiterMode(hasLimiter);}
-     boolean r128On=UsbExclusive.loudnessMatch(app) && !abBypass && !(cfg!=null && cfg.isBitPerfectBypass() && !advOn && !btAuto);
+     boolean r128On=UsbExclusive.loudnessMatch(app) && !abBypass && !(adv!=null && adv.sleepSoft) && !(cfg!=null && cfg.isBitPerfectBypass() && !advOn && !btAuto);
      r128Applied=r128On;
-     if(!useUac && (earCareOn || (cfg!=null && cfg.nightLoudness)) && sysAm!=null){
+     if(!useUac && (earCareOn || (cfg!=null && cfg.nightLoudness) || (adv!=null && (adv.sleepSoft || adv.studySteady))) && sysAm!=null){
       long nowMs=SystemClock.elapsedRealtime();
       if(nowMs-lastVolPollMs>1200L){
        lastVolPollMs=nowMs;
@@ -1162,8 +1173,8 @@ final class HiResPlayer implements AudioPlayer {
        if(dspDone<wantDspEnd){
         feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate);
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,r128On,hasLimiter);
-        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv);
-        else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv,spkSafe);
+        else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         if(liveAnalysis.isActive()){
          long analFrame=hqDsdOn?(writtenFrames*dspRate/Math.max(1,outSampleRate)):writtenFrames;
@@ -1215,8 +1226,8 @@ final class HiResPlayer implements AudioPlayer {
       if(dspDone<wantDspEnd){
        feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
        r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-       if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv);
-       else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
+       if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv,spkSafe);
+       else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
        sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
        if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
        dspDone=wantDspEnd;
@@ -1237,8 +1248,8 @@ final class HiResPlayer implements AudioPlayer {
        if(dspDone<wantDspEnd){
         feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv);
-        else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv,spkSafe);
+        else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
         dspDone=wantDspEnd;
@@ -1257,8 +1268,8 @@ final class HiResPlayer implements AudioPlayer {
         if(dspDone<wantDspEnd){
          feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
          r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv);
-         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
+         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,spec.lossless,curVolLvl,forceBypass,lowBr,earCareOn,adv,spkSafe);
+         else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
          sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
          if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
          dspDone=wantDspEnd;
@@ -1364,9 +1375,11 @@ final class HiResPlayer implements AudioPlayer {
            inputEnd=nxInEnd;outputEnd=nxOutEnd;rsFlushed=false;tailFlushed=false;drainDeadline=0L;drainTailUntilMs=0L;
            firstAudioSeen=false;skippedLeadFrames=0L;trailingSilentFrames=0L;rsState.reset();
            HiFiDsp.Config cNow=dspConfig;HiFiDsp.AdvParams aNow=advParams;
+           boolean spkNow=!useUac && speakerSafeActive;
+           boolean ovNow=aNow!=null && aNow.hasOverlayActive();
            boolean aNowOn=aNow!=null && aNow.hasActiveProcess(cNow==null?0:cNow.convolver);
-           boolean runDspNow=!HiFiDsp.isAbBypass() && !(!useUac && speakerSafeActive) && (aNowOn || (cNow!=null && !cNow.isBitPerfectBypass()) || (!useUac && btOutputActive));
-           boolean limNow=configHasLimiter(runDspNow,cNow,aNow);
+           boolean runDspNow=!HiFiDsp.isAbBypass() && (spkNow?ovNow:(aNowOn || (cNow!=null && !cNow.isBitPerfectBypass()) || (!useUac && btOutputActive)));
+           boolean limNow=(spkNow && ovNow) || configHasLimiter(runDspNow,cNow,aNow);
            lastHasLimiter=limNow;
            String nxKey=gNext.trackUrl.isEmpty()?gNext.mediaUrl:gNext.trackUrl;
            r128.beginTrack(nxKey,LoudnessEngine.load(app,nxKey),dspRate,limNow,true);
@@ -1395,7 +1408,8 @@ final class HiResPlayer implements AudioPlayer {
       HiFiDsp.Config cfg=dspConfig;HiFiDsp.AdvParams adv=advParams;boolean btAuto=!useUac && btOutputActive;
       boolean spkSafe=!useUac && speakerSafeActive;
       boolean fdnOn=!HiFiDsp.isAbBypass() && !spkSafe && adv!=null && HallFdnEngine.resolveEffectiveMode(adv.hallFdnMode,cfg==null?0:cfg.convolver)>0;
-      boolean hasDsp=!HiFiDsp.isAbBypass() && !spkSafe && (fdnOn || (adv!=null && adv.hasActiveProcess(cfg==null?0:cfg.convolver)) || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+      boolean overlayOn=!HiFiDsp.isAbBypass() && adv!=null && adv.hasOverlayActive();
+      boolean hasDsp=!HiFiDsp.isAbBypass() && (spkSafe?overlayOn:(fdnOn || (adv!=null && adv.hasActiveProcess(cfg==null?0:cfg.convolver)) || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto));
       int tailFrames=hasDsp?Math.max(Convolver.BLOCK+384,dsp.latencyFrames()+128):0;
       if(hqDsdOn)tailFrames=Math.max(tailFrames,600);
       if(fdnOn)tailFrames=Math.max(tailFrames,Math.min(dspRate,dspRate*3/4));
@@ -1549,7 +1563,7 @@ final class HiResPlayer implements AudioPlayer {
    durationMs=dec.durationMs;
    final boolean useUac=(uac!=null && uac.healthy());
    HiFiDsp.Config initCfg=dspConfig;HiFiDsp.AdvParams initAdv=advParams;
-   boolean wantBitPerfect=!UsbExclusive.earCareEnabled(app) && (HiFiDsp.isAbBypass() || ((initCfg==null || initCfg.isBitPerfectBypass()) && (initAdv==null || !initAdv.hasActiveProcess(initCfg==null?0:initCfg.convolver))));
+   boolean wantBitPerfect=!UsbExclusive.earCareEnabled(app) && !SleepMode.isActive(app) && sleepGain>=0.999f && (HiFiDsp.isAbBypass() || ((initCfg==null || initCfg.isBitPerfectBypass()) && (initAdv==null || !initAdv.hasActiveProcess(initCfg==null?0:initCfg.convolver))));
    boolean dopHwVolOk=useUac && (uac.hardwareVolumeActive() || UsbExclusive.uacVolume(app)==100);
    boolean rawDsdEligible=dec.isDsd() && useUac && uac.isRawDsd && UsbExclusive.usbRawDsdEnabled(app) && wantBitPerfect && dopHwVolOk
     && (uac.dsdRateHz==dec.dsdBitRate);
@@ -1734,9 +1748,11 @@ final class HiResPlayer implements AudioPlayer {
    boolean outputEnd=false,completionSent=false,rsFlushed=false,tailFlushed=false;
    AudioManager sysAm=(AudioManager)app.getSystemService(Context.AUDIO_SERVICE);
    String initKey=(trackKey!=null && !trackKey.isEmpty())?trackKey:uri;
+   boolean initSpkSafe=!useUac && speakerSafeActive;
+   boolean initOverlayOn=initAdv!=null && initAdv.hasOverlayActive();
    boolean initAdvOn=initAdv!=null && initAdv.hasActiveProcess(initCfg==null?0:initCfg.convolver);
-   boolean initRunDsp=!HiFiDsp.isAbBypass() && !(!useUac && speakerSafeActive) && (initAdvOn || (initCfg!=null && !initCfg.isBitPerfectBypass()) || (!useUac && btOutputActive));
-   boolean initLim=configHasLimiter(initRunDsp,initCfg,initAdv);
+   boolean initRunDsp=!HiFiDsp.isAbBypass() && (initSpkSafe?initOverlayOn:(initAdvOn || (initCfg!=null && !initCfg.isBitPerfectBypass()) || (!useUac && btOutputActive)));
+   boolean initLim=(initSpkSafe && initOverlayOn) || configHasLimiter(initRunDsp,initCfg,initAdv);
    boolean lastHasLimiter=initLim;
    r128.beginTrack(initKey,LoudnessEngine.load(app,initKey),dspRate,initLim,false);
    prepared=true;
@@ -1780,17 +1796,18 @@ final class HiResPlayer implements AudioPlayer {
      HiFiDsp.Config cfg=dspConfig;HiFiDsp.AdvParams adv=advParams;boolean btAuto=!useUac && btOutputActive;
      boolean abBypass=HiFiDsp.isAbBypass();
      boolean spkSafe=!useUac && speakerSafeActive;
-     boolean forceBypass=abBypass || spkSafe;
-     boolean earCareOn=!forceBypass && UsbExclusive.earCareEnabled(app);
+     boolean forceBypass=abBypass;
+     boolean earCareOn=!abBypass && !spkSafe && UsbExclusive.earCareEnabled(app);
+     boolean overlayOn=adv!=null && adv.hasOverlayActive();
      boolean advOn=adv!=null && adv.hasActiveProcess(cfg==null?0:cfg.convolver);
-     boolean runDsp=!forceBypass && (earCareOn || advOn || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+     boolean runDsp=!abBypass && (spkSafe?overlayOn:(earCareOn || advOn || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto));
      boolean callDsp=runDsp || dsp.needsBypassProcess();
      lowBitrateActive=false;
-     boolean hasLimiter=earCareOn || configHasLimiter(runDsp,cfg,adv);
+     boolean hasLimiter=earCareOn || (runDsp && (overlayOn || configHasLimiter(runDsp,cfg,adv)));
      if(hasLimiter!=lastHasLimiter){lastHasLimiter=hasLimiter;r128.refreshLimiterMode(hasLimiter);}
-     boolean r128On=UsbExclusive.loudnessMatch(app) && !abBypass && !(cfg!=null && cfg.isBitPerfectBypass() && !advOn && !btAuto);
+     boolean r128On=UsbExclusive.loudnessMatch(app) && !abBypass && !(adv!=null && adv.sleepSoft) && !(cfg!=null && cfg.isBitPerfectBypass() && !advOn && !btAuto);
      r128Applied=r128On;
-     if(!useUac && (earCareOn || (cfg!=null && cfg.nightLoudness)) && sysAm!=null){
+     if(!useUac && (earCareOn || (cfg!=null && cfg.nightLoudness) || (adv!=null && (adv.sleepSoft || adv.studySteady))) && sysAm!=null){
       long nowMs=SystemClock.elapsedRealtime();
       if(nowMs-lastVolPollMs>1200L){
        lastVolPollMs=nowMs;
@@ -1811,8 +1828,8 @@ final class HiResPlayer implements AudioPlayer {
        if(dspDone<wantDspEnd){
         feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate);
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,r128On,hasLimiter);
-        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv);
-        else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,dspRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv,spkSafe);
+        else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         if(liveAnalysis.isActive()){
          long analFrame=hqDsdOn?(writtenFrames*dspRate/Math.max(1,outSampleRate)):writtenFrames;
@@ -1864,8 +1881,8 @@ final class HiResPlayer implements AudioPlayer {
       if(dspDone<wantDspEnd){
        feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
        r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-       if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv);
-       else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
+       if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv,spkSafe);
+       else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
        sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
        if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
        dspDone=wantDspEnd;
@@ -1886,8 +1903,8 @@ final class HiResPlayer implements AudioPlayer {
        if(dspDone<wantDspEnd){
         feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
         r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv);
-        else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
+        if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv,spkSafe);
+        else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
         sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
         if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
         dspDone=wantDspEnd;
@@ -1906,8 +1923,8 @@ final class HiResPlayer implements AudioPlayer {
         if(dspDone<wantDspEnd){
          feedAutoTune(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate);
          r128.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,r128On,hasLimiter);
-         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv);
-         else if(forceBypass)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
+         if(callDsp)dsp.process(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,cfg,btAuto,true,curVolLvl,forceBypass,false,earCareOn,adv,spkSafe);
+         else if(forceBypass || spkSafe)dsp.trackBypassEdge(pending,dspDone,wantDspEnd-dspDone,outCh);
          sampleTelemetry(pending,dspDone,wantDspEnd-dspDone);
          if(liveAnalysis.isActive())liveAnalysis.push(pending,dspDone,wantDspEnd-dspDone,outCh,outSampleRate,writtenFrames+(dspDone-floatOff)/outCh);
          dspDone=wantDspEnd;
@@ -1953,7 +1970,8 @@ final class HiResPlayer implements AudioPlayer {
       HiFiDsp.Config cfg=dspConfig;HiFiDsp.AdvParams adv=advParams;boolean btAuto=!useUac && btOutputActive;
       boolean spkSafe=!useUac && speakerSafeActive;
       boolean fdnOn=!HiFiDsp.isAbBypass() && !spkSafe && adv!=null && HallFdnEngine.resolveEffectiveMode(adv.hallFdnMode,cfg==null?0:cfg.convolver)>0;
-      boolean hasDsp=!HiFiDsp.isAbBypass() && !spkSafe && (fdnOn || (adv!=null && adv.hasActiveProcess(cfg==null?0:cfg.convolver)) || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto);
+      boolean overlayOn=!HiFiDsp.isAbBypass() && adv!=null && adv.hasOverlayActive();
+      boolean hasDsp=!HiFiDsp.isAbBypass() && (spkSafe?overlayOn:(fdnOn || (adv!=null && adv.hasActiveProcess(cfg==null?0:cfg.convolver)) || (cfg!=null && !cfg.isBitPerfectBypass()) || btAuto));
       int tailFrames=hasDsp?Math.max(Convolver.BLOCK+384,dsp.latencyFrames()+128):0;
       if(hqDsdOn)tailFrames=Math.max(tailFrames,600);
       if(fdnOn)tailFrames=Math.max(tailFrames,Math.min(dspRate,dspRate*3/4));
@@ -2063,7 +2081,8 @@ final class HiResPlayer implements AudioPlayer {
     AudioTrack t=tb.build();
     if(usbTarget!=null && usbTarget.device!=null)t.setPreferredDevice(usbTarget.device);
     usbBitPerfect=usbTarget!=null && usbTarget.bitPerfect() && enc==usbTarget.format.getEncoding();
-    if(!usbBitPerfect && focusGain<0.9999f)t.setVolume(focusGain);
+    float initVol=focusGain*sleepGain;
+    if(!usbBitPerfect && initVol<0.9999f)t.setVolume(initVol);
     return t;
    }catch(RuntimeException e){last=e;}
   }

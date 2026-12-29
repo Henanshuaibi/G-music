@@ -361,7 +361,7 @@ public final class CloudAccount {
    for(Map.Entry<String,PlayerService.Track> e:catalog.entrySet()){
     if(lOps.getOrDefault(e.getKey(),0L)>0L)finalFavs.add(e.getValue());
    }
-   return new Snapshot(finalFavs,lOps,new ArrayList<>(mergedPls.values()),plDel,lPtOps,local.playbackMode,local.visuals);
+   return new Snapshot(finalFavs,lOps,new ArrayList<>(mergedPls.values()),plDel,lPtOps,local.playbackMode,local.visuals,local.listeningStats);
   }
 
   ArrayList<PlayerService.Track> rFavs=remote.has("favorites")?LibraryBackup.tracks(remote.getJSONArray("favorites")):new ArrayList<>();

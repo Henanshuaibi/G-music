@@ -515,8 +515,12 @@ public final class UsbExclusive {
   int mm=autoOn?smart.mode:HiFiDsp.activeMasterMode(context);
   boolean uacOn=(uacSession!=null && uacSession.healthy());
   boolean spkSafe=!uacOn && audio!=null && !hasExternalOutput(audio);
+  boolean sleepOn=SleepMode.isActive(context);
+  boolean studyOn=!sleepOn && StudyMode.isActive(context);
   String modeCore=(mm>=0 && mm<HiFiDsp.MASTER_MODE_NAMES.length)?HiFiDsp.MASTER_MODE_NAMES[mm]:(dsp.isBitPerfectBypass()?"纯原声直通":"自定义专业调音");
-  String modeName=spkSafe?"手机外放保护（插耳机秒恢复）":(HiFiDsp.isAbBypass()?"原声对比中（Bit-Perfect）":(autoOn?((smart.userLocked?"已锁·":"智选·")+modeCore):modeCore));
+  if((sleepOn || studyOn) && "纯原声直通".equals(modeCore))modeCore="原声基底";
+  String spkLabel=sleepOn?"手机外放（睡眠保护生效）":(studyOn?"手机外放（学习专注生效）":"手机外放保护（插耳机秒恢复）");
+  String modeName=spkSafe?spkLabel:(HiFiDsp.isAbBypass()?"原声对比中（Bit-Perfect）":(autoOn?((smart.userLocked?"已锁·":"智选·")+modeCore):modeCore));
   boolean fallback=engineDetail!=null && engineDetail.contains("回退兼容");
   boolean aaOn=engineDetail!=null && engineDetail.contains("AAudio");
   BluetoothInspector.CodecInfo btInfo=(!uacOn && hasBluetoothOutput(audio))?BluetoothInspector.current():BluetoothInspector.CodecInfo.UNKNOWN;
@@ -543,6 +547,8 @@ public final class UsbExclusive {
    int dm=dynRestoreMode(context);
    if(dm>DynamicRestorer.MODE_OFF)sb.append(" · 反削波");
    if(earCareEnabled(context))sb.append(" · 护耳");
+   if(sleepOn)sb.append(SleepMode.softProtect(context)?" · 睡眠柔音":" · 睡眠模式");
+   else if(studyOn)sb.append(" · 学习专注");
   }
   if(telemetry!=null && !telemetry.isEmpty())sb.append("  ·  ").append(telemetry);
   return sb.toString();

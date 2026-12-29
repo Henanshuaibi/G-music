@@ -34,21 +34,26 @@ public final class FocusActivity extends Activity {
  private final Runnable playerChanged=()->{
   if(!resumed || service==null)return;
   applyVisualCover();
-  visual.attach(service,service.playing());
+  boolean isPlaying=service.playing();
+  syncKeepScreenOn(isPlaying && !service.sleepModeActive());
+  visual.attach(service,isPlaying);
   refreshHud();
   handler.removeCallbacks(hudTick);
-  if(service.playing())handler.postDelayed(hudTick,180L);
+  if(isPlaying)handler.postDelayed(hudTick,180L);
  };
+ private void syncKeepScreenOn(boolean keep){
+  if(keep)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+  else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+ }
  private final ServiceConnection connection=new ServiceConnection(){
   public void onServiceConnected(ComponentName n,IBinder b){if(service!=null)service.removeListener(playerChanged);service=((PlayerService.LocalBinder)b).get();if(resumed)service.addListener(playerChanged);playerChanged.run();}
-  public void onServiceDisconnected(ComponentName n){if(service!=null)service.removeListener(playerChanged);service=null;visual.release();handler.removeCallbacks(hudTick);}
+  public void onServiceDisconnected(ComponentName n){if(service!=null)service.removeListener(playerChanged);service=null;syncKeepScreenOn(false);visual.release();handler.removeCallbacks(hudTick);}
  };
 
  private int dp(float x){return (int)(x*getResources().getDisplayMetrics().density+.5f);}
 
  public void onCreate(Bundle state){
   super.onCreate(state);
-  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
   getWindow().setStatusBarColor(Color.BLACK);getWindow().setNavigationBarColor(Color.BLACK);
   if(Build.VERSION.SDK_INT>=28){WindowManager.LayoutParams p=getWindow().getAttributes();p.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;getWindow().setAttributes(p);}
 
@@ -64,7 +69,7 @@ public final class FocusActivity extends Activity {
 
   visual=new PulseView(this);visual.setBackgroundColor(Color.TRANSPARENT);visual.showLabel=false;visual.landscapeStudio=true;
   ThemePack pack=ThemePack.active(this);if(pack!=null)visual.accent=pack.accent;
-  visual.setSingleTapAction(()->{if(service!=null && !service.tracks.isEmpty()){visual.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);service.toggle();}});
+  visual.setSingleTapAction(()->{if(service!=null && (!service.tracks.isEmpty() || service.isAmbientOnlyActive())){visual.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);service.toggle();}});
   visual.setDoubleTapAction(this::finish);
   visual.setSwipeActions(()->{if(service!=null && !service.tracks.isEmpty())service.next(1);},()->{if(service!=null && !service.tracks.isEmpty())service.next(-1);});
   host.addView(visual,new FrameLayout.LayoutParams(-1,-1));
@@ -94,6 +99,7 @@ public final class FocusActivity extends Activity {
 
   progressBar=new SlimProgressBar(this);
   progressBar.setOnScrubListener((ms,active)->{
+   if(service!=null && service.isAmbientOnlyActive()){dragging=false;return;}
    dragging=active;
    if(service!=null){
     String ts=clock2(ms)+" - "+clock2(service.duration());
@@ -105,7 +111,7 @@ public final class FocusActivity extends Activity {
     }
    }
   });
-  progressBar.setOnSeekListener(ms->{dragging=false;if(service!=null)service.seek(ms);refreshHud();});
+  progressBar.setOnSeekListener(ms->{dragging=false;if(service!=null && !service.isAmbientOnlyActive())service.seek(ms);refreshHud();});
   hud.addView(progressBar,new LinearLayout.LayoutParams(-1,dp(30)));
 
   host.addView(hud,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
@@ -167,16 +173,21 @@ public final class FocusActivity extends Activity {
   String fullTitle=(art.isEmpty() || t.title.contains(art))?t.title:(art+" - "+t.title);
   if(!fullTitle.contentEquals(titleView.getText()))titleView.setText(fullTitle);
   if(dragging || (progressBar!=null && progressBar.isDragging()))return;
+  boolean isAmb=service.isAmbientOnlyActive();
   int pos=service.position(),dur=service.duration();
-  String ts=clock2(pos)+" - "+clock2(dur);
+  String ts=isAmb?"纯声景实时合成":(clock2(pos)+" - "+clock2(dur));
   if(!ts.contentEquals(timeView.getText()))timeView.setText(ts);
-  progressBar.setProgress(pos,dur);
+  progressBar.setProgress(isAmb?0:pos,isAmb?0:dur);
 
   LrcLyrics lrc=service.lyrics();
   String topText="G music";
-  if(lrc!=null && !lrc.isEmpty()){
+  if(!isAmb && lrc!=null && !lrc.isEmpty()){
    String ln=lrc.lineAt(Math.max(0,pos+service.lyricShiftMs())).replace('\n',' ');
    if(!ln.isEmpty())topText=ln;
+  }else if(service.sleepTimerActive()){
+   topText="睡眠 · "+service.sleepTimerSummary();
+  }else if(service.studyModeActive()){
+   topText=StudyMode.compactSummary(this);
   }
   if(!topText.contentEquals(topLyric.getText()))topLyric.setText(topText);
  }
@@ -189,8 +200,7 @@ public final class FocusActivity extends Activity {
    if(service.adjustUacVolumeByKey(keyCode==KeyEvent.KEYCODE_VOLUME_UP?1:-1)){
     int curVol=UsbExclusive.uacVolume(this),cap=SleepMode.effectiveUacCap(this);
     boolean hitCap=keyCode==KeyEvent.KEYCODE_VOLUME_UP && cap<100 && curVol>=cap;
-    String capTag=SleepMode.isActive(this)?" · 睡眠音量锁":" · 护耳上限";
-    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(curVol)+(hitCap?capTag:""));
+    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(curVol)+(hitCap?SleepMode.uacCapTag(this):""));
     return true;
    }
    if(keyCode==KeyEvent.KEYCODE_VOLUME_UP && SleepMode.isActive(this)){
@@ -205,6 +215,6 @@ public final class FocusActivity extends Activity {
  }
  public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)hideBars();}
  protected void onResume(){super.onResume();visual.reloadVisualSettings();resumed=true;hideBars();if(service!=null)service.addListener(playerChanged);playerChanged.run();}
- protected void onPause(){resumed=false;volumeHud.clear();handler.removeCallbacks(hudTick);if(service!=null)service.removeListener(playerChanged);visual.release();super.onPause();}
+ protected void onPause(){resumed=false;syncKeepScreenOn(false);volumeHud.clear();handler.removeCallbacks(hudTick);if(service!=null)service.removeListener(playerChanged);visual.release();super.onPause();}
  protected void onDestroy(){resumed=false;volumeHud.clear();backdropGen++;blurPool.shutdownNow();handler.removeCallbacks(hudTick);if(service!=null)service.removeListener(playerChanged);visual.release();if(bound)unbindService(connection);super.onDestroy();}
 }

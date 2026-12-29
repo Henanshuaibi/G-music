@@ -92,6 +92,19 @@ public final class SleepMode {
   return cap;
  }
 
+ /** Returns true when Sleep Mode's own volume lock is the active winning cap. */
+ public static boolean isSleepCapWinning(Context c){
+  if(c==null || !isActive(c))return false;
+  int sc=volCapPct(c);
+  return sc>0 && sc<=effectiveUacCap(c);
+ }
+
+ /** Accurate UI tag for the active UAC volume cap (" · 睡眠音量锁" vs " · 护耳上限" vs ""). */
+ public static String uacCapTag(Context c){
+  if(c==null || effectiveUacCap(c)>=100)return "";
+  return isSleepCapWinning(c)?" · 睡眠音量锁":" · 护耳上限";
+ }
+
  /** Pure helper to compute safe system STREAM_MUSIC step cap for a given percentage cap. */
  public static int computeSysVolCapStep(int maxSteps,int capPct){
   if(maxSteps<=0 || capPct<=0 || capPct>=100)return maxSteps;
@@ -105,37 +118,63 @@ public final class SleepMode {
   if(p.getBoolean("snapSaved",false))return;
   int uacVol=UsbExclusive.uacVolume(c);
   int sysVol=-1;
+  boolean ext=false;
   if(am!=null){
-   try{sysVol=am.getStreamVolume(AudioManager.STREAM_MUSIC);}catch(Exception ignored){}
+   try{
+    sysVol=am.getStreamVolume(AudioManager.STREAM_MUSIC);
+    ext=UsbExclusive.hasExternalOutput(am);
+   }catch(Exception ignored){}
   }
   p.edit()
    .putBoolean("snapSaved",true)
    .putInt("snapUacVol",uacVol)
    .putInt("snapSysVol",sysVol)
+   .putBoolean("snapSysExt",ext)
+   .putBoolean("snapSysClamped",false)
    .apply();
  }
 
  public static boolean hasPendingSnapshot(Context c){return c!=null && prefs(c).getBoolean("snapSaved",false);}
 
- /** Restores pre-sleep volumes if autoRestore is enabled and clears the persisted snapshot. Returns restored UAC vol or -1. */
- public static int restoreSnapshotIfPending(Context c,AudioManager am,boolean forceRestore){
+ /**
+  * Clears persisted sleep snapshot and restores pre-sleep volumes if allowed.
+  * Guards against blasting the built-in speaker if headphones/BT disconnected overnight,
+  * and respects any active Ear Care cap when returning the restored UAC volume (or -1 if unchanged).
+  */
+ public static int restoreSnapshotIfPending(Context c,AudioManager am,boolean allowRestore){
   if(c==null)return -1;
   SharedPreferences p=prefs(c);
-  if(!p.getBoolean("snapSaved",false))return -1;
-  boolean shouldRestore=forceRestore || autoRestore(c);
-  int restoredUac=-1;
+  boolean saved=p.getBoolean("snapSaved",false);
   int snapUac=p.getInt("snapUacVol",-1);
   int snapSys=p.getInt("snapSysVol",-1);
-  p.edit().putBoolean("snapSaved",false).putBoolean("active",false).apply();
+  boolean snapExt=p.getBoolean("snapSysExt",false);
+  boolean snapSysClamped=p.getBoolean("snapSysClamped",false);
+  int capAtExit=volCapPct(c);
+  p.edit()
+   .putBoolean("snapSaved",false)
+   .putBoolean("snapSysClamped",false)
+   .putBoolean("active",false)
+   .apply();
+  if(!saved)return -1;
+  boolean shouldRestore=allowRestore && autoRestore(c);
+  int restoredUac=-1;
   if(shouldRestore){
    if(snapUac>=0 && snapUac<=100){
-    UsbExclusive.setUacVolume(c,snapUac);
-    restoredUac=snapUac;
+    int safeUac=Math.min(snapUac,effectiveUacCap(c));
+    UsbExclusive.setUacVolume(c,safeUac);
+    restoredUac=safeUac;
    }
-   if(am!=null && snapSys>=0){
+   if(am!=null && snapSys>=0 && snapSysClamped){
     try{
-     int max=am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-     am.setStreamVolume(AudioManager.STREAM_MUSIC,Math.max(0,Math.min(max,snapSys)),0);
+     boolean nowExt=UsbExclusive.hasExternalOutput(am);
+     if(nowExt==snapExt){
+      int max=am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+      int cur=am.getStreamVolume(AudioManager.STREAM_MUSIC);
+      int capStep=computeSysVolCapStep(max,capAtExit);
+      if(cur<=capStep){
+       am.setStreamVolume(AudioManager.STREAM_MUSIC,Math.max(0,Math.min(max,snapSys)),0);
+      }
+     }
     }catch(Exception ignored){}
    }
   }
@@ -151,7 +190,10 @@ public final class SleepMode {
    int max=am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
    int cur=am.getStreamVolume(AudioManager.STREAM_MUSIC);
    int lim=computeSysVolCapStep(max,capPct);
-   if(cur>lim)am.setStreamVolume(AudioManager.STREAM_MUSIC,lim,0);
+   if(cur>lim){
+    am.setStreamVolume(AudioManager.STREAM_MUSIC,lim,0);
+    prefs(c).edit().putBoolean("snapSysClamped",true).apply();
+   }
   }catch(Exception ignored){}
  }
 

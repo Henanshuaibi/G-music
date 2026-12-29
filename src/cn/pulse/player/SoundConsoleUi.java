@@ -300,11 +300,11 @@ final class SoundConsoleUi {
    public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}
    public void onProgressChanged(SeekBar s,int p,boolean user){
     if(!user)return;
-    boolean earOn=UsbExclusive.earCareEnabled(act);int cap=UsbExclusive.earCareMaxUacVol(act);
-    int safe=UsbExclusive.clampSafeUacVolume(p,earOn,cap);
+    int cap=SleepMode.effectiveUacCap(act);
+    int safe=Math.max(0,Math.min(cap,p));
     if(safe!=p)s.setProgress(safe);
     if(service!=null)service.setUacVolume(safe);else UsbExclusive.setUacVolume(act,safe);
-    volLabel.setText("USB 独占音量  "+UsbExclusive.uacVolumeLabel(safe)+(earOn && cap<100 && safe>=cap?" · 护耳上限":""));
+    volLabel.setText("USB 独占音量  "+UsbExclusive.uacVolumeLabel(safe)+(cap<100 && safe>=cap?SleepMode.uacCapTag(act):""));
    }
   });
 
@@ -548,10 +548,11 @@ final class SoundConsoleUi {
    boolean earOn=UsbExclusive.earCareEnabled(act);
    int earCap=UsbExclusive.earCareMaxUacVol(act);
    int earRest=UsbExclusive.earCareRestMinutes(act);
+   int effCap=SleepMode.effectiveUacCap(act);
    boolean showUsbVol=(dac!=null) || UsbExclusive.enabled(act) || (service!=null && service.activeUacSession()!=null);
    volLabel.setVisibility(showUsbVol?View.VISIBLE:View.GONE);
    volBar.setVisibility(showUsbVol?View.VISIBLE:View.GONE);
-   volLabel.setText("USB 独占音量  "+UsbExclusive.uacVolumeLabel(v)+(earOn && earCap<100 && v>=earCap?" · 护耳上限":""));
+   volLabel.setText("USB 独占音量  "+UsbExclusive.uacVolumeLabel(v)+(effCap<100 && v>=effCap?SleepMode.uacCapTag(act):""));
    if(!volBar.isPressed() && volBar.getProgress()!=v)volBar.setProgress(v);
    usbRow.setChecked(UsbExclusive.enabled(act));
    nightRow.setChecked(eff.nightLoudness);

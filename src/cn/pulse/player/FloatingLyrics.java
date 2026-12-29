@@ -102,7 +102,7 @@ public final class FloatingLyrics {
   public void sync(){
    if(service==null)return;
    config=Config.load(service);
-   boolean want=config.enabled && canDrawOverlays(service) && service.current()!=null && (service.playing() || service.playRequested());
+   boolean want=config.enabled && canDrawOverlays(service) && service.current()!=null && !service.isAmbientOnlyActive() && (service.playing() || service.playRequested());
    if(!want){detach();return;}
    if(!attached){
     if(!attach())return;

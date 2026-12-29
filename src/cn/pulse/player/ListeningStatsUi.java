@@ -50,7 +50,17 @@ final class ListeningStatsUi {
   LinearLayout.LayoutParams vdLp=new LinearLayout.LayoutParams(Math.max(1,UiStyle.dp(act,0.7f)),-1);
   vdLp.leftMargin=UiStyle.dp(act,10);vdLp.rightMargin=UiStyle.dp(act,12);
   hero.addView(vDiv,vdLp);
-  hero.addView(metricCol(act,"累计总时长",ListeningStats.formatDuration(sum.totalMs),Color.WHITE),new LinearLayout.LayoutParams(0,-2,1f));
+  LinearLayout totalCol=metricCol(act,"累计总时长",ListeningStats.formatDuration(sum.totalMs),Color.WHITE);
+  if(sum.legacyMs>0L){
+   TextView leg=new TextView(act);
+   leg.setText("含升级前历史时长");
+   leg.setTextSize(10f);
+   leg.setTextColor(UiStyle.TEXT_MUTED);
+   LinearLayout.LayoutParams lLp=new LinearLayout.LayoutParams(-1,-2);
+   lLp.topMargin=UiStyle.dp(act,2);
+   totalCol.addView(leg,lLp);
+  }
+  hero.addView(totalCol,new LinearLayout.LayoutParams(0,-2,1f));
   LinearLayout.LayoutParams heroLp=new LinearLayout.LayoutParams(-1,-2);
   heroLp.bottomMargin=UiStyle.dp(act,10);
   box.addView(hero,heroLp);
@@ -67,7 +77,7 @@ final class ListeningStatsUi {
   addStatRow(act,box,"学习专注模式累计",studyVal);
   box.addView(UiStyle.makeDivider(act,0));
   String activeVal=sum.activeDays+" 天"
-   +(sum.activeDays>0?(" · 日均 "+ListeningStats.formatDuration(sum.totalMs/sum.activeDays)):"");
+   +(sum.activeDays>0?(" · 日均 "+ListeningStats.formatDuration(sum.recordedDaysMs/sum.activeDays)):"");
   addStatRow(act,box,"活跃听歌天数",activeVal);
 
   // WHO Weekly Ear-Care reference line
@@ -104,7 +114,9 @@ final class ListeningStatsUi {
   final AlertDialog[] holder=new AlertDialog[1];
   if(top.isEmpty()){
    TextView empty=new TextView(act);
-   empty.setText("播放歌曲后将自动按自然日累计时长，纯声景不计入听歌统计。");
+   empty.setText(sum.totalMs>0L
+    ?"暂无单曲排行（清除推荐记录后将重新累计常听曲目，总听歌时长已完整保留）。"
+    :"播放歌曲后将自动按自然日累计时长，纯声景不计入听歌统计。");
    empty.setTextSize(11.5f);
    empty.setTextColor(UiStyle.TEXT_MUTED);
    empty.setPadding(UiStyle.dp(act,2),UiStyle.dp(act,4),UiStyle.dp(act,2),UiStyle.dp(act,4));

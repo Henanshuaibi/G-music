@@ -300,6 +300,12 @@ public class MainActivity extends Activity {
   if(isFinishing() || isDestroyed())return;
   if(service==null || service.current()==null){toast("请先播放或选择一首歌曲");return;}
   final PlayerService.Track track=service.current();
+  if(SleepMode.isAmbientSource(track.url)){
+   if(service.sleepModeActive())sleepTimerDialog();
+   else if(service.studyModeActive())studyModeDialog();
+   else toast("当前正在播放纯声景，无歌词");
+   return;
+  }
   LrcLyrics lrc=service.lyrics();
   if(lrc==null || lrc.isEmpty()){
    String msg=service.lyricsLoading()
@@ -621,7 +627,7 @@ public class MainActivity extends Activity {
    addVisualSlider(sliders,1,VisualSettings.MOTION_MIN,VisualSettings.MOTION_MAX);
    addVisualSlider(sliders,2,VisualSettings.BARS_MIN,VisualSettings.BARS_MAX);
    LinearLayout actions=new LinearLayout(this);visualPanel.addView(actions);
-   visualPlay=button("播放",()->{if(service!=null){if(service.tracks.isEmpty())toast("先导入歌曲，再调节动态效果");else service.toggle();}refresh();});addButton(actions,visualPlay);
+   visualPlay=button("播放",()->{if(service!=null){if(service.tracks.isEmpty() && !service.isAmbientOnlyActive())toast("先导入歌曲，再调节动态效果");else service.toggle();}refresh();});addButton(actions,visualPlay);
    addButton(actions,button("恢复默认",()->{visualSettings=VisualSettings.DEFAULT;syncVisualSliders();visualDirty=true;flushVisualSettings();}));
    addButton(actions,button("完成",this::closeVisualSettings));
   }
@@ -665,7 +671,7 @@ public class MainActivity extends Activity {
    });
    addButton(toggles,coverNotifBtn);addButton(toggles,coverColorBtn);
    LinearLayout actions=new LinearLayout(this);coverPanel.addView(actions);
-   coverPlay=button("播放",()->{if(service!=null){if(service.tracks.isEmpty())toast("先播一首歌，可实时看到封面变化");else service.toggle();}refresh();});addButton(actions,coverPlay);
+   coverPlay=button("播放",()->{if(service!=null){if(service.tracks.isEmpty() && !service.isAmbientOnlyActive())toast("先播一首歌，可实时看到封面变化");else service.toggle();}refresh();});addButton(actions,coverPlay);
    addButton(actions,button("恢复默认",()->{coverSettings=CoverArt.Settings.DEFAULT;coverDirty=true;syncCoverControls();flushVisualSettings();}));
    addButton(actions,button("完成",this::closeCoverSettings));
   }
@@ -799,8 +805,7 @@ public class MainActivity extends Activity {
    if(service.adjustUacVolumeByKey(keyCode==KeyEvent.KEYCODE_VOLUME_UP?1:-1)){
     int curVol=UsbExclusive.uacVolume(this),cap=SleepMode.effectiveUacCap(this);
     boolean hitCap=keyCode==KeyEvent.KEYCODE_VOLUME_UP && cap<100 && curVol>=cap;
-    String capTag=SleepMode.isActive(this)?" · 睡眠音量锁":" · 护耳上限";
-    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(curVol)+(hitCap?capTag:""));
+    volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(curVol)+(hitCap?SleepMode.uacCapTag(this):""));
     return true;
    }
    if(keyCode==KeyEvent.KEYCODE_VOLUME_UP && SleepMode.isActive(this)){
@@ -842,16 +847,22 @@ public class MainActivity extends Activity {
   if(toneBtn!=null){
    boolean ab=HiFiDsp.isAbBypass();
    boolean earOn=!ab && UsbExclusive.earCareEnabled(this);
+   boolean sleepOn=!ab && service.sleepModeActive();
+   boolean studyOn=!ab && !sleepOn && service.studyModeActive();
    SmartAutoTuner.Decision sd=(!ab && service!=null)?service.smartAutoDecision():null;
    String badge;
    if(sd!=null && sd.mode>=0 && sd.mode<HiFiDsp.MASTER_MODE_NAMES.length){
     badge=(sd.userLocked?"已锁·":"智选·")+HiFiDsp.MASTER_MODE_NAMES[sd.mode];
    }else{
     badge=HiFiDsp.compactModeBadge(this);
-    if(earOn && "直通".equals(badge))badge="护耳";
+    if("直通".equals(badge)){
+     if(sleepOn)badge="睡眠";
+     else if(studyOn)badge="学习";
+     else if(earOn)badge="护耳";
+    }
    }
    setText(toneBtn,badge);
-   toneBtn.setTextColor(ab?0xffe0b25c:(earOn?0xff8ae8b8:0xe6ffffff));
+   toneBtn.setTextColor(ab?0xffe0b25c:(sleepOn?0xff8ab4d8:(studyOn||earOn?0xff8ae8b8:0xe6ffffff)));
   }
   int pm=service.playbackMode();
   String mode=PlaybackOrder.label(pm);
@@ -1090,9 +1101,9 @@ public class MainActivity extends Activity {
    })
    .setNegativeButton("关闭",null).create());
  }
- private void backupMenu(){showStyled(new AlertDialog.Builder(this).setTitle("数据备份与恢复").setItems(new String[]{"导出收藏、歌单与播放记录","从备份合并恢复","覆盖更新说明"},(d,n)->{if(n==0){flushVisualSettings();if(service!=null)save();Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"G-music-backup-"+new java.text.SimpleDateFormat("yyyy-MM-dd-HHmm",Locale.ROOT).format(new Date())+".json");startActivityForResult(intent,4);}else if(n==1)startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),5);else showStyled(new AlertDialog.Builder(this).setTitle("更新无需卸载").setMessage("后续版本保持同一包名和签名，直接覆盖安装可保留数据。若系统提示冲突，先不要卸载。\n导出的 JSON 保存收藏、歌单、播放记录、播放列表、播放模式和视觉设置，不包含音频及主题文件。请保存到 Download 等公共目录；卸载后可合并恢复，本地歌曲需重新导入授权。").setPositiveButton("知道了",null).create());}).setNegativeButton("关闭",null).create());}
- private void exportBackup(Uri uri){network.execute(()->{try{String snapshot=LibraryBackup.capture(this);try(OutputStream output=getContentResolver().openOutputStream(uri,"wt")){if(output==null)throw new IOException("无法写入文件");output.write(snapshot.getBytes("UTF-8"));output.flush();}handler.post(()->{if(!isFinishing() && !isDestroyed())toast("收藏、歌单、播放记录和设置已备份");});}catch(Exception e){handler.post(()->{if(!isFinishing() && !isDestroyed())toast("备份失败，请重新选择保存位置");});}});}
- private void importBackup(Uri uri){network.execute(()->{try{LibraryBackup.Data backup;try(InputStream input=getContentResolver().openInputStream(uri)){if(input==null)throw new IOException("无法读取文件");backup=LibraryBackup.read(input);}handler.post(()->{if(isFinishing() || isDestroyed())return;showStyled(new AlertDialog.Builder(this).setTitle("合并恢复备份").setMessage("备份包含 "+backup.favorites.size()+" 条收藏、"+backup.queue.size()+" 首列表歌曲、"+backup.playlists.length()+" 个歌单。相同来源不会重复添加，当前收藏和播放会保留。"+(backup.visuals==null?"\n旧备份没有视觉设置，将保留当前效果。":"\n将恢复圆圈大小 "+backup.visuals.circle+"%、跳动幅度 "+backup.visuals.motion+"%、频谱条高度 "+backup.visuals.bars+"%，替换当前视觉设置。")+"\n卸载前导入的本地歌曲可能需要重新授权。").setPositiveButton("合并恢复",(d,n)->{if(service==null){toast("播放器尚未连接，请稍后重试");return;}flushVisualSettings();int[] count;try{count=service.restoreLibrary(backup);}catch(IllegalArgumentException e){toast(e.getMessage());return;}pulse.reloadVisualSettings();if(visualSettingsOpen()){visualSettings=VisualSettings.load(this);syncVisualSliders();}refresh();toast("新增 "+count[1]+" 条收藏、"+count[0]+" 首列表歌曲"+(backup.visuals==null?"":"，视觉设置已恢复"));}).setNegativeButton("取消",null).create());});}catch(Exception e){handler.post(()->{if(!isFinishing() && !isDestroyed())toast("未恢复："+(e.getMessage()==null?"备份格式不正确":e.getMessage()));});}});}
+ private void backupMenu(){showStyled(new AlertDialog.Builder(this).setTitle("数据备份与恢复").setItems(new String[]{"导出收藏、歌单、统计与播放记录","从备份合并恢复","覆盖更新说明"},(d,n)->{if(n==0){flushVisualSettings();if(service!=null)save();Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"G-music-backup-"+new java.text.SimpleDateFormat("yyyy-MM-dd-HHmm",Locale.ROOT).format(new Date())+".json");startActivityForResult(intent,4);}else if(n==1)startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),5);else showStyled(new AlertDialog.Builder(this).setTitle("更新无需卸载").setMessage("后续版本保持同一包名和签名，直接覆盖安装可保留数据。若系统提示冲突，先不要卸载。\n导出的 JSON 保存收藏、歌单、听歌时长统计、播放记录、播放列表、播放模式和视觉设置，不包含音频及主题文件。请保存到 Download 等公共目录；卸载后可合并恢复，本地歌曲需重新导入授权。").setPositiveButton("知道了",null).create());}).setNegativeButton("关闭",null).create());}
+ private void exportBackup(Uri uri){network.execute(()->{try{String snapshot=LibraryBackup.capture(this);try(OutputStream output=getContentResolver().openOutputStream(uri,"wt")){if(output==null)throw new IOException("无法写入文件");output.write(snapshot.getBytes("UTF-8"));output.flush();}handler.post(()->{if(!isFinishing() && !isDestroyed())toast("收藏、歌单、听歌统计和设置已备份");});}catch(Exception e){handler.post(()->{if(!isFinishing() && !isDestroyed())toast("备份失败，请重新选择保存位置");});}});}
+ private void importBackup(Uri uri){network.execute(()->{try{LibraryBackup.Data backup;try(InputStream input=getContentResolver().openInputStream(uri)){if(input==null)throw new IOException("无法读取文件");backup=LibraryBackup.read(input);}handler.post(()->{if(isFinishing() || isDestroyed())return;long statMs=backup.listeningStats==null?0L:backup.listeningStats.totalMillis();String statDesc=statMs>0L?("、听歌时长统计（"+ListeningStats.formatDuration(statMs)+"）"):"";showStyled(new AlertDialog.Builder(this).setTitle("合并恢复备份").setMessage("备份包含 "+backup.favorites.size()+" 条收藏、"+backup.queue.size()+" 首列表歌曲、"+backup.playlists.length()+" 个歌单"+statDesc+"。相同来源不会重复添加，当前收藏、统计和播放会保留。"+(backup.visuals==null?"\n旧备份没有视觉设置，将保留当前效果。":"\n将恢复圆圈大小 "+backup.visuals.circle+"%、跳动幅度 "+backup.visuals.motion+"%、频谱条高度 "+backup.visuals.bars+"%，替换当前视觉设置。")+"\n卸载前导入的本地歌曲可能需要重新授权。").setPositiveButton("合并恢复",(d,n)->{if(service==null){toast("播放器尚未连接，请稍后重试");return;}flushVisualSettings();int[] count;try{count=service.restoreLibrary(backup);}catch(IllegalArgumentException e){toast(e.getMessage());return;}pulse.reloadVisualSettings();if(visualSettingsOpen()){visualSettings=VisualSettings.load(this);syncVisualSliders();}refresh();toast("新增 "+count[1]+" 条收藏、"+count[0]+" 首列表歌曲"+(statMs>0L?"，听歌统计已合并":"")+(backup.visuals==null?"":"，视觉设置已恢复"));}).setNegativeButton("取消",null).create());});}catch(Exception e){handler.post(()->{if(!isFinishing() && !isDestroyed())toast("未恢复："+(e.getMessage()==null?"备份格式不正确":e.getMessage()));});}});}
  private void externalPlaylistDialog(){
   PlaylistImportUi.showImportDialog(this,service,network,handler,this::refresh);
  }

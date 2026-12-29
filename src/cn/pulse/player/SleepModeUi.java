@@ -186,16 +186,14 @@ final class SleepModeUi {
   note.setPadding(UiStyle.dp(act,2),UiStyle.dp(act,12),UiStyle.dp(act,2),0);
   box.addView(note);
 
-  final Runnable[] syncRef=new Runnable[1];
-  syncRef[0]=()->{
+  final boolean[] lastActiveState={false,false};
+  final Runnable syncStatusOnly=()->{
    boolean active=service.sleepModeActive();
    boolean timerOn=service.sleepTimerActive();
    int defMin=SleepMode.defaultMinutes(act);
    int curAmb=SleepMode.ambientType(act);
-   int curMix=SleepMode.ambientMixPct(act);
    boolean curSoft=SleepMode.softProtect(act);
    int curCap=SleepMode.volCapPct(act);
-   boolean curRestore=SleepMode.autoRestore(act);
 
    if(active){
     statusTitle.setText("睡眠模式运行中 · "+service.sleepTimerSummary());
@@ -205,26 +203,53 @@ final class SleepModeUi {
     sb.append(" · ").append(curCap>0?("音量锁≤"+curCap+"%"):"音量不限");
     if(curAmb>SleepAmbientEngine.OFF)sb.append(" · ").append(SleepAmbientEngine.SHORT_NAMES[curAmb]);
     statusSub.setText(sb.toString());
-    stylePrimaryBtn(act,primaryBtn,true,"退出睡眠模式并还原白天设置");
    }else if(timerOn){
     statusTitle.setText("普通定时运行中 · "+service.sleepTimerSummary());
     statusTitle.setTextColor(Color.WHITE);
     statusSub.setText("点下方按钮可切换为完整睡眠模式（含防惊醒柔音与音量锁）");
-    stylePrimaryBtn(act,primaryBtn,false,"开启完整睡眠模式（"+defMin+" 分钟）");
    }else{
     statusTitle.setText("睡眠模式未开启");
     statusTitle.setTextColor(Color.WHITE);
     statusSub.setText("开启后不改动白天调音预设，醒来自动还原音量与原始听感");
-    stylePrimaryBtn(act,primaryBtn,false,"一键开启睡眠模式（"+defMin+" 分钟）");
    }
+   if(lastActiveState[0]!=active || lastActiveState[1]!=timerOn){
+    lastActiveState[0]=active;lastActiveState[1]=timerOn;
+    if(active)stylePrimaryBtn(act,primaryBtn,true,"退出睡眠模式并还原白天设置");
+    else if(timerOn)stylePrimaryBtn(act,primaryBtn,false,"开启完整睡眠模式（"+defMin+" 分钟）");
+    else stylePrimaryBtn(act,primaryBtn,false,"一键开启睡眠模式（"+defMin+" 分钟）");
+   }
+   PlayerService.Track curTr=service.current();
+   boolean showExitAmb=service.isAmbientOnlyActive() && curTr!=null && !SleepMode.URL_SSN.equals(curTr.url);
+   int wantVis=showExitAmb?View.VISIBLE:View.GONE;
+   if(exitAmbBtn.getVisibility()!=wantVis)exitAmbBtn.setVisibility(wantVis);
+  };
 
-   exitAmbBtn.setVisibility(service.isAmbientOnlyActive()?View.VISIBLE:View.GONE);
+  final Runnable[] syncRef=new Runnable[1];
+  syncRef[0]=()->{
+   boolean active=service.sleepModeActive();
+   boolean timerOn=service.sleepTimerActive();
+   boolean stopAfter=service.sleepStopAfterCurrent();
+   int defMin=SleepMode.defaultMinutes(act);
+   int curAmb=SleepMode.ambientType(act);
+   int curMix=SleepMode.ambientMixPct(act);
+   boolean curSoft=SleepMode.softProtect(act);
+   int curCap=SleepMode.volCapPct(act);
+   boolean curRestore=SleepMode.autoRestore(act);
+
+   lastActiveState[0]=active;lastActiveState[1]=timerOn;
+   if(active)stylePrimaryBtn(act,primaryBtn,true,"退出睡眠模式并还原白天设置");
+   else if(timerOn)stylePrimaryBtn(act,primaryBtn,false,"开启完整睡眠模式（"+defMin+" 分钟）");
+   else stylePrimaryBtn(act,primaryBtn,false,"一键开启睡眠模式（"+defMin+" 分钟）");
+   syncStatusOnly.run();
    styleFlatNeutral(act,exitAmbBtn);
 
+   boolean isPreset=false;
    for(int i=0;i<durBtns.length;i++){
-    boolean sel=durMins[i]>0 && durMins[i]==defMin;
+    if(durMins[i]>0 && durMins[i]==defMin)isPreset=true;
+    boolean sel=(durMins[i]==0)?stopAfter:(!stopAfter && durMins[i]==defMin);
     stylePill(act,durBtns[i],sel);
    }
+   minInput.setHint(isPreset?"自定义 5～120 分钟（严控整夜伤耳）":("自定义 5～120 分钟（当前默认 "+defMin+" 分）"));
 
    for(int i=0;i<ambTypes.length;i++){
     stylePill(act,ambBtns[i],ambTypes[i]==curAmb);
@@ -276,6 +301,10 @@ final class SleepModeUi {
    final int m=durMins[i];
    durBtns[i].setOnClickListener(v->{
     if(m==0){
+     if(service.isAmbientOnlyActive()){
+      act.toast("纯声景为连续合成，请选择定时分钟数");
+      return;
+     }
      service.startSleepMode(0,true);
      act.toast("睡眠模式：播完当前歌曲后停止并还原设置");
     }else{
@@ -304,6 +333,9 @@ final class SleepModeUi {
    ambBtns[i].setOnClickListener(v->{
     SleepMode.setAmbientType(act,type);
     service.applySleepSettingsChanged();
+    if(type>SleepAmbientEngine.OFF && !service.sleepModeActive()){
+     act.toast("已选 "+SleepAmbientEngine.SHORT_NAMES[type]+"，点上方开启睡眠模式即可生效");
+    }
     syncRef[0].run();
     act.refresh();
    });
@@ -357,7 +389,7 @@ final class SleepModeUi {
   final Runnable[] liveTick=new Runnable[1];
   liveTick[0]=()->{
    if(act.isFinishing() || act.isDestroyed() || holder[0]==null || !holder[0].isShowing())return;
-   syncRef[0].run();
+   syncStatusOnly.run();
    handler.postDelayed(liveTick[0],1000L);
   };
   AlertDialog dlg=new AlertDialog.Builder(act)

@@ -572,7 +572,7 @@ public final class UsbDacDriver {
     }
     if(bestProf==null || bestRate<=0){if(statusOut!=null)statusOut[0]="USB 解码器没有匹配的采样率档位";return null;}
     if(!programClockAndAlt(conn,fd,dac,bestProf,bestRate,clockCache)){if(statusOut!=null)statusOut[0]="切换 USB 解码器采样率档位失败";return null;}
-    int safeVol=UsbExclusive.clampSafeUacVolume(UsbExclusive.uacVolume(context),UsbExclusive.earCareEnabled(context),UsbExclusive.earCareMaxUacVol(context));
+    int safeVol=Math.max(0,Math.min(SleepMode.effectiveUacCap(context),UsbExclusive.uacVolume(context)));
     FeatureVol fv=probeAndInitFeatureUnit(conn,dac,safeVol,UsbExclusive.uacHwVolume(context));
     int speed=nativeGetSpeed(fd);
     boolean highSpeed=speed>=3 || (speed==0 && bestProf.uacVersion==2);
@@ -655,7 +655,7 @@ public final class UsbDacDriver {
      if(statusOut!=null)statusOut[0]="切换 USB 解码器 DSD 时钟失败";
      return null;
     }
-    int safeVol=UsbExclusive.clampSafeUacVolume(UsbExclusive.uacVolume(context),UsbExclusive.earCareEnabled(context),UsbExclusive.earCareMaxUacVol(context));
+    int safeVol=Math.max(0,Math.min(SleepMode.effectiveUacCap(context),UsbExclusive.uacVolume(context)));
     FeatureVol fv=probeAndInitFeatureUnit(conn,dac,safeVol,UsbExclusive.uacHwVolume(context));
     int speed=nativeGetSpeed(fd);
     boolean highSpeed=speed>=3 || (speed==0 && bestProf.uacVersion==2);

@@ -1,5 +1,22 @@
 # G music 更新日志
 
+## 2.14（v2.13 全链路深度体检修复：6 项 P0 + 8 项 P1 缺陷根治与声学/交互打磨）
+
+- **P0 睡眠模式可靠性、息屏音量锁与安全还原根治**（[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[SleepMode.java](src/cn/pulse/player/SleepMode.java)、[UsbDacDriver.java](src/cn/pulse/player/UsbDacDriver.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)）：
+  1. **修复杀进程冷启动「僵尸睡眠模式」永不恢复**：`PlayerService.onCreate()` 不再被 `sleepTimerActive()` 误拦，次日重启强制完整还原白天音量并清除挂起睡眠状态；`onDestroy()` 同步兜底还原；
+  2. **修复退出睡眠模式后 USB DAC 音量卡死在 35%**：新增 `applyRestoredUacVolume()` 直推底层硬件与浮点增益，彻底消除 `clamped == prev` 提前返回导致的真机不恢复；`UsbDacDriver` 握手起播音量与 `SleepMode.effectiveUacCap()` 同步对齐；
+  3. **消除睡眠还原误炸外放喇叭风险**：快照增加外接设备状态与实际限幅标记（仅在确实压低系统音量、外接路由未变且未被手动上调时才还原系统音量），避免夜间拔掉耳机/蓝牙后次日手机外放突然拉满；
+  4. **补齐息屏 / 后台 / 弹窗态系统音量锁**：服务层监听 `VOLUME_CHANGED_ACTION` 并在 `sleepTick` 周期兜底限幅，非 USB 蓝牙/有线/外放链路在锁屏翻身误按音量加时也能立刻拦住；
+  5. **修复外放保护与 A/B 对比清空睡眠/学习层**：`HiFiDsp.Processor` 新增 14 参 `speakerSafe` 重载，外放时仅屏蔽耳机 EQ/声场/卷积等易破音模块，完整保留睡眠防惊醒、学习稳态/去人声/16Hz 幅调与声景混音；开启睡眠/学习模式自动解除 A/B 原声旁路；
+  6. **堵住纯声景整夜无限播放与空队列幽灵音流**：拦截纯声景状态下的「播完本首」、修正 `stopAfterCurrent` 跳过有限倒计时的边界，以及 `play(n)`/`next()`/`removeTrack()` 在空队列下残留无法暂停的幽灵纯声景。
+- **P1 音频爆音、后台耗电与统计/云同步数据完整性修复**（[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[ListeningStats.java](src/cn/pulse/player/ListeningStats.java)、[CloudAccount.java](src/cn/pulse/player/CloudAccount.java)、[LibraryBackup.java](src/cn/pulse/player/LibraryBackup.java)）：
+  1. **消除 1 Hz 通知/写盘风暴**：`sleepTick` 仅在分钟变化或进入淡出阶段才刷新前台通知与持久化，听歌时长账本迁至独立 `listening_stats.xml`（自动无感迁移旧键）并采用 30 秒批量写盘 + 暂停/切歌/退后台/云同步立即 `flush()`，彻底不再每 1 秒重写整份 `library.xml`；
+  2. **根治 AAudio 停播 5ms 爆音与渐弱切歌回弹**：定时归零后不再向仍在排空的实时音频流瞬间回写 `1.0f` 增益；`buildAudioTrack()` 起播初值纳入 `sleepGain`；`AUDIOFOCUS_GAIN` 恢复焦点保留淡出增益；DSD 在睡眠/渐弱期自动走 PCM 浮点管线实现平滑淡出；
+  3. **修复首次云同步丢失本地统计 & 日均超过 24 小时**：`CloudAccount.mergeSnapshots(local, null)` 完整保留本地 `listeningStats`；`ListeningStats` 改用 `java.time` 修复夏令时午夜回拨丢时、增加 2000 年前异常时钟防护、拆分 `recordedDaysMs` 与 `legacyMs` 让日均时长恒 `<= 24h`，并新增单调 `legacyBeforeKey` 水印、旧版备份历史基线补齐及累计 60 秒自动触发云同步。
+- **P2 声学纯度与全界面细节打磨**（[SleepAmbientEngine.java](src/cn/pulse/player/SleepAmbientEngine.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[UsbExclusive.java](src/cn/pulse/player/UsbExclusive.java)、[FloatingLyrics.java](src/cn/pulse/player/FloatingLyrics.java)、[VivoAtomicBridge.java](src/cn/pulse/player/VivoAtomicBridge.java)、[SleepModeUi.java](src/cn/pulse/player/SleepModeUi.java)、[StudyModeUi.java](src/cn/pulse/player/StudyModeUi.java)、[ListeningStatsUi.java](src/cn/pulse/player/ListeningStatsUi.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)、[MainActivity.java](src/cn/pulse/player/MainActivity.java)、[FocusActivity.java](src/cn/pulse/player/FocusActivity.java)）：
+  1. **声学精校**：`SleepAmbientEngine` 7 阶粉红噪声极点与雨滴概率升级为采样率无关公式（44.1k–384kHz 听感完全一致）；`AdvParams.hash()` 排除 `ambientMixPct` 并跳过遥测重置，彻底消除拖动声景比例滑杆时的 12ms 卡顿；睡眠柔音期自动停用 `nightAir`（+2.4dB@11.2kHz）与向上响度均衡避免互搏；补齐单声道声景混音与 Biquad 关闭清零；
+  2. **纯声景与全端 UI 一致性**：桌面悬浮歌词与 vivo 原子随身听本地曲库排除 `ambient:*`；通知栏/媒体中心在纯声景下隐藏红心与无效进度拖动；横屏专注页支持纯声景单击暂停、睡眠时自动释放常亮锁屏；主屏调音徽标与调音台准确区分「睡眠音量锁 / 护耳上限」并显示睡眠/学习叠层；睡眠面板拆分轻量 1 秒状态刷新消除重绘抖动，学习面板点击「原声」不再误启动学习模式。
+
 ## 2.13（循证耳机睡眠模式 + 神经科学学习专注模式 + 全周期听歌时长统计）
 
 - **循证耳机睡眠模式与定时**（[SleepMode.java](src/cn/pulse/player/SleepMode.java)、[SleepAmbientEngine.java](src/cn/pulse/player/SleepAmbientEngine.java)、[SleepModeUi.java](src/cn/pulse/player/SleepModeUi.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：

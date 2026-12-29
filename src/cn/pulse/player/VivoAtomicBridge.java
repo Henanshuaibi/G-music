@@ -134,7 +134,8 @@ public final class VivoAtomicBridge {
  public static boolean isLocalTrack(PlayerService.Track t){
   if(t==null || t.url==null || t.url.isEmpty())return false;
   String u=t.url;
-  return !u.startsWith("https://") && !u.startsWith("http://")
+  return !SleepMode.isAmbientSource(u)
+   && !u.startsWith("https://") && !u.startsWith("http://")
    && !u.startsWith("bili:") && !u.startsWith("bili-link:")
    && !u.startsWith("yt:") && !u.startsWith("auto:");
  }

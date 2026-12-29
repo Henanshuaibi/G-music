@@ -27,9 +27,11 @@ public final class SleepAmbientEngine {
  private long rngL=0x243f6a8885a308d3L;
  private long rngR=0x13198a2e03707344L;
 
- // Paul Kellet 7-stage pink noise state per channel
+ // Paul Kellet 7-stage pink noise state per channel + sample-rate invariant poles/gains
  private double pL0,pL1,pL2,pL3,pL4,pL5,pL6;
  private double pR0,pR1,pR2,pR3,pR4,pR5,pR6;
+ private double pkA0=0.99886,pkA1=0.99332,pkA2=0.96900,pkA3=0.86650,pkA4=0.55000,pkA5=-0.7616;
+ private double pkB0=0.0555179,pkB1=0.0750759,pkB2=0.1538520,pkB3=0.3104856,pkB4=0.5329522,pkB5=0.0168980,pkB6=0.115926,pkW=0.5362;
 
  // Spectral shaping filters (1-pole / 2-pole cascades, recomputed on sampleRate change)
  private int cachedRate=0;
@@ -77,26 +79,26 @@ public final class SleepAmbientEngine {
 
  private double nextPinkL(){
   double w=nextWhiteL();
-  pL0=0.99886*pL0+w*0.0555179;
-  pL1=0.99332*pL1+w*0.0750759;
-  pL2=0.96900*pL2+w*0.1538520;
-  pL3=0.86650*pL3+w*0.3104856;
-  pL4=0.55000*pL4+w*0.5329522;
-  pL5=-0.7616*pL5-w*0.0168980;
-  double out=(pL0+pL1+pL2+pL3+pL4+pL5+pL6+w*0.5362)*0.11;
-  pL6=w*0.115926;
+  pL0=pkA0*pL0+w*pkB0;
+  pL1=pkA1*pL1+w*pkB1;
+  pL2=pkA2*pL2+w*pkB2;
+  pL3=pkA3*pL3+w*pkB3;
+  pL4=pkA4*pL4+w*pkB4;
+  pL5=pkA5*pL5-w*pkB5;
+  double out=(pL0+pL1+pL2+pL3+pL4+pL5+pL6+w*pkW)*0.11;
+  pL6=w*pkB6;
   return out;
  }
  private double nextPinkR(){
   double w=nextWhiteR();
-  pR0=0.99886*pR0+w*0.0555179;
-  pR1=0.99332*pR1+w*0.0750759;
-  pR2=0.96900*pR2+w*0.1538520;
-  pR3=0.86650*pR3+w*0.3104856;
-  pR4=0.55000*pR4+w*0.5329522;
-  pR5=-0.7616*pR5-w*0.0168980;
-  double out=(pR0+pR1+pR2+pR3+pR4+pR5+pR6+w*0.5362)*0.11;
-  pR6=w*0.115926;
+  pR0=pkA0*pR0+w*pkB0;
+  pR1=pkA1*pR1+w*pkB1;
+  pR2=pkA2*pR2+w*pkB2;
+  pR3=pkA3*pR3+w*pkB3;
+  pR4=pkA4*pR4+w*pkB4;
+  pR5=pkA5*pR5-w*pkB5;
+  double out=(pR0+pR1+pR2+pR3+pR4+pR5+pR6+w*pkW)*0.11;
+  pR6=w*pkB6;
   return out;
  }
 
@@ -109,6 +111,23 @@ public final class SleepAmbientEngine {
   int sr=Math.max(8000,fs);
   if(sr==cachedRate)return;
   cachedRate=sr;
+  // Scale Kellet pink poles from 44.1 kHz reference so 48k / 96k / 192k / 352.8k keep consistent warm tonal balance
+  double r=44100.0/sr;
+  double bScale=Math.sqrt(r);
+  pkA0=Math.pow(0.99886,r);
+  pkA1=Math.pow(0.99332,r);
+  pkA2=Math.pow(0.96900,r);
+  pkA3=Math.pow(0.86650,r);
+  pkA4=Math.pow(0.55000,r);
+  pkA5=(sr<=52000)?-0.7616:-0.7616*Math.min(1.0,r);
+  pkB0=0.0555179*bScale;
+  pkB1=0.0750759*bScale;
+  pkB2=0.1538520*bScale;
+  pkB3=0.3104856*bScale;
+  pkB4=0.5329522*bScale;
+  pkB5=0.0168980*bScale;
+  pkB6=0.115926*bScale;
+  pkW=0.5362*bScale;
   lpPinkA=onePoleAlpha(3600.0,sr);
   lpRainA=onePoleAlpha(2500.0,sr);
   lpOceanLowA=onePoleAlpha(380.0,sr);
@@ -211,15 +230,15 @@ public final class SleepAmbientEngine {
     double pL=nextPinkL(),pR=nextPinkR();
     lpL1+=lpRainA*(pL-lpL1);
     lpR1+=lpRainA*(pR-lpR1);
-    // Trigger sparse, gentle raindrop micro-resonators
-    if(dropAmpL<0.002 && Math.abs(nextWhiteL())<dropProb*2.0){
+    // Trigger sparse, gentle raindrop micro-resonators (|Uniform(-1,1)| is Uniform(0,1))
+    if(dropAmpL<0.002 && Math.abs(nextWhiteL())<dropProb){
      double freq=1350.0+Math.abs(nextWhiteL())*1950.0;
      dropIncL=2.0*Math.PI*freq*invSr;
      dropDecayL=Math.exp(-invSr/0.0065);
      dropAmpL=0.06+0.09*Math.abs(nextWhiteL());
      dropPhaseL=0.0;
     }
-    if(dropAmpR<0.002 && Math.abs(nextWhiteR())<dropProb*2.0){
+    if(dropAmpR<0.002 && Math.abs(nextWhiteR())<dropProb){
      double freq=1350.0+Math.abs(nextWhiteR())*1950.0;
      dropIncR=2.0*Math.PI*freq*invSr;
      dropDecayR=Math.exp(-invSr/0.0065);

@@ -2030,6 +2030,7 @@ public final class UsbExclusiveCheck {
 
   System.out.println("PASS: v2.10/v2.11/v2.12 Suite (Smart Auto-Tune + 8 Zero-Overlap Modes + USB Safety + WebDAV Security + v2.12 Fixes)");
   runV213Suite();
+  runV214Suite();
  }
  private static void runV213Suite()throws Exception{
   // 1. SleepAmbientEngine: 4 modes across 44.1k / 48k / 96k Hz (finite, bounded, stereo decorrelated)
@@ -2182,6 +2183,132 @@ public final class UsbExclusiveCheck {
    "v2.13 CloudAccount CRDT merges multi-device listeningStats monotonically via Math.max");
 
   System.out.println("PASS: v2.13 Suite (Sleep 0.1Hz/Rain/Pink/SSN + -3dBTP Softening + 16Hz Beta AM + Daily Stats & Cloud CRDT)");
+ }
+ private static void runV214Suite()throws Exception{
+  // 1. SleepAmbientEngine sample-rate invariance across 44.1kHz vs 192kHz (pink, ocean, SSN, rain)
+  for(int mode:new int[]{SleepAmbientEngine.PINK,SleepAmbientEngine.OCEAN_01HZ,SleepAmbientEngine.SPEECH_MASK,SleepAmbientEngine.RAIN}){
+   SleepAmbientEngine e44=new SleepAmbientEngine(),e192=new SleepAmbientEngine();
+   float[] b44=new float[4096*2],b192=new float[16384*2];
+   double sum44=0,sum192=0,pk192=0;
+   for(int k=0;k<8;k++){
+    e44.fillStereo(b44,0,4096,2,44100,mode,0.85f);
+    e192.fillStereo(b192,0,16384,2,192000,mode,0.85f);
+    if(k>=2){
+     for(float v:b44)sum44+=v*v;
+     for(float v:b192){sum192+=v*v;pk192=Math.max(pk192,Math.abs(v));}
+    }
+   }
+   double rms44=Math.sqrt(sum44/(6.0*b44.length)),rms192=Math.sqrt(sum192/(6.0*b192.length));
+   double ratio=rms192/Math.max(1e-6,rms44);
+   expect(ratio>0.60 && ratio<1.65 && pk192<0.92,"v2.14 SleepAmbientEngine rate-invariant RMS 44.1k vs 192k mode="+mode+" rms44="+rms44+" rms192="+rms192+" pk192="+pk192);
+  }
+
+  // 2. AdvParams.hash() ignores ambientMixPct slider drag (no 12ms crossfade stutter) & hasOverlayActive()
+  HiFiDsp.AdvParams mix15=new HiFiDsp.AdvParams(0,0,100,100,0,0,0,0,0,0,false,0,true,false,StudyMode.BETA_OFF,SleepAmbientEngine.OCEAN_01HZ,15);
+  HiFiDsp.AdvParams mix40=new HiFiDsp.AdvParams(0,0,100,100,0,0,0,0,0,0,false,0,true,false,StudyMode.BETA_OFF,SleepAmbientEngine.OCEAN_01HZ,40);
+  HiFiDsp.AdvParams mixOff=new HiFiDsp.AdvParams(0,0,100,100,0,0,0,0,0,0,false,0,true,false,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0);
+  expect(mix15.hash()==mix40.hash() && mix15.hash()!=mixOff.hash(),"v2.14 AdvParams.hash() keeps mix slider drag glitch-free while detecting ON/OFF toggle");
+  expect(!HiFiDsp.AdvParams.DEFAULT.hasOverlayActive() && mix15.hasOverlayActive(),"v2.14 AdvParams.hasOverlayActive() distinguishes overlays from default");
+
+  // 3. HiFiDsp speakerSafe bypasses headphone EQ while preserving Sleep/Study overlays
+  HiFiDsp.Config ieCfg=HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,1,null);
+  HiFiDsp.Processor spkDsp=new HiFiDsp.Processor();
+  float[] spkPlain=new float[4096*2];
+  for(int f=0;f<4096;f++){float s=(float)(0.4*Math.sin(2.0*Math.PI*1000.0*f/48000.0));spkPlain[f*2]=s;spkPlain[f*2+1]=s;}
+  float[] spkRef=spkPlain.clone();
+  spkDsp.process(spkPlain,0,spkPlain.length,2,48000,ieCfg,false,true,1.0f,false,false,false,HiFiDsp.AdvParams.DEFAULT,true);
+  expect(Arrays.equals(spkPlain,spkRef),"v2.14 speakerSafe with no Sleep/Study overlay stays 100% bit-identical bypass");
+
+  HiFiDsp.AdvParams sleepOnlyAdv=new HiFiDsp.AdvParams(0,0,100,100,0,0,0,-60,0,0,false,0,true,false,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0);
+  HiFiDsp.Processor spkSleepDsp=new HiFiDsp.Processor();
+  float[] spkHot=new float[8192*2];
+  for(int f=0;f<8192;f++){float s=(float)(0.95*Math.sin(2.0*Math.PI*6000.0*f/48000.0));spkHot[f*2]=s;spkHot[f*2+1]=s;}
+  spkSleepDsp.process(spkHot,0,spkHot.length,2,48000,ieCfg,false,true,1.0f,false,false,false,sleepOnlyAdv,true);
+  double spkHotPk=0;
+  for(int i=4096*2;i<spkHot.length;i++)spkHotPk=Math.max(spkHotPk,Math.abs(spkHot[i]));
+  expect(spkHotPk<=0.72,"v2.14 speakerSafe preserves Sleep Mode -3.0 dBTP anti-startle protection on phone speaker: pk="+spkHotPk);
+
+  // 4. Sleep Soft disables nightAir (+2.4dB @ 11.2kHz) conflict and disables upward loudnessNorm boost on quiet lullabies
+  HiFiDsp.Config nightAndNormCfg=new HiFiDsp.Config(0,0,0,0,0,true,0,0,0,0,true,false,true,ParametricEq.EMPTY,0,0,0,false,0,0,0,100);
+  float[] hiDry=new float[8192*2],hiSleep=new float[8192*2];
+  for(int f=0;f<8192;f++){float s=(float)(0.20*Math.sin(2.0*Math.PI*11200.0*f/48000.0));hiDry[f*2]=hiDry[f*2+1]=s;hiSleep[f*2]=hiSleep[f*2+1]=s;}
+  HiFiDsp.Processor pNightOff=new HiFiDsp.Processor(),pNightSleep=new HiFiDsp.Processor();
+  pNightOff.process(hiDry,0,hiDry.length,2,48000,new HiFiDsp.Config(0,0,0,0,0,false,0,0,0,0,false,false,true,ParametricEq.EMPTY,0,0,0,false,0,0,0,100),false,true,0.12f,false,false,false,HiFiDsp.AdvParams.DEFAULT,false);
+  pNightSleep.process(hiSleep,0,hiSleep.length,2,48000,new HiFiDsp.Config(0,0,0,0,0,false,0,0,0,0,false,false,true,ParametricEq.EMPTY,0,0,0,false,0,0,0,100),false,true,0.12f,false,false,false,sleepOnlyAdv,false);
+  double ampNight=dftAmp(hiDry,4096,4096,48000,11200.0),ampSleep=dftAmp(hiSleep,4096,4096,48000,11200.0);
+  expect(ampSleep<0.16 && ampSleep<ampNight*0.75,"v2.14 Sleep Soft suppresses nightAir boost so 11.2kHz rolls off smoothly: sleep="+ampSleep+" night="+ampNight);
+
+  float[] quietNorm=new float[48000*2],quietSleep=new float[48000*2];
+  for(int f=0;f<48000;f++){float s=(float)(0.04*Math.sin(2.0*Math.PI*1000.0*f/48000.0));quietNorm[f*2]=quietNorm[f*2+1]=s;quietSleep[f*2]=quietSleep[f*2+1]=s;}
+  HiFiDsp.Processor pNorm=new HiFiDsp.Processor(),pCalm=new HiFiDsp.Processor();
+  pNorm.process(quietNorm,0,quietNorm.length,2,48000,nightAndNormCfg,false,true,1.0f,false,false,false,HiFiDsp.AdvParams.DEFAULT,false);
+  pCalm.process(quietSleep,0,quietSleep.length,2,48000,nightAndNormCfg,false,true,1.0f,false,false,false,sleepOnlyAdv,false);
+  double qNormAmp=dftAmp(quietNorm,36000,4096,48000,1000.0),qSleepAmp=dftAmp(quietSleep,36000,4096,48000,1000.0);
+  expect(qNormAmp>0.055 && qSleepAmp<=0.043,"v2.14 Sleep Soft prevents loudnessNorm upward boost on quiet lullabies: norm="+qNormAmp+" sleep="+qSleepAmp);
+
+  // 5. Mono doAmbientMix works without dropping ambient layer
+  HiFiDsp.Processor monoDsp=new HiFiDsp.Processor();
+  float[] monoBuf=new float[4096];
+  monoDsp.process(monoBuf,0,monoBuf.length,1,48000,new HiFiDsp.Config(0,0),false,true,1.0f,false,false,false,mix40,false);
+  double monoSum=0;for(float v:monoBuf)monoSum+=v*v;
+  expect(Math.sqrt(monoSum/monoBuf.length)>0.005,"v2.14 Mono channel supports ambient soundscape mix cleanly");
+
+  // 6. ListeningStats DST midnight fall-back (America/Havana 2026-11-01), RTC guard, recordedDaysMs daily avg, ensureLegacyFloor, legacyBeforeKey CRDT, flush()
+  final String[] dstBox={""};
+  final int[] writeCount={0};
+  ListeningStats dstStats=new ListeningStats(new ListeningStats.Storage(){
+   public String read(){return dstBox[0];}
+   public void write(String s){dstBox[0]=s;writeCount[0]++;}
+  });
+  java.util.TimeZone havana=java.util.TimeZone.getTimeZone("America/Havana");
+  long nov1_0005_edt=java.time.ZonedDateTime.of(2026,11,1,0,5,0,0,java.time.ZoneId.of("America/Havana")).toInstant().toEpochMilli();
+  dstStats.record(15*60_000L,nov1_0005_edt,false,havana); // 10m on Oct 31 + 5m on Nov 1
+  long nov1_0010_est=nov1_0005_edt+65*60_000L; // 00:10 EST (repeated hour after 01:00->00:00 fall-back: 70m into Nov 1)
+  dstStats.record(20*60_000L,nov1_0010_est,false,havana); // all 20m inside Nov 1
+  ListeningStats.Summary dstSum=dstStats.summarize(nov1_0010_est,havana);
+  expect(dstSum.todayMs==25*60_000L && dstSum.totalMs==35*60_000L,"v2.14 ListeningStats handles DST midnight fall-back without dropping minutes: today="+dstSum.todayMs+" total="+dstSum.totalMs);
+  int writesBefore=writeCount[0];
+  dstStats.record(60_000L,nov1_0010_est+60_000L,false,havana); // batched (within 30s)
+  expect(writeCount[0]==writesBefore,"v2.14 ListeningStats batches rapid writes within 30s interval");
+  dstStats.flush();
+  expect(writeCount[0]==writesBefore+1,"v2.14 ListeningStats.flush() persists dirty ledger immediately");
+
+  // Pre-2000 RTC guard & recordedDaysMs daily average <= 24h
+  final String[] avgBox={""};
+  ListeningStats avgStats=new ListeningStats(new ListeningStats.Storage(){public String read(){return avgBox[0];}public void write(String s){avgBox[0]=s;}});
+  avgStats.record(60_000L,10_000L,false,java.util.TimeZone.getTimeZone("UTC"));
+  expect(avgStats.snapshot().totalMillis()==0L,"v2.14 ListeningStats ignores pre-2000 bogus RTC timestamps");
+  avgStats.ensureLegacyFloor(100L*3_600_000L);
+  avgStats.ensureLegacyFloor(50L*3_600_000L); // idempotent when total >= floor
+  avgStats.record(30*60_000L,nov1_0010_est,false,java.util.TimeZone.getTimeZone("UTC"));
+  ListeningStats.Summary avgSum=avgStats.summarize(nov1_0010_est,java.util.TimeZone.getTimeZone("UTC"));
+  expect(avgSum.legacyMs==100L*3_600_000L && avgSum.recordedDaysMs==30*60_000L && avgSum.activeDays==1 && avgSum.recordedDaysMs/avgSum.activeDays==30*60_000L,
+   "v2.14 ListeningStats separates legacyMs from recordedDaysMs so daily average never exceeds 24h");
+
+  // legacyBeforeKey CRDT watermark round-trip & merge
+  java.util.TreeMap<String,Long> m1=new java.util.TreeMap<>(),m2=new java.util.TreeMap<>();
+  m1.put("2020-01-01",60_000L);m1.put("2026-12-28",120_000L);
+  m2.put("2026-12-28",180_000L);
+  ListeningStats.Data wmA=new ListeningStats.Data(100_000L,0L,"",m1,Collections.emptyMap());
+  ListeningStats.Data wmB=new ListeningStats.Data(200_000L,0L,"2022-01-01",m2,Collections.emptyMap());
+  ListeningStats.Data wmMerged=ListeningStats.Data.fromJson(ListeningStats.Data.mergeData(wmA,wmB).toJson());
+  expect("2022-01-01".equals(wmMerged.legacyBeforeKey) && !wmMerged.days.containsKey("2020-01-01") && wmMerged.days.get("2026-12-28")==180_000L,
+   "v2.14 ListeningStats CRDT respects legacyBeforeKey watermark across devices");
+
+  // 7. CloudAccount.mergeSnapshots(local, null) preserves local listeningStats on first cloud sync (P0 fix)
+  CloudAccount.Snapshot firstLocal=new CloudAccount.Snapshot(Collections.emptyList(),Collections.emptyMap(),Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),0,null,wmB);
+  CloudAccount.Snapshot firstMerged=CloudAccount.mergeSnapshots(firstLocal,null);
+  expect(firstMerged.listeningStats!=null && firstMerged.listeningStats.legacyMs==200_000L && firstMerged.listeningStats.days.get("2026-12-28")==180_000L,
+   "v2.14 CloudAccount.mergeSnapshots(local, null) preserves local listeningStats on first sync");
+
+  // 8. VivoAtomicBridge excludes ambient:* soundscapes from local track browse list
+  ArrayList<PlayerService.Track> qMix=new ArrayList<>();
+  qMix.add(SleepMode.ambientTrackForType(SleepAmbientEngine.OCEAN_01HZ));
+  qMix.add(new PlayerService.Track("Local Song","Artist","content://media/external/audio/1",180000));
+  ArrayList<PlayerService.Track> localCollected=VivoAtomicBridge.collectLocalTracks(qMix,Collections.emptyList(),Collections.emptyList());
+  expect(localCollected.size()==1 && localCollected.get(0).url.startsWith("content://"),"v2.14 VivoAtomicBridge.collectLocalTracks excludes ambient:* soundscapes");
+
+  System.out.println("PASS: v2.14 Suite (Rate-Invariant Ambient + speakerSafe/SleepSoft DSP + DST/RTC/Flush Stats + First-Sync CRDT + Vivo Filter)");
  }
  private static byte[] buildSyntheticHdf5Sofa(int fs,int irLen){
   // Build a genuine spec-compliant HDF5 Superblock v2 file containing Data.IR [12][2][irLen], SourcePosition [12][3], Data.SamplingRate [1]
