@@ -51,9 +51,12 @@ final class ListeningStatsUi {
   vdLp.leftMargin=UiStyle.dp(act,10);vdLp.rightMargin=UiStyle.dp(act,12);
   hero.addView(vDiv,vdLp);
   LinearLayout totalCol=metricCol(act,"累计总时长",ListeningStats.formatDuration(sum.totalMs),Color.WHITE);
-  if(sum.legacyMs>0L){
+  String totalSub=sum.deviceCount>1
+   ?(sum.legacyMs>0L?("已汇总 "+sum.deviceCount+" 台设备 · 含历史时长"):("已汇总 "+sum.deviceCount+" 台设备"))
+   :(sum.legacyMs>0L?"含升级前历史时长":"");
+  if(!totalSub.isEmpty()){
    TextView leg=new TextView(act);
-   leg.setText("含升级前历史时长");
+   leg.setText(totalSub);
    leg.setTextSize(10f);
    leg.setTextColor(UiStyle.TEXT_MUTED);
    LinearLayout.LayoutParams lLp=new LinearLayout.LayoutParams(-1,-2);
@@ -178,7 +181,7 @@ final class ListeningStatsUi {
   }
 
   TextView foot=new TextView(act);
-  foot.setText("独立自然日时长账本，清除推荐记录不会丢失统计；随 JSON 备份与加密云同步自动合并。");
+  foot.setText("独立分设备时长账本，手机与平板登录同一云账号自动精准相加不重复；清除推荐记录不会丢失统计。");
   foot.setTextSize(10.5f);
   foot.setTextColor(UiStyle.TEXT_MUTED);
   foot.setLineSpacing(0,1.25f);

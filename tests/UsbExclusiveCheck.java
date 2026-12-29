@@ -2031,6 +2031,7 @@ public final class UsbExclusiveCheck {
   System.out.println("PASS: v2.10/v2.11/v2.12 Suite (Smart Auto-Tune + 8 Zero-Overlap Modes + USB Safety + WebDAV Security + v2.12 Fixes)");
   runV213Suite();
   runV214Suite();
+  runV215Suite();
  }
  private static void runV213Suite()throws Exception{
   // 1. SleepAmbientEngine: 4 modes across 44.1k / 48k / 96k Hz (finite, bounded, stereo decorrelated)
@@ -2309,6 +2310,126 @@ public final class UsbExclusiveCheck {
   expect(localCollected.size()==1 && localCollected.get(0).url.startsWith("content://"),"v2.14 VivoAtomicBridge.collectLocalTracks excludes ambient:* soundscapes");
 
   System.out.println("PASS: v2.14 Suite (Rate-Invariant Ambient + speakerSafe/SleepSoft DSP + DST/RTC/Flush Stats + First-Sync CRDT + Vivo Filter)");
+ }
+ private static void runV215Suite()throws Exception{
+  java.util.TimeZone utc=java.util.TimeZone.getTimeZone("UTC");
+  long dec29_1200=java.time.ZonedDateTime.of(2026,12,29,12,0,0,0,java.time.ZoneId.of("UTC")).toInstant().toEpochMilli();
+  long dec28_1800=java.time.ZonedDateTime.of(2026,12,28,18,0,0,0,java.time.ZoneId.of("UTC")).toInstant().toEpochMilli();
+
+  // 1. Device ID generator & validator + localDeviceId persistence across restarts
+  String genA=ListeningStats.generateDeviceId(),genB=ListeningStats.generateDeviceId();
+  expect(ListeningStats.validDeviceId(genA) && !ListeningStats.LEGACY_DEVICE.equals(genA) && !genA.equals(genB),
+   "v2.15 generateDeviceId produces distinct valid non-legacy IDs: "+genA+" / "+genB);
+  expect(!ListeningStats.validDeviceId("") && !ListeningStats.validDeviceId("Bad ID!") && ListeningStats.validDeviceId(ListeningStats.LEGACY_DEVICE),
+   "v2.15 validDeviceId enforces safe format while allowing '_' legacy slot");
+
+  final String[] persistBox={""};
+  ListeningStats pReload1=new ListeningStats(new ListeningStats.Storage(){public String read(){return persistBox[0];}public void write(String s){persistBox[0]=s;}});
+  pReload1.record(5*60_000L,dec29_1200,false,utc);pReload1.flush();
+  ListeningStats pReload2=new ListeningStats(new ListeningStats.Storage(){public String read(){return persistBox[0];}public void write(String s){persistBox[0]=s;}});
+  expect(pReload1.deviceId().equals(pReload2.deviceId()),"v2.15 ListeningStats reloads persisted localDeviceId cleanly");
+
+  // 2. Same-day Phone (40m music + 20m study) + Tablet (30m music + 15m study) -> exact 70m / 35m / deviceCount==2
+  final String[] phoneBox={""},tabletBox={""};
+  ListeningStats phone=new ListeningStats(new ListeningStats.Storage(){public String read(){return phoneBox[0];}public void write(String s){phoneBox[0]=s;}},"d_phone001");
+  ListeningStats tablet=new ListeningStats(new ListeningStats.Storage(){public String read(){return tabletBox[0];}public void write(String s){tabletBox[0]=s;}},"d_tablet02");
+  phone.record(20*60_000L,dec29_1200,false,utc);
+  phone.record(20*60_000L,dec29_1200+20*60_000L,true,utc); // 40m total, 20m study
+  phone.flush();
+  tablet.record(15*60_000L,dec29_1200,false,utc);
+  tablet.record(15*60_000L,dec29_1200+15*60_000L,true,utc); // 30m total, 15m study
+  tablet.flush();
+
+  // Simulate bidirectional cloud sync via CloudAccount.mergeSnapshots + encodeSnapshotJson
+  CloudAccount.Snapshot sPhone=new CloudAccount.Snapshot(Collections.emptyList(),Collections.emptyMap(),Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),0,null,phone.snapshot());
+  org.json.JSONObject cloudObj=new org.json.JSONObject(CloudAccount.encodeSnapshotJson(CloudAccount.mergeSnapshots(sPhone,null)));
+  CloudAccount.Snapshot sTablet=new CloudAccount.Snapshot(Collections.emptyList(),Collections.emptyMap(),Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),0,null,tablet.snapshot());
+  CloudAccount.Snapshot merged1=CloudAccount.mergeSnapshots(sTablet,cloudObj);
+  tablet.merge(merged1.listeningStats);
+  cloudObj=new org.json.JSONObject(CloudAccount.encodeSnapshotJson(merged1));
+  CloudAccount.Snapshot merged2=CloudAccount.mergeSnapshots(sPhone,cloudObj);
+  phone.merge(merged2.listeningStats);
+
+  ListeningStats.Summary sumPhone=phone.summarize(dec29_1200+30*60_000L,utc);
+  ListeningStats.Summary sumTablet=tablet.summarize(dec29_1200+30*60_000L,utc);
+  expect(sumPhone.todayMs==70*60_000L && sumTablet.todayMs==70*60_000L,
+   "v2.15 Phone(40m) + Tablet(30m) on same day sum to exact 70m on both devices: phone="+sumPhone.todayMs+" tablet="+sumTablet.todayMs);
+  expect(sumPhone.studyTodayMs==35*60_000L && sumTablet.studyTotalMs==35*60_000L && sumPhone.deviceCount==2 && sumTablet.deviceCount==2,
+   "v2.15 Multi-device study time sums to 35m and reports deviceCount=2");
+
+  // 3. Offline concurrent listening (Phone +20m -> 60m, Tablet +15m -> 45m) + 5 repeated syncs -> exact 105m, 100% idempotent
+  phone.record(20*60_000L,dec29_1200+60*60_000L,false,utc);phone.flush();
+  tablet.record(15*60_000L,dec29_1200+50*60_000L,false,utc);tablet.flush();
+  for(int round=0;round<5;round++){
+   CloudAccount.Snapshot pSnap=new CloudAccount.Snapshot(Collections.emptyList(),Collections.emptyMap(),Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),0,null,phone.snapshot());
+   CloudAccount.Snapshot mP=CloudAccount.mergeSnapshots(pSnap,cloudObj);
+   phone.merge(mP.listeningStats);
+   cloudObj=new org.json.JSONObject(CloudAccount.encodeSnapshotJson(mP));
+   CloudAccount.Snapshot tSnap=new CloudAccount.Snapshot(Collections.emptyList(),Collections.emptyMap(),Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),0,null,tablet.snapshot());
+   CloudAccount.Snapshot mT=CloudAccount.mergeSnapshots(tSnap,cloudObj);
+   tablet.merge(mT.listeningStats);
+   cloudObj=new org.json.JSONObject(CloudAccount.encodeSnapshotJson(mT));
+  }
+  expect(phone.summarize(dec29_1200+60*60_000L,utc).todayMs==105*60_000L && tablet.summarize(dec29_1200+60*60_000L,utc).todayMs==105*60_000L,
+   "v2.15 Offline concurrent play + 5 repeated bidirectional syncs stays exact 105m with zero inflation");
+
+  // 4. Seamless v1 -> v2 upgrade on BOTH already-synced v2.14 devices (shared 50m on Dec 28 must NOT double!)
+  String sharedV1="{\"v\":1,\"legacyMs\":3600000,\"baselineSynced\":true,\"days\":{\"2026-12-28\":3000000}}"; // 60m legacy + 50m Dec 28
+  final String[] upPBox={sharedV1},upTBox={sharedV1};
+  ListeningStats upPhone=new ListeningStats(new ListeningStats.Storage(){public String read(){return upPBox[0];}public void write(String s){upPBox[0]=s;}},"d_upphone1");
+  ListeningStats upTablet=new ListeningStats(new ListeningStats.Storage(){public String read(){return upTBox[0];}public void write(String s){upTBox[0]=s;}},"d_uptab002");
+  upPhone.record(10*60_000L,dec28_1800,false,utc);upPhone.flush(); // +10m on Dec 28
+  upTablet.record(25*60_000L,dec28_1800,false,utc);upTablet.flush(); // +25m on Dec 28
+  ListeningStats.Data upMerged=ListeningStats.Data.fromJson(ListeningStats.Data.mergeData(upPhone.snapshot(),upTablet.snapshot()).toJson());
+  expect(upMerged.legacyMs==60*60_000L && upMerged.days.get("2026-12-28")==85*60_000L && upMerged.totalMillis()==145*60_000L,
+   "v2.15 Dual v2.14->v2.15 upgrade deduplicates shared 50m+60m history in '_' and sums new 10m+25m = 85m exact: dec28="+upMerged.days.get("2026-12-28")+" total="+upMerged.totalMillis());
+
+  // 5. Mixed-version safety: older v2.14 client reads v2.15 top-level sum (105m), adds 5m, writes back v1 (110m without "devices")
+  // Merging that v1 back into v2.15 MUST yield 110m (floor), NEVER 215m!
+  org.json.JSONObject v2Json=phone.snapshot().toJson();
+  expect(v2Json.getInt("v")==2 && v2Json.getJSONObject("days").getLong("2026-12-29")==105*60_000L,
+   "v2.15 toJson emits top-level aggregated sums for v2.14 backward compatibility");
+  java.util.TreeMap<String,Long> oldV1Days=new java.util.TreeMap<>();
+  oldV1Days.put("2026-12-29",110*60_000L);
+  oldV1Days.put("2026-12-01",45*60_000L);
+  ListeningStats.Data oldV1Echo=new ListeningStats.Data(0L,0L,oldV1Days,Collections.emptyMap());
+  ListeningStats.Data mixedMerged=ListeningStats.Data.fromJson(ListeningStats.Data.mergeData(phone.snapshot(),oldV1Echo).toJson());
+  expect(mixedMerged.days.get("2026-12-29")==110*60_000L && mixedMerged.days.get("2026-12-01")==45*60_000L,
+   "v2.15 Mixed-version sync with legacy v2.14 client uses floor to prevent double-counting while keeping extra 5m & older days: dec29="+mixedMerged.days.get("2026-12-29"));
+
+  // 6. Single-day 24h cap across 2 devices (16h + 14h -> capped at 24h = 86_400_000L)
+  java.util.TreeMap<String,Long> h16=new java.util.TreeMap<>(),h14=new java.util.TreeMap<>();
+  h16.put("2026-12-29",16L*3_600_000L);
+  h14.put("2026-12-29",14L*3_600_000L);
+  java.util.TreeMap<String,ListeningStats.DeviceLedger> capDevs=new java.util.TreeMap<>();
+  capDevs.put("d_cap1",new ListeningStats.DeviceLedger(0L,0L,"",h16,Collections.emptyMap()));
+  capDevs.put("d_cap2",new ListeningStats.DeviceLedger(0L,0L,"",h14,Collections.emptyMap()));
+  ListeningStats.Data capData=new ListeningStats.Data(capDevs);
+  expect(capData.days.get("2026-12-29")==86_400_000L,"v2.15 Cross-device single-day sum stays capped at 24h");
+
+  // 7. Separate pre-v2.13 migrateBaselineIfNeeded on Phone (3h) + Tablet (2h) -> sums to 5h; JSON backup round-trip preserves slots & idempotency
+  final String[] migP={""},migT={""};
+  ListeningStats mPhone=new ListeningStats(new ListeningStats.Storage(){public String read(){return migP[0];}public void write(String s){migP[0]=s;}},"d_migp1");
+  ListeningStats mTablet=new ListeningStats(new ListeningStats.Storage(){public String read(){return migT[0];}public void write(String s){migT[0]=s;}},"d_migt2");
+  mPhone.migrateBaselineIfNeeded(3L*3_600_000L);
+  mTablet.migrateBaselineIfNeeded(2L*3_600_000L);
+  ListeningStats.Data migMerged=ListeningStats.Data.mergeData(mPhone.snapshot(),mTablet.snapshot());
+  expect(migMerged.legacyMs==5L*3_600_000L && migMerged.deviceCount()==2,
+   "v2.15 Separate local baseline migrations on Phone(3h)+Tablet(2h) sum to 5h: "+migMerged.legacyMs);
+
+  String backupJson=new org.json.JSONObject()
+   .put("format","gmusic.library.v1").put("queue",new org.json.JSONArray()).put("favorites",new org.json.JSONArray()).put("playbackMode",0)
+   .put("listeningStats",phone.snapshot().toJson()).toString();
+  LibraryBackup.Data parsedBk=LibraryBackup.parse(backupJson);
+  expect(parsedBk.listeningStats!=null && parsedBk.listeningStats.v2 && parsedBk.listeningStats.realDeviceCount()==2
+   && parsedBk.listeningStats.days.get("2026-12-29")==105*60_000L,
+   "v2.15 LibraryBackup round-trip preserves per-device v2 ledger slots");
+  phone.merge(parsedBk.listeningStats);
+  phone.merge(parsedBk.listeningStats);
+  expect(phone.summarize(dec29_1200+60*60_000L,utc).todayMs==105*60_000L,
+   "v2.15 Re-importing own v2 JSON backup repeatedly is 100% idempotent");
+
+  System.out.println("PASS: v2.15 Suite (Per-Device G-Counter Addition + Idempotent Sync + v1->v2 Dedup + Mixed-Version Floor + 24h Cap + Backup)");
  }
  private static byte[] buildSyntheticHdf5Sofa(int fs,int irLen){
   // Build a genuine spec-compliant HDF5 Superblock v2 file containing Data.IR [12][2][irLen], SourcePosition [12][3], Data.SamplingRate [1]

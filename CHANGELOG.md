@@ -1,5 +1,12 @@
 # G music 更新日志
 
+## 2.15（手机 + 平板多设备听歌时长精准相加：分设备 G-Counter CRDT 云同步账本）
+
+- **多设备同账号听歌时长精准相加（零重复累加）**（[ListeningStats.java](src/cn/pulse/player/ListeningStats.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[ListeningStatsUi.java](src/cn/pulse/player/ListeningStatsUi.java)）：
+  1. **分设备独立 G-Counter 槽位（Schema v2）**：每台设备首次初始化自动生成并持久化独立 `device_id`（存入 `listening_stats.xml`，不随云同步/备份覆盖），仅写入自身账本槽位；云端同步与 JSON 备份合并时按设备维度分别取单调 `Math.max`（100% 幂等、满足交换律与结合律），汇总展示时对所有设备精确求和——**同一天手机听 40 分钟 + 平板听 30 分钟，双端同步后均准确显示 70 分钟**，且离线并行听歌后反复同步零膨胀；
+  2. **老版本无缝升级与混版防重算**：从 v2.13/v2.14 升级到 v2.15 时，已有的共享历史数据自动迁入公共 `"_"` 槽位（手机和平板都升级后通过 `Math.max` 去重，绝不把升级前历史算两遍，此后各自新增时长精确相加）；若某台旧设备尚未升级仍上传 v1 快照，新端自动以单调 `floor` 兜底（`max(floor, sum(devices))`）彻底杜绝双倍虚增，同时 v2 快照仍输出顶层汇总字段供旧版无缝读取；
+  3. **单日 24 小时物理封顶与多端状态提示**：跨设备同日求和依然严格封顶 24 小时，保证柱状图与日均时长合理；双设备及以上合并后，统计页「累计总时长」下方自动显示「已汇总 N 台设备」。
+
 ## 2.14（v2.13 全链路深度体检修复：6 项 P0 + 8 项 P1 缺陷根治与声学/交互打磨）
 
 - **P0 睡眠模式可靠性、息屏音量锁与安全还原根治**（[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[SleepMode.java](src/cn/pulse/player/SleepMode.java)、[UsbDacDriver.java](src/cn/pulse/player/UsbDacDriver.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)）：

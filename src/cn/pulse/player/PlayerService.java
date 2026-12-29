@@ -1739,7 +1739,12 @@ public class PlayerService extends MediaBrowserService {
     if(legacy!=null && !legacy.isEmpty())sp.edit().putString("data",legacy).apply();
     p.edit().remove("listening_stats").apply();
    }
-   stats=new ListeningStats(new ListeningStats.Storage(){public String read(){return sp.getString("data","");}public void write(String s){sp.edit().putString("data",s).apply();}});
+   String devId=sp.getString("device_id","");
+   if(!ListeningStats.validDeviceId(devId) || ListeningStats.LEGACY_DEVICE.equals(devId)){
+    devId=ListeningStats.generateDeviceId();
+    sp.edit().putString("device_id",devId).apply();
+   }
+   stats=new ListeningStats(new ListeningStats.Storage(){public String read(){return sp.getString("data","");}public void write(String s){sp.edit().putString("data",s).apply();}},devId);
    stats.migrateBaselineIfNeeded(history.totalMillis());
   }
   if(listening==null)listening=newListeningSession(history);
