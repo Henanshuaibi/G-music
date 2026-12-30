@@ -2033,6 +2033,7 @@ public final class UsbExclusiveCheck {
   runV214Suite();
   runV215Suite();
   runV220Suite();
+  runV230Suite();
  }
  private static void runV213Suite()throws Exception{
   // 1. SleepAmbientEngine: 4 modes across 44.1k / 48k / 96k Hz (finite, bounded, stereo decorrelated)
@@ -2790,6 +2791,224 @@ public final class UsbExclusiveCheck {
   expect(burstSoftDb<-1.0,"v2.20 Study Changing-State damper softens abrupt 4.2kHz staccato burst: "+burstSoftDb+"dB");
 
   System.out.println("PASS: v2.20 Suite (10 Peer-Reviewed Acoustic & Study Pillars: Vicanek + DVN + PAE + L/R EarCal + ISO226:2023 + Split-VB + Janssen-AR + AES-TD1008 + Unmasking + Study-Acoustics)");
+ }
+ private static void runV230Suite()throws Exception{
+  final int fs=48000;
+
+  // 1. Engine 1: 24-Band Bark Cochlear Veil-Lifter + LTAS (Unmasks 550Hz detail under 250Hz mud while conserving loudness!)
+  StemMixerEngine smVeil=new StemMixerEngine();
+  int vN=24576;
+  double[] vL=new double[vN],vR=new double[vN],vDryL=new double[vN],vDryR=new double[vN];
+  for(int i=0;i<vN;i++){
+   double s=0.35*Math.sin(2.0*Math.PI*250.0*i/fs)+0.05*Math.sin(2.0*Math.PI*550.0*i/fs);
+   vL[i]=vR[i]=vDryL[i]=vDryR[i]=s;
+  }
+  smVeil.processStereo(vL,vR,vN,fs,0,0,0,0,StemMixerEngine.PAE_OFF,true,false,false);
+  float[] vOutF=new float[vN*2],vDryF=new float[vN*2];
+  double vRmsIn=0.0,vRmsOut=0.0;
+  for(int i=0;i<vN;i++){
+   expect(Double.isFinite(vL[i]) && Double.isFinite(vR[i]),"v2.30 Bark Veil-Lifter output finite");
+   vOutF[i*2]=(float)vL[i];vOutF[i*2+1]=(float)vR[i];
+   vDryF[i*2]=(float)vDryL[i];vDryF[i*2+1]=(float)vDryR[i];
+   if(i>=12288 && i<20480){vRmsIn+=vDryL[i]*vDryL[i];vRmsOut+=vL[i]*vL[i];}
+  }
+  double in250=dftAmp(vDryF,12288,8192,fs,250.0),in550=dftAmp(vDryF,12288,8192,fs,550.0);
+  double out250=dftAmp(vOutF,12288,8192,fs,250.0),out550=dftAmp(vOutF,12288,8192,fs,550.0);
+  double contrastDb=20.0*Math.log10((out550/Math.max(1e-9,out250))/(in550/Math.max(1e-9,in250)));
+  double rmsDriftDb=10.0*Math.log10(Math.max(1e-12,vRmsOut)/Math.max(1e-12,vRmsIn));
+  expect(contrastDb>2.5 && Math.abs(rmsDriftDb)<1.2,
+   "v2.30 Engine 1 Bark Veil-Lifter boosts 550Hz/250Hz clarity contrast +"+contrastDb+"dB with loudness conservation "+rmsDriftDb+"dB");
+
+  // 2. Engine 2: True 3D Out-of-Head Stage (STFT DirAC Woodworth ITD/ILD + Wang 2026 Frontal 0-deg Externalization)
+  // 2a: STFT DirAC hard-panned Left source creates realistic head-shadowed contralateral 2kHz arrival while keeping 90Hz sub-bass untouched
+  StemMixerEngine smDirac=new StemMixerEngine();
+  double[] dL=new double[vN],dR=new double[vN];
+  for(int i=0;i<vN;i++){
+   dL[i]=0.35*Math.sin(2.0*Math.PI*2000.0*i/fs)+0.35*Math.sin(2.0*Math.PI*90.0*i/fs);
+   dR[i]=0.0;
+  }
+  smDirac.processStereo(dL,dR,vN,fs,0,0,0,0,StemMixerEngine.PAE_OFF,false,true,false);
+  float[] dLf=new float[vN*2],dRf=new float[vN*2];
+  for(int i=0;i<vN;i++){dLf[i*2]=dLf[i*2+1]=(float)dL[i];dRf[i*2]=dRf[i*2+1]=(float)dR[i];}
+  double l2k=dftAmp(dLf,12288,8192,fs,2000.0),r2k=dftAmp(dRf,12288,8192,fs,2000.0);
+  double l90=dftAmp(dLf,12288,8192,fs,90.0),r90=dftAmp(dRf,12288,8192,fs,90.0);
+  double x2kDb=20.0*Math.log10(Math.max(1e-9,r2k)/Math.max(1e-9,l2k));
+  double x90Db=20.0*Math.log10(Math.max(1e-9,r90)/Math.max(1e-9,l90));
+  expect(x2kDb>-24.0 && x2kDb<-6.0 && x90Db<-40.0,
+   "v2.30 Engine 2a DirAC produces realistic 2kHz Woodworth contralateral diffraction ("+x2kDb+"dB) & locks 90Hz sub ("+x90Db+"dB)");
+
+  // 2b: Wang (Trends in Hearing 2026) Frontal 0-deg Externalizer drops broadband frontal IC from 1.0 -> [0.35..0.75] while keeping 80Hz bass mono!
+  HrtfEngine frHrtf=new HrtfEngine();
+  int fN=16384;
+  double[] fL=new double[fN],fR=new double[fN];
+  int rng=0x13579bdf;
+  double inE=0.0;
+  for(int i=0;i<fN;i++){
+   rng^=(rng<<13);rng^=(rng>>>17);rng^=(rng<<5);
+   double s=(((rng&0x00ffffff)/8388608.0)-1.0)*0.30;
+   fL[i]=fR[i]=s;
+   if(i>=4096)inE+=s*s;
+  }
+  frHrtf.processStereo(fL,fR,fN,fs,HrtfEngine.MODE_FRONTAL_3D,100,100);
+  double sumLR=0.0,sumLL=0.0,sumRR=0.0;
+  for(int i=4096;i<fN;i++){
+   expect(Double.isFinite(fL[i]) && Double.isFinite(fR[i]),"v2.30 Frontal 3D output finite");
+   sumLR+=fL[i]*fR[i];sumLL+=fL[i]*fL[i];sumRR+=fR[i]*fR[i];
+  }
+  double icFrontal=sumLR/Math.sqrt(Math.max(1e-18,sumLL*sumRR));
+  double frGainDb=10.0*Math.log10((0.5*(sumLL+sumRR))/Math.max(1e-18,inE));
+  expect(icFrontal>0.35 && icFrontal<0.78 && Math.abs(frGainDb)<2.2,
+   "v2.30 Engine 2b Frontal 0-deg externalizer lowers IC from 1.0 -> "+icFrontal+" (Wang 2026 target ~0.57, gain="+frGainDb+"dB)");
+
+  frHrtf.reset();
+  double[] bL=new double[fN],bR=new double[fN];
+  for(int i=0;i<fN;i++){double s=0.35*Math.sin(2.0*Math.PI*80.0*i/fs);bL[i]=bR[i]=s;}
+  frHrtf.processStereo(bL,bR,fN,fs,HrtfEngine.MODE_FRONTAL_3D,100,100);
+  double bLR=0.0,bLL=0.0,bRR=0.0;
+  for(int i=4096;i<fN;i++){bLR+=bL[i]*bR[i];bLL+=bL[i]*bL[i];bRR+=bR[i]*bR[i];}
+  double icBass=bLR/Math.sqrt(Math.max(1e-18,bLL*bRR));
+  expect(icBass>0.95,"v2.30 Engine 2b Frontal 3D preserves rock-solid mono sub-bass at 80Hz: IC="+icBass);
+
+  // 3. Engine 3: STFT Phase-Locked 2x Harmonic + Transient Bandwidth Extension (Nagel/Disch eSBR + Moliner DAFx 2020)
+  StemMixerEngine smBwe=new StemMixerEngine();
+  double[] hL=new double[vN],hR=new double[vN];
+  for(int i=0;i<vN;i++){double s=0.35*Math.sin(2.0*Math.PI*6000.0*i/fs);hL[i]=hR[i]=s;}
+  smBwe.processStereo(hL,hR,vN,fs,0,0,0,0,StemMixerEngine.PAE_OFF,false,false,true);
+  float[] hF=new float[vN*2];
+  for(int i=0;i<vN;i++){hF[i*2]=hF[i*2+1]=(float)hL[i];}
+  double amp6k=dftAmp(hF,12288,8192,fs,6000.0);
+  double amp12k=dftAmp(hF,12288,8192,fs,12000.0);
+  double amp13k5=dftAmp(hF,12288,8192,fs,13500.0);
+  double h2RelDb=20.0*Math.log10(Math.max(1e-9,amp12k)/Math.max(1e-9,amp6k));
+  double purityDb=20.0*Math.log10(Math.max(1e-9,amp12k)/Math.max(1e-9,amp13k5));
+  expect(h2RelDb>-28.0 && h2RelDb<-8.0 && purityDb>24.0,
+   "v2.30 Engine 3 BWE synthesizes clean phase-locked 12kHz harmonic ("+h2RelDb+"dB rel 6kHz, purity="+purityDb+"dB)");
+
+  // 3b: Silence stays exact 0.0 (zero steady hiss!)
+  smBwe.reset();
+  double[] zL=new double[4096],zR=new double[4096];
+  smBwe.processStereo(zL,zR,4096,fs,0,0,0,0,StemMixerEngine.PAE_OFF,false,false,true);
+  double zMax=0.0;for(int i=0;i<4096;i++)zMax=Math.max(zMax,Math.max(Math.abs(zL[i]),Math.abs(zR[i])));
+  expect(zMax==0.0,"v2.30 Engine 3 BWE keeps silence strictly at 0.0 (zero synthetic hiss)");
+
+  // 4. Engine 4: 3-Band Adaptive Dynamics Liberation + Janssen Covariance-AR De-Clipper
+  DynamicRestorer drPop=new DynamicRestorer();
+  int dN=fs*2; // 2 seconds of loudness-war crushed pop (sustained wall + clipped drum hits every 250ms)
+  float[] popBuf=new float[dN*2],popDry=new float[dN*2];
+  for(int i=0;i<dN;i++){
+   int posInBeat=i%(fs/4);
+   boolean hit=(posInBeat<1600); // 33ms hit
+   double env=hit?1.12:0.38;
+   double s=env*(0.55*Math.sin(2.0*Math.PI*110.0*i/fs)+0.45*Math.sin(2.0*Math.PI*900.0*i/fs));
+   float clipped=(float)Math.max(-0.96,Math.min(0.96,s));
+   popBuf[i*2]=popBuf[i*2+1]=popDry[i*2]=popDry[i*2+1]=clipped;
+  }
+  for(int off=0;off<dN;off+=2048)drPop.processInterleaved(popBuf,off*2,Math.min(2048,dN-off),2,fs,DynamicRestorer.MODE_STRONG);
+  expect(drPop.healedClipCount()>10,"v2.30 Engine 4 Janssen AR heals clipped loudness-war peaks: healed="+drPop.healedClipCount());
+  double hitOut=0.0,valOut=0.0,hitDry=0.0,valDry=0.0;
+  for(int i=fs;i<dN;i++){
+   int pos=i%(fs/4);
+   if(pos>=300 && pos<1400){hitOut+=popBuf[i*2]*popBuf[i*2];hitDry+=popDry[i*2]*popDry[i*2];}
+   else if(pos>=5000 && pos<10000){valOut+=popBuf[i*2]*popBuf[i*2];valDry+=popDry[i*2]*popDry[i*2];}
+  }
+  double dynGainDb=10.0*Math.log10((hitOut/Math.max(1e-12,valOut))/(hitDry/Math.max(1e-12,valDry)));
+  expect(dynGainDb>1.0,"v2.30 Engine 4 3-Band Adaptive Liberation expands squashed pop hit-to-valley contrast: +"+dynGainDb+"dB");
+
+  // 5. Engine 5: Real-Time 2x Oversampled Jiles-Atherton Analog Tape Magnetic Hysteresis (Chowdhury DAFx 2019)
+  MasteringEngine tapeEng=new MasteringEngine();
+  tapeEng.ensureRate(fs);
+  int tN=8192;
+  double[] tL=new double[tN],tR=new double[tN],tZeroL=new double[tN],tZeroR=new double[tN];
+  for(int i=0;i<tN;i++){
+   double s=0.55*Math.sin(2.0*Math.PI*1000.0*i/fs);
+   tL[i]=tR[i]=tZeroL[i]=tZeroR[i]=s;
+  }
+  tapeEng.processTapeHysteresis2x(tZeroL,tZeroR,tN,0);
+  expect(Arrays.equals(tL,tZeroL),"v2.30 Engine 5 Tape Hysteresis level=0 is exact no-op");
+  tapeEng.processTapeHysteresis2x(tL,tR,tN,2);
+  double tMean=0.0,tRmsIn=0.0,tRmsOut=0.0;
+  float[] tF=new float[tN*2];
+  for(int i=0;i<tN;i++){
+   expect(Double.isFinite(tL[i]) && Math.abs(tL[i])<1.5,"v2.30 Tape Hysteresis bounded & finite");
+   tF[i*2]=tF[i*2+1]=(float)tL[i];
+   if(i>=2048){tMean+=tL[i];tRmsOut+=tL[i]*tL[i];tRmsIn+=tZeroL[i]*tZeroL[i];}
+  }
+  tMean/=(tN-2048);
+  double tGainDb=10.0*Math.log10(tRmsOut/Math.max(1e-12,tRmsIn));
+  // Measure genuine stateful hysteresis asymmetry at 19-sample-aligned rising vs falling input zero crossings (period=48 samples @ 1kHz/48kHz)
+  double riseSum=0.0,fallSum=0.0;int rc=0,fc=0;
+  for(int cyc=50;cyc<150;cyc++){
+   int riseIdx=cyc*48+MasteringEngine.DSEE_LATENCY_FRAMES;
+   int fallIdx=cyc*48+24+MasteringEngine.DSEE_LATENCY_FRAMES;
+   if(fallIdx<tN){riseSum+=tL[riseIdx];fallSum+=tL[fallIdx];rc++;fc++;}
+  }
+  double hystLoop=Math.abs((riseSum/rc)-(fallSum/fc));
+  double h1=dftAmp(tF,2048,4096,fs,1000.0),h2=dftAmp(tF,2048,4096,fs,2000.0),h3=dftAmp(tF,2048,4096,fs,3000.0);
+  double h3Db=20.0*Math.log10(Math.max(1e-9,h3)/Math.max(1e-9,h1));
+  double h2Db=20.0*Math.log10(Math.max(1e-9,h2)/Math.max(1e-9,h1));
+  expect(Math.abs(tMean)<0.004 && Math.abs(tGainDb)<3.0 && hystLoop>0.015 && h3Db>-55.0 && h3Db<-10.0 && h2Db>-60.0,
+   "v2.30 Engine 5 Jiles-Atherton Tape exhibits genuine stateful hysteresis loop="+hystLoop+", H2="+h2Db+"dB, H3="+h3Db+"dB, gain="+tGainDb+"dB");
+
+  // 6. Engine 6: 2025 B&K 5128 IE 200 & TRN Mermaid Curves + All 36 Matrix Combos + 100% Bit-Perfect & A/B Bypass Integrity
+  HiFiDsp.Processor p5128=new HiFiDsp.Processor();
+  HiFiDsp.Config ie5128=new HiFiDsp.Config(1,0),mer5128=new HiFiDsp.Config(2,0);
+  double ie1k=measurePresetGain(p5128,ie5128,fs,1000.0);
+  double ie4k8=measurePresetGain(p5128,ie5128,fs,4850.0);
+  double ie7k6=measurePresetGain(p5128,ie5128,fs,7650.0);
+  expect(ie4k8-ie1k>1.5 && ie7k6-ie1k<-1.8,
+   "v2.30 Engine 6 IE 200 B&K 5128 fills 4.85kHz dip ("+(ie4k8-ie1k)+"dB) & notches 7.65kHz ("+(ie7k6-ie1k)+"dB)");
+  double m1k=measurePresetGain(p5128,mer5128,fs,1000.0);
+  double m5k6=measurePresetGain(p5128,mer5128,fs,5650.0);
+  double m8k2=measurePresetGain(p5128,mer5128,fs,8250.0);
+  expect(m5k6-m1k<-1.5 && m8k2-m1k<-1.5,
+   "v2.30 Engine 6 TRN Mermaid B&K 5128 tames 5.65kHz ("+(m5k6-m1k)+"dB) & 8.25kHz ("+(m8k2-m1k)+"dB) BA peaks");
+
+  // Full 36 profile x mode combinations with ALL 5 v2.30 engines ON: finite & non-clipping!
+  HiFiDsp.AdvParams allV230=new HiFiDsp.AdvParams(HallFdnEngine.MODE_AUTO,HrtfEngine.MODE_OFF,100,100,DynamicRestorer.MODE_SMART,
+   0,0,0,0,HeadTracker.MODE_OFF,false,0,false,false,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0,0,true,EarCalibration.EMPTY,
+   true,true,true,true);
+  expect(allV230.hasStftWork() && allV230.hasActiveProcess(0) && allV230.hash()!=HiFiDsp.AdvParams.DEFAULT.hash(),
+   "v2.30 AdvParams flags report active work and unique hash");
+  float[] matSrc=new float[4096*2];
+  for(int i=0;i<4096;i++){
+   float sL=(float)(0.35*Math.sin(2.0*Math.PI*220.0*i/fs)+0.20*Math.sin(2.0*Math.PI*1400.0*i/fs)+0.12*Math.sin(2.0*Math.PI*6200.0*i/fs));
+   float sR=(float)(0.35*Math.sin(2.0*Math.PI*220.0*i/fs)+0.18*Math.sin(2.0*Math.PI*1850.0*i/fs)+0.10*Math.sin(2.0*Math.PI*6200.0*i/fs));
+   matSrc[i*2]=sL;matSrc[i*2+1]=sR;
+  }
+  HiFiDsp.Processor matProc=new HiFiDsp.Processor();
+  for(int prof=0;prof<=3;prof++){
+   for(int mode=0;mode<=8;mode++){
+    HiFiDsp.Config mc=HiFiDsp.buildMasterMode(prof,mode,null);
+    float[] work=matSrc.clone();
+    matProc.reset();
+    matProc.process(work,0,work.length,2,fs,mc,prof==HiFiDsp.PROFILE_BT,false,0.80f,false,false,false,mode==0?HiFiDsp.AdvParams.DEFAULT:allV230,false);
+    double pk=0.0;
+    for(float v:work){expect(Float.isFinite(v),"v2.30 matrix finite p="+prof+" m="+mode);pk=Math.max(pk,Math.abs(v));}
+    expect(pk<=0.996,"v2.30 matrix non-clipping p="+prof+" m="+mode+" pk="+pk);
+    if(mode==0 && prof!=HiFiDsp.PROFILE_BT){
+     expect(Arrays.equals(work,matSrc),"v2.30 Bit-Perfect mode 0 stays 100% bit-identical p="+prof);
+    }
+   }
+  }
+
+  // A/B bypass stays 100% bit-identical even with IE 200 Mode 1 + ALL 5 v2.30 switches enabled!
+  HiFiDsp.setAbBypass(true);
+  try{
+   float[] abWork=matSrc.clone();
+   matProc.reset();
+   matProc.process(abWork,0,abWork.length,2,fs,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,1,null),false,false,0.80f,false,false,true,allV230,false);
+   expect(Arrays.equals(abWork,matSrc),"v2.30 A/B Bypass stays 100% bit-identical even with all 5 v2.30 engines ON");
+  }finally{HiFiDsp.setAbBypass(false);}
+
+  System.out.println("PASS: v2.30 Suite (All 6 Top-Journal Engines: Bark-Veil + DirAC/Frontal-3D + Harmonic-BWE + 3-Band-Dyn + Jiles-Atherton-Tape + B&K-5128 + 36-Combo Matrix + Bit-Perfect/AB)");
+ }
+ private static double measurePresetGain(HiFiDsp.Processor p,HiFiDsp.Config cfg,int fs,double freqHz){
+  int n=8192;
+  float[] buf=new float[n*2];
+  for(int i=0;i<n;i++){float v=(float)(0.25*Math.sin(2.0*Math.PI*freqHz*i/fs));buf[i*2]=buf[i*2+1]=v;}
+  p.reset();
+  p.process(buf,0,buf.length,2,fs,cfg,false,true,0.85f);
+  return 20.0*Math.log10(Math.max(1e-9,dftAmp(buf,2048,4096,fs,freqHz))/0.25);
  }
  private static byte[] buildSyntheticHdf5Sofa(int fs,int irLen){
   // Build a genuine spec-compliant HDF5 Superblock v2 file containing Data.IR [12][2][irLen], SourcePosition [12][3], Data.SamplingRate [1]

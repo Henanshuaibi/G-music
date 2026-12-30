@@ -1,5 +1,18 @@
 # G music 更新日志
 
+## 2.30（一耳朵质变版：6 大顶刊声学引擎全开 + 5 颗白话直开开关与内联说明）
+
+- **单层调音台新增「顶刊声学增强 · 一键直开」5 颗快捷开关 + 安静内联白话说明条**（[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)、[UsbExclusive.java](src/cn/pulse/player/UsbExclusive.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：
+  - 直接放在「八大零重叠听感」正下方，点按即刻生效、零弹窗、零 Toast 打扰；每次点开或关闭，下方安静的说明条实时用大白话告诉你这一项具体改变了什么听感；
+  - 8 大调音模式自动智能搭配对应引擎（升级后老配置自动一次性激活，第一首歌就能直接听出质变）；点「纯原声直通」或「原声 A/B 对比」时全部 5 项 + 耳机靶曲线 100% 逐位旁路。
+- **6 大顶刊声学引擎（零第三方依赖、零增加延迟、纯 C/NEON + 64-bit Java）**：
+  1. **耳蜗掀窗帘（24 段 Bark 人耳掩蔽感知 + 打击乐自适应 LTAS 自动母带）**（[jni/gmusic_hpss.h](jni/gmusic_hpss.h)、[StemMixerEngine.java](src/cn/pulse/player/StemMixerEngine.java)）：基于 Moore & Glasberg (*JASA*) 24 段 Zwicker 非对称耳蜗扩散掩蔽矩阵与 Pestana/Ma/Reiss (*JAES* 2013) / Elowsson (*AES* 2017) 打击乐条件 LTAS，自动削减闷糊共振峰并拉出被邻频盖住的人声与乐器细节，能量加权等响度归一化（绝不靠偷偷变大声糊弄耳朵）；
+  2. **3D 脱塞舞台（2026 正前方 0° Haas 融合外化 + STFT DirAC 方位渲染）**（[HrtfEngine.java](src/cn/pulse/player/HrtfEngine.java)、[jni/gmusic_hpss.h](jni/gmusic_hpss.h)、[StemMixerEngine.java](src/cn/pulse/player/StemMixerEngine.java)）：结合 Wang (*Trends in Hearing* 2026) 正前方 0° Haas 窗口早期反射（将 0° 双耳相干度从 1.0 降至 ~0.57 让主唱真正走出脑外且零回声感）与 Pulkki DirAC (*JAES* 2007) 逐频点方位 Woodworth 绕头 ITD/ILD 衍射和 360° 真实厅堂包围，`<160 Hz` 低频保持锁相紧实；
+  3. **高频开天窗（无 `atan2` 锁相 2× 谐波 + 瞬态剥离高频带宽延展）**（[jni/gmusic_hpss.h](jni/gmusic_hpss.h)、[StemMixerEngine.java](src/cn/pulse/player/StemMixerEngine.java)）：基于 Nagel & Disch (*IEEE ICASSP* 2009 / Fraunhofer eSBR) 与 Moliner/Välimäki (*DAFx* 2020)，纯代数复数平方锁相合成 10–20 kHz 真实二次谐波，配合频谱通量门限的瞬态起音空气感，B 站/流媒体立现通透高音、静音零底噪、无损音源自适应微润不刺耳；
+  4. **压烂歌解放（Janssen 协方差 AR 反削波 + 三段相位一致动态重建）**（[DynamicRestorer.java](src/cn/pulse/player/DynamicRestorer.java)）：在零塌陷 Janssen (1986) 反削波之后，按 Walsh/Stein/Jot (*AES* 2011) 升级为 `<240 Hz / 240–3.2 kHz / >3.2 kHz` 三段相位一致自适应动态解放，对响度战口水歌同步恢复鼓点冲击（攻头回弹）与音符间黑背景（谷底微扩展），高动态古典自动让路；
+  5. **模拟磁带味（2× 半带过采样 Jiles-Atherton 真实磁带磁滞 RK2 物理求解）**（[MasteringEngine.java](src/cn/pulse/player/MasteringEngine.java)）：基于 Jatin Chowdhury (*DAFx* 2019, Stanford CCRMA) 实时求解有状态磁滞微分方程（`M(H_up) != M(H_down)` 真实磁畴记忆），配 30 ips 录音棚磁头低频弹性与自然高频自擦润色，把刺耳数码感化作顺滑模拟密度；
+  6. **IE 200（8 段）与 TRN 美人鱼（7 段）升级 2025 B&K 5128 扩散场靶曲线**（[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)）：遵循 Sean Olive (*JAES*) 盲听偏好模型，将两款主力耳机底层默认校正全面升级至 2025 B&K 5128 扩散场 `+1 dB/oct` 倾斜靶曲线（Vicanek 抗高频畸变滤波，直通模式自动旁路）。
+
 ## 2.20（顶刊声学参考版：10 项顶刊底层声学与学习纯音乐升级，主面板零增按钮）
 
 - **底层 8 项顶刊声学引擎静默自动升级（主调音台零新增按钮与滑块，Bit-Perfect 与 A/B 原声直通 100% 保持逐位无损）**：

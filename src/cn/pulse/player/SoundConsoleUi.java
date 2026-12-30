@@ -180,20 +180,26 @@ final class SoundConsoleUi {
 
   // 1. Headphone profile (4 clean pills, zero toast)
   box.addView(sectionHeading(act,"当前耳机（插拔自动切档）",0));
-  final Button[] profBtns=addPillRow(act,box,HiFiDsp.PROFILE_SHORT,36,12f,8,pIdx->{
+  final Button[] profBtns=addPillRow(act,box,HiFiDsp.PROFILE_SHORT,36,12f,4,pIdx->{
    HiFiDsp.selectProfile(act,pIdx);
    if(service!=null)service.refreshDsp();
    refreshUi[0].run();act.refresh();
   });
+  final TextView profHint=act.text("",11,0xff9ee8c7);
+  profHint.setGravity(Gravity.LEFT);
+  profHint.setPadding(act.dp(5),0,act.dp(5),act.dp(6));
+  box.addView(profHint);
 
   // 2. 8 Zero-Overlap Master Modes (clean 4x2 grid, zero toast!)
   box.addView(sectionHeading(act,"八大零重叠听感（点选即生效 · 主屏长按秒切原声）",0));
+  final String[] lastV230Tip={""};
   final Button[] modeBtns=new Button[HiFiDsp.MASTER_MODE_NAMES.length];
   LinearLayout row1=new LinearLayout(act);box.addView(row1,new LinearLayout.LayoutParams(-1,-2));
   LinearLayout row2=new LinearLayout(act);box.addView(row2,new LinearLayout.LayoutParams(-1,-2));
   for(int m=1;m<HiFiDsp.MASTER_MODE_NAMES.length;m++){
    final int mIdx=m;
    Button mb=act.button(HiFiDsp.MASTER_MODE_NAMES[m],()->{
+    lastV230Tip[0]="";
     if(service!=null)service.selectMasterMode(mIdx);
     else HiFiDsp.applyMasterMode(act,mIdx);
     refreshUi[0].run();act.refresh();
@@ -220,6 +226,7 @@ final class SoundConsoleUi {
    refreshUi[0].run();act.refresh();
   });
   Button pureBtn=act.button("纯原声直通",()->{
+   lastV230Tip[0]="";
    boolean wasOut=UsbExclusive.oversampleMode(act)!=UsbExclusive.OVERSAMPLE_OFF || UsbExclusive.hqMode(act)!=HqUpsamplerEngine.MODE_OFF;
    UsbExclusive.setSmartAutoTune(act,false);
    HiFiDsp.resetBitPerfect(act);
@@ -233,6 +240,50 @@ final class SoundConsoleUi {
   LinearLayout.LayoutParams abLp1=new LinearLayout.LayoutParams(0,act.dp(38),1f);abLp1.setMargins(act.dp(3),0,act.dp(3),0);
   LinearLayout.LayoutParams abLp2=new LinearLayout.LayoutParams(0,act.dp(38),1f);abLp2.setMargins(act.dp(3),0,act.dp(3),0);
   abRow.addView(abBtn,abLp1);abRow.addView(pureBtn,abLp2);
+
+  // 2b. v2.30 5 Top-Journal Acoustic Toggles + quiet inline plain-Chinese explanation bar (zero popup, zero toast)
+  final TextView v230Heading=sectionHeading(act,"顶刊声学增强 · 一键直开",2);
+  box.addView(v230Heading);
+  final String[] v230Names={"耳蜗掀窗帘","3D 脱塞舞台","高频开天窗","压烂歌解放","模拟磁带味"};
+  final String[] v230OnTips={
+   "耳蜗掀窗帘已开：24 段人耳掩蔽模型，自动削掉闷糊频段并拉出被盖住的人声与乐器细节，不靠偷偷变大声，听感明显更清透。",
+   "3D 脱塞舞台已开：把正前方主唱往前推出脑外，同时给左右乐器加上真实绕头定位，脱塞感强且不闷不回声。",
+   "高频开天窗已开：按真实倍频补回 B 站/流媒体被切掉的 10–20 kHz 泛音与钹片空气感，静音零底噪，无损歌也会轻度提亮。",
+   "压烂歌解放已开：修补口水歌削顶破音，拉回被压平的鼓点弹性与音符间黑背景，大动态古典会自动让路不乱改。",
+   "模拟磁带味已开：实时物理模拟母带磁带磁滞，磨圆刺耳数码毛刺，人声更润、低频更有弹性，久听不累。"
+  };
+  final Button[] v230Btns=new Button[5];
+  LinearLayout v230Row1=new LinearLayout(act);box.addView(v230Row1,new LinearLayout.LayoutParams(-1,-2));
+  LinearLayout v230Row2=new LinearLayout(act);box.addView(v230Row2,new LinearLayout.LayoutParams(-1,-2));
+  for(int i=0;i<5;i++){
+   final int idx=i;
+   Button tb=act.button(v230Names[i],()->{
+    if(HiFiDsp.isAbBypass())HiFiDsp.setAbBypass(false);
+    boolean next;
+    switch(idx){
+     case 0: next=!UsbExclusive.veilMode(act);UsbExclusive.setVeilMode(act,next);break;
+     case 1: next=!UsbExclusive.stage3dPro(act);UsbExclusive.setStage3dPro(act,next);break;
+     case 2: next=!UsbExclusive.bweMode(act);UsbExclusive.setBweMode(act,next);break;
+     case 3: next=UsbExclusive.dynRestoreMode(act)==DynamicRestorer.MODE_OFF;UsbExclusive.setDynRestoreMode(act,next?DynamicRestorer.MODE_SMART:DynamicRestorer.MODE_OFF);break;
+     default: next=!UsbExclusive.tapeMode(act);UsbExclusive.setTapeMode(act,next);break;
+    }
+    lastV230Tip[0]=next?v230OnTips[idx]:("已关闭「"+v230Names[idx]+"」· 随时点按即可重开，或点上方「原声 A/B 对比」盲听区别。");
+    if(service!=null)service.refreshDsp();
+    refreshUi[0].run();act.refresh();
+   });
+   tb.setTextSize(11.5f);tb.setSingleLine(true);tb.setEllipsize(TextUtils.TruncateAt.END);
+   tb.setPadding(act.dp(4),0,act.dp(4),0);
+   v230Btns[i]=tb;
+   LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,act.dp(36),1f);
+   lp.setMargins(act.dp(3),act.dp(3),act.dp(3),act.dp(3));
+   (i<3?v230Row1:v230Row2).addView(tb,lp);
+  }
+  final TextView v230TipTv=act.text("",12,0xffd4d4dc);
+  v230TipTv.setTextSize(11.5f);
+  v230TipTv.setGravity(Gravity.LEFT);v230TipTv.setLineSpacing(0,1.25f);
+  v230TipTv.setPadding(act.dp(10),act.dp(7),act.dp(10),act.dp(7));
+  v230TipTv.setBackground(UiStyle.roundedStrokeBg(act,0x14ffffff,0x2cffffff,0.8f,10));
+  box.addView(v230TipTv,new LinearLayout.LayoutParams(-1,-2){{setMargins(act.dp(3),act.dp(4),act.dp(3),act.dp(8));}});
 
   // 3. One-row inline Stem quick pills (zero popup!)
   box.addView(sectionHeading(act,"实时物理分轨（一键切伴奏 / 拎人声 / 柔鼓点）",2));
@@ -450,7 +501,7 @@ final class SoundConsoleUi {
    refreshUi[0].run();act.refresh();
   });
 
-  labBox.addView(sectionHeading(act,"8 阶 Burg 反削波与微动态",2));
+  labBox.addView(sectionHeading(act,"Janssen AR 反削波与三段动态解放",2));
   final Button[] dynBtns=addPillRow(act,labBox,new String[]{"关","自然修复","强力动态"},32,11f,4,w->{
    UsbExclusive.setDynRestoreMode(act,w);
    if(service!=null)service.refreshDsp();
@@ -534,6 +585,16 @@ final class SoundConsoleUi {
    }
 
    for(int p=0;p<profBtns.length;p++)stylePill(act,profBtns[p],p==activeProf,accent);
+   if(activeProf==HiFiDsp.PROFILE_IE200){
+    profHint.setVisibility(View.VISIBLE);
+    profHint.setText("IE 200 · 已加载 2025 B&K 5128 8段扩散场靶曲线（直通模式自动旁路）");
+   }else if(activeProf==HiFiDsp.PROFILE_MERMAID){
+    profHint.setVisibility(View.VISIBLE);
+    profHint.setText("TRN 美人鱼 · 已加载 2025 B&K 5128 7段扩散场靶曲线（直通模式自动旁路）");
+   }else{
+    profHint.setVisibility(View.GONE);
+   }
+
    boolean ab=HiFiDsp.isAbBypass();
    for(int m=0;m<modeBtns.length;m++){
     if(modeBtns[m]==null)continue;
@@ -543,6 +604,35 @@ final class SoundConsoleUi {
    abBtn.setText(ab?"正在听原声 · 点此恢复":"原声 A/B 对比");
    stylePill(act,abBtn,ab,accent);
    modeDesc.setText(masterModeHint(activeMode,eff));
+
+   // Sync v2.30 5 top-journal switches + quiet inline plain-Chinese explanation bar
+   boolean[] v230On={
+    UsbExclusive.veilMode(act),
+    UsbExclusive.stage3dPro(act),
+    UsbExclusive.bweMode(act),
+    UsbExclusive.dynRestoreMode(act)>DynamicRestorer.MODE_OFF,
+    UsbExclusive.tapeMode(act)
+   };
+   int v230Cnt=0;
+   StringBuilder onList=new StringBuilder();
+   for(int i=0;i<5;i++){
+    if(v230On[i]){
+     v230Cnt++;
+     if(onList.length()>0)onList.append(" + ");
+     onList.append(v230Names[i]);
+    }
+    stylePill(act,v230Btns[i],!ab && v230On[i],accent);
+   }
+   v230Heading.setText("顶刊声学增强 · 一键直开（已开 "+v230Cnt+"/5 项）");
+   if(ab){
+    v230TipTv.setText("当前处于「原声 A/B 对比」：全部 5 项已暂时旁路，方便直接盲听对比前后变化。");
+   }else if(!lastV230Tip[0].isEmpty()){
+    v230TipTv.setText(lastV230Tip[0]);
+   }else if(v230Cnt>0){
+    v230TipTv.setText("已生效："+onList+" · 点上面任意开关可自由组合并查看白话效果说明。");
+   }else{
+    v230TipTv.setText("当前 5 项均已关闭（纯原声直通）· 点上面任意开关可单独打开体验，底部实时显示白话说明。");
+   }
 
    int curSt=UsbExclusive.stemPreset(act);
    for(int i=0;i<stemQuickBtns.length;i++)stylePill(act,stemQuickBtns[i],curSt==stemQuickIds[i],accent);

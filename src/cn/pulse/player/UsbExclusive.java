@@ -195,6 +195,34 @@ public final class UsbExclusive {
  public static void setDynamicUnmask(Context c,boolean on){
   if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("dynamicUnmask",on).apply();
  }
+ /** v2.30 Engine 1: 24-Band Bark Cochlear Veil-Lifter + Percussion-Aware LTAS Auto-Mastering. */
+ public static boolean veilMode(Context c){
+  return c!=null && c.getSharedPreferences("playback",0).getBoolean("v230VeilMode",false);
+ }
+ public static void setVeilMode(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("v230VeilMode",on).apply();
+ }
+ /** v2.30 Engine 2: True 3D Out-of-Head Stage (STFT DirAC Azimuth ITD/ILD + 2026 Frontal 0-deg Externalization). */
+ public static boolean stage3dPro(Context c){
+  return c!=null && c.getSharedPreferences("playback",0).getBoolean("v230Stage3dPro",false);
+ }
+ public static void setStage3dPro(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("v230Stage3dPro",on).apply();
+ }
+ /** v2.30 Engine 3: STFT Phase-Locked 2x Harmonic + Transient Bandwidth Extension. */
+ public static boolean bweMode(Context c){
+  return c!=null && c.getSharedPreferences("playback",0).getBoolean("v230BweMode",false);
+ }
+ public static void setBweMode(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("v230BweMode",on).apply();
+ }
+ /** v2.30 Engine 5: Real-Time 2x Oversampled Jiles-Atherton Analog Tape Magnetic Hysteresis. */
+ public static boolean tapeMode(Context c){
+  return c!=null && c.getSharedPreferences("playback",0).getBoolean("v230TapeMode",false);
+ }
+ public static void setTapeMode(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("v230TapeMode",on).apply();
+ }
  public static HiFiDsp.AdvParams loadAdvParams(Context c){
   int voc=stemVocalDbX10(c),harm=stemHarmonicDbX10(c),perc=stemPercussiveDbX10(c),width=stemBackingWidth(c);
   boolean sleepSoft=false,studySteady=false;
@@ -219,7 +247,8 @@ public final class UsbExclusive {
    voc,harm,perc,width,
    headTrackingMode(c),phaseLinearMode(c),SofaHrtf.version(),
    sleepSoft,studySteady,betaMode,ambType,ambMix,
-   paeMode(c),dynamicUnmask(c),EarCalibration.load(c));
+   paeMode(c),dynamicUnmask(c),EarCalibration.load(c),
+   veilMode(c),stage3dPro(c),bweMode(c),tapeMode(c));
  }
 
  /** Continuous headphone listening exposure tracker (WHO 60/60 rule: resets automatically after >=5 min rest). */
@@ -608,6 +637,13 @@ public final class UsbExclusive {
    .append(" · 头追 ").append(HeadTracker.MODE_SHORT[htm]);
   if(hm>HrtfEngine.MODE_OFF && HeadTracker.isActive())b.append(String.format(Locale.US,"(%.0f°)",HeadTracker.currentYawDeg()));
   b.append("\n");
+  b.append("【顶刊增强】")
+   .append("耳蜗掀窗帘 ").append(veilMode(context)?"开":"关")
+   .append(" · 3D脱塞舞台 ").append(stage3dPro(context)?"开":"关")
+   .append(" · 高频开天窗 ").append(bweMode(context)?"开":"关")
+   .append(" · 压烂歌解放 ").append(dm>0?DynamicRestorer.MODE_SHORT[dm]:"关")
+   .append(" · 模拟磁带味 ").append(tapeMode(context)?"开":"关")
+   .append("\n");
   b.append("【参考架构】")
    .append("Vicanek去压缩 · 动态解掩蔽 ").append(dynamicUnmask(context)?"开":"关")
    .append(" · 厅堂FDN ").append(effFdn>0?HallFdnEngine.modeLabel(effFdn):(fdnU==HallFdnEngine.MODE_AUTO?"自动待命":"关"))

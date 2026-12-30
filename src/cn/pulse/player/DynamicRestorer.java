@@ -33,11 +33,13 @@ public final class DynamicRestorer {
  private static final int AR_CTX=48;
 
  private int rate=0;
- // 2-band phase-coherent 280 Hz split + dual-envelope crest trackers
- private double splitA=0.036,fastAtt=0.02,fastRel=0.001,slowA=0.0002,gainSmooth=0.004;
- private double lpL,lpR;
- private double fastLo,slowLo,gainLo=1.0;
- private double fastHi,slowHi,gainHi=1.0;
+ // v2.30 3-band phase-coherent complementary split (<240 Hz, 240-3.2 kHz, >3.2 kHz) + triple-envelope crest trackers
+ // (Walsh, Stein & Jot AES 130th 2011; Croghan, Arehart & Kates JASA 2012)
+ private double splitLoA=0.031,splitHiA=0.34,fastAtt=0.01,fastRel=0.0008,slowA=0.00012,crestA=0.00005,gainSmooth=0.004;
+ private double lpLoL,lpLoR,lpMidL,lpMidR;
+ private double fastLo,slowLo,crestLoEma=2.2,gainLo=1.0;
+ private double fastMid,slowMid,crestMidEma=2.2,gainMid=1.0;
+ private double fastHi,slowHi,crestHiEma=2.2,gainHi=1.0;
  private double headGain=1.0,headRel=0.0001;
  private long healedClips=0L;
 
@@ -45,9 +47,10 @@ public final class DynamicRestorer {
  private double[] tmpL=new double[0],tmpR=new double[0];
 
  public void reset(){
-  lpL=lpR=0.0;
-  fastLo=slowLo=fastHi=slowHi=0.0;
-  gainLo=gainHi=1.0;
+  lpLoL=lpLoR=lpMidL=lpMidR=0.0;
+  fastLo=slowLo=fastMid=slowMid=fastHi=slowHi=0.0;
+  crestLoEma=crestMidEma=crestHiEma=2.2;
+  gainLo=gainMid=gainHi=1.0;
   headGain=1.0;
  }
  public void resetTelemetry(){healedClips=0L;}
@@ -57,13 +60,33 @@ public final class DynamicRestorer {
   int r=Math.max(8000,fs);
   if(r==rate)return;
   rate=r;
-  splitA=1.0-Math.exp(-2.0*Math.PI*280.0/r);
-  fastAtt=1.0-Math.exp(-1.0/(r*0.0035));
-  fastRel=1.0-Math.exp(-1.0/(r*0.042));
-  slowA=1.0-Math.exp(-1.0/(r*0.160));
-  gainSmooth=1.0-Math.exp(-1.0/(r*0.012));
+  splitLoA=1.0-Math.exp(-2.0*Math.PI*240.0/r);
+  splitHiA=1.0-Math.exp(-2.0*Math.PI*Math.min(3200.0,r*0.38)/r);
+  fastAtt=1.0-Math.exp(-1.0/(r*0.0022));
+  fastRel=1.0-Math.exp(-1.0/(r*0.028));
+  slowA=1.0-Math.exp(-1.0/(r*0.180));
+  crestA=1.0-Math.exp(-1.0/(r*0.420));
+  gainSmooth=1.0-Math.exp(-1.0/(r*0.0085));
   headRel=1.0-Math.exp(-1.0/(r*0.650));
   reset();
+ }
+
+ private static double bandDynTarget(double fast,double slow,double longCrest,double minFloor,double maxPunch,double maxValleyCut){
+  if(slow<=minFloor)return 1.0;
+  // Squash detector: high-crest classical/acoustic (crest >= 2.75) stays unity; loudness-war pop (crest ~1.15-2.3) liberates!
+  double squash=Math.max(0.0,Math.min(1.0,(2.75-longCrest)/1.35));
+  if(squash<=1e-4)return 1.0;
+  double rel=(fast-slow)/(slow+0.015);
+  if(rel>0.05){
+   // Upward attack punch restoration (+2.8..+4.2 dB on drum hits, vocals, plucks)
+   double tr=Math.min(1.0,(rel-0.05)*1.45);
+   return 1.0+maxPunch*squash*tr;
+  }else if(rel<-0.04){
+   // Gentle downward inter-note valley micro-expansion (-1.4..-2.2 dB restores black background & rhythmic breathing)
+   double val=Math.min(1.0,(-rel-0.04)*1.35);
+   return 1.0-maxValleyCut*squash*val;
+  }
+  return 1.0;
  }
 
  /** Processes interleaved stereo/mono float buffer in-place BEFORE EQ so clipped peaks are healed first. */
@@ -77,55 +100,59 @@ public final class DynamicRestorer {
    tmpR[f]=channels>=2?buf[idx+1]:tmpL[f];
   }
 
-  // Stage A: 8th-Order Burg AR Forward-Backward Predictive De-Clipper (independently per channel)
+  // Stage A: Janssen (IEEE TASSP 1986) Covariance-AR Forward-Backward Predictive De-Clipper (independently per channel)
   int clipsL=declipChannel(tmpL,frames,mode);
   int clipsR=channels>=2?declipChannel(tmpR,frames,mode):0;
   int clips=clipsL+clipsR;
   if(clips>0)healedClips+=clips;
 
-  // Stage B: 2-Band Crest-Factor-Aware Micro-Dynamic Restorer + gentle adaptive headroom for healed peaks
-  final double maxExpLo=mode==MODE_STRONG?0.30:0.18;
-  final double maxExpHi=mode==MODE_STRONG?0.26:0.15;
-  final double targetHead=clips>0?(mode==MODE_STRONG?0.79:0.84):1.0;
+  // Stage B: 3-Band Phase-Coherent Adaptive Dynamics Liberation + headroom guard for healed peaks
+  final boolean strong=(mode==MODE_STRONG);
+  final double punchLo=strong?0.58:0.38;   // up to +4.0 dB / +2.8 dB low-end kick slam
+  final double punchMid=strong?0.48:0.32;  // up to +3.4 dB / +2.4 dB snare & vocal articulation
+  final double punchHi=strong?0.42:0.26;   // up to +3.0 dB / +2.0 dB hi-hat & pluck crispness
+  final double cutLo=strong?0.22:0.14;
+  final double cutMid=strong?0.20:0.13;
+  final double cutHi=strong?0.16:0.10;
+  final double targetHead=clips>0?(strong?0.78:0.83):1.0;
 
   for(int f=0;f<frames;f++){
    double l=tmpL[f],r=tmpR[f];
    headGain+=(targetHead<headGain?0.06:headRel)*(targetHead-headGain);
    l*=headGain;r*=headGain;
 
-   // Complementary 280 Hz split (low + high == exact original signal, 0 dB flat!)
-   lpL+=splitA*(l-lpL);double hiL=l-lpL;
-   lpR+=splitA*(r-lpR);double hiR=r-lpR;
+   // Exact complementary 3-band split (low + mid + high == input identically, 0.000 dB flat!)
+   lpLoL+=splitLoA*(l-lpLoL);double restL=l-lpLoL;
+   lpLoR+=splitLoA*(r-lpLoR);double restR=r-lpLoR;
+   lpMidL+=splitHiA*(restL-lpMidL);double hiL=restL-lpMidL;
+   lpMidR+=splitHiA*(restR-lpMidR);double hiR=restR-lpMidR;
 
-   double loAbs=0.5*(Math.abs(lpL)+Math.abs(lpR));
+   double loAbs=0.5*(Math.abs(lpLoL)+Math.abs(lpLoR));
+   double midAbs=0.5*(Math.abs(lpMidL)+Math.abs(lpMidR));
    double hiAbs=0.5*(Math.abs(hiL)+Math.abs(hiR));
 
    fastLo+=(loAbs>fastLo?fastAtt:fastRel)*(loAbs-fastLo);
    slowLo+=slowA*(loAbs-slowLo);
+   fastMid+=(midAbs>fastMid?fastAtt:fastRel)*(midAbs-fastMid);
+   slowMid+=slowA*(midAbs-slowMid);
    fastHi+=(hiAbs>fastHi?fastAtt:fastRel)*(hiAbs-fastHi);
    slowHi+=slowA*(hiAbs-slowHi);
 
-   // Estimate live squash amount: high-crest audiophile tracks (crest > 2.8) get ~0 expansion; brickwalled pop (crest ~1.3-2.2) gets lively punch!
-   double desLo=1.0;
-   if(slowLo>0.015){
-    double crestLo=fastLo/(slowLo+1e-5);
-    double squash=Math.max(0.0,Math.min(1.0,(2.8-crestLo)/1.4));
-    double transientRatio=Math.max(0.0,Math.min(1.0,(fastLo-slowLo*1.08)/(slowLo+0.02)));
-    desLo=1.0+maxExpLo*squash*transientRatio;
-   }
-   double desHi=1.0;
-   if(slowHi>0.012){
-    double crestHi=fastHi/(slowHi+1e-5);
-    double squash=Math.max(0.0,Math.min(1.0,(2.9-crestHi)/1.5));
-    double transientRatio=Math.max(0.0,Math.min(1.0,(fastHi-slowHi*1.08)/(slowHi+0.02)));
-    desHi=1.0+maxExpHi*squash*transientRatio;
-   }
+   if(slowLo>0.010){double inst=Math.min(5.0,fastLo/(slowLo+1e-5));crestLoEma+=crestA*(inst-crestLoEma);}
+   if(slowMid>0.008){double inst=Math.min(5.0,fastMid/(slowMid+1e-5));crestMidEma+=crestA*(inst-crestMidEma);}
+   if(slowHi>0.006){double inst=Math.min(5.0,fastHi/(slowHi+1e-5));crestHiEma+=crestA*(inst-crestHiEma);}
+
+   double desLo=bandDynTarget(fastLo,slowLo,crestLoEma,0.010,punchLo,cutLo);
+   double desMid=bandDynTarget(fastMid,slowMid,crestMidEma,0.008,punchMid,cutMid);
+   double desHi=bandDynTarget(fastHi,slowHi,crestHiEma,0.006,punchHi,cutHi);
+
    gainLo+=gainSmooth*(desLo-gainLo);
+   gainMid+=gainSmooth*(desMid-gainMid);
    gainHi+=gainSmooth*(desHi-gainHi);
 
    int idx=offset+f*channels;
-   buf[idx]=(float)(lpL*gainLo+hiL*gainHi);
-   if(channels>=2)buf[idx+1]=(float)(lpR*gainLo+hiR*gainHi);
+   buf[idx]=(float)(lpLoL*gainLo+lpMidL*gainMid+hiL*gainHi);
+   if(channels>=2)buf[idx+1]=(float)(lpLoR*gainLo+lpMidR*gainMid+hiR*gainHi);
   }
  }
 

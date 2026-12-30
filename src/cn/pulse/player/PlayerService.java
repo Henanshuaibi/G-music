@@ -559,6 +559,7 @@ public class PlayerService extends MediaBrowserService {
    if(UsbExclusive.smartAutoTune(this) && current()!=null && ambientTrack==null){
     HiFiDsp.setAbBypass(false);
     SmartAutoTuner.saveUserOverride(this,current().url,mode);
+    HiFiDsp.applyModeV230Switches(this,mode);
     smartDecision=new SmartAutoTuner.Decision(mode,"已锁定本首手动调音",true,true);
     if(player instanceof HiResPlayer)((HiResPlayer)player).armAutoTune(false,"");
     refreshDsp();

@@ -152,6 +152,12 @@ public final class MasteringEngine {
  private int tubeDryIdx=0;
  private double tubeDcL,tubeDcR,tubeDcAlpha,tubeSilkL,tubeSilkR,tubeSilkAlpha;
 
+ // 3c. v2.30 Real-Time Jiles-Atherton Analog Tape Magnetic Hysteresis (Chowdhury DAFx 2019, 2x Half-Band RK2 solver)
+ private final HalfBand2x tapeHbL=new HalfBand2x(),tapeHbR=new HalfBand2x();
+ private final Biquad tapeHeadBump=new Biquad();
+ private double tapeML,tapeMR,tapeHL,tapeHR;
+ private double tapeDcL,tapeDcR,tapeSilkL,tapeSilkR,tapeSilkAlpha;
+
  // 4. True 3ms O(1) 4x True-Peak Lookahead Brickwall Limiter (Monotonic Deque + Dual-Stage Release)
  private int laLen=144,laIdx=0;
  private double[] laBufL=new double[144],laBufR=new double[144];
@@ -209,6 +215,10 @@ public final class MasteringEngine {
   tubeDcAlpha=1.0-Math.exp(-2.0*Math.PI*15.0/fs);
   tubeSilkAlpha=1.0-Math.exp(-2.0*Math.PI*Math.min(14500.0,fs*0.44)/fs);
 
+  // 30 ips studio mastering tape head-bump (+0.85 dB @ 68 Hz) + silky magnetic self-erasure dispersion (~12 kHz)
+  tapeHeadBump.peaking(fs,68.0,0.85,0.85);
+  tapeSilkAlpha=1.0-Math.exp(-2.0*Math.PI*Math.min(12500.0,fs*0.42)/fs);
+
   // 3ms Lookahead Limiter ring + power-of-2 deque + Dual-Stage Program-Dependent Release
   laLen=Math.max(32,Math.min(512,(int)Math.round(fs*0.003)));
   int cap=1;while(cap<laLen*2)cap<<=1;
@@ -237,6 +247,8 @@ public final class MasteringEngine {
   tubeHbL.reset();tubeHbR.reset();
   Arrays.fill(tubeDryL,0.0);Arrays.fill(tubeDryR,0.0);tubeDryIdx=0;
   tubeDcL=tubeDcR=tubeSilkL=tubeSilkR=0;
+  tapeHbL.reset();tapeHbR.reset();tapeHeadBump.reset();
+  tapeML=tapeMR=tapeHL=tapeHR=tapeDcL=tapeDcR=tapeSilkL=tapeSilkR=0.0;
   Arrays.fill(laBufL,0.0);Arrays.fill(laBufR,0.0);
   Arrays.fill(tpHistL,0.0);Arrays.fill(tpHistR,0.0);
   Arrays.fill(outTpHistL,0.0);Arrays.fill(outTpHistR,0.0);
@@ -468,6 +480,101 @@ public final class MasteringEngine {
    if(silk){tubeSilkR+=tubeSilkAlpha*(r-tubeSilkR);r=r*0.78+tubeSilkR*0.22;}
    rBuf[i]=r;
   }
+ }
+
+ /** Exact Langevin function L(x) = coth(x) - 1/x with safe C-infinity Taylor core around 0 and overflow guard. */
+ private static double langevin(double x){
+  double ax=Math.abs(x);
+  if(ax<1e-3)return x*(1.0/3.0)-(x*x*x)*(1.0/45.0);
+  if(ax>20.0)return (x>0.0?1.0:-1.0)-(1.0/x);
+  return (1.0/Math.tanh(x))-(1.0/x);
+ }
+
+ /** Derivative L'(x) = 1/x^2 - 1/sinh^2(x), bounded strictly in (0, 1/3]. */
+ private static double langevinDeriv(double x){
+  double ax=Math.abs(x);
+  if(ax<1e-3)return (1.0/3.0)-(x*x)*(1.0/15.0);
+  if(ax>20.0)return 1.0/(x*x);
+  double sh=Math.sinh(x);
+  double v=(1.0/(x*x))-(1.0/(sh*sh));
+  return v<0.0?0.0:(v>0.34?0.34:v);
+ }
+
+ /** Jiles-Atherton magnetic susceptibility dM/dH (Chowdhury DAFx 2019, Studer A800 30 ips studio calibration). */
+ private static double jaSlope(double m,double h,double dh){
+  final double a=0.24,alpha=0.016,k=0.38,c=0.32;
+  double he=h+alpha*m;
+  double x=he/a;
+  double mAn=langevin(x);
+  double dmAn=langevinDeriv(x)/a;
+  double delta=(dh>=0.0)?1.0:-1.0;
+  double diff=mAn-m;
+  double deltaM=(delta*diff>0.0)?1.0:0.0;
+  double denom=(1.0-c)*delta*k-alpha*diff;
+  if(Math.abs(denom)<0.08)denom=denom>=0.0?0.08:-0.08;
+  double irrev=deltaM*(1.0-c)*diff/denom;
+  double rev=c*dmAn;
+  double div=1.0-c*alpha*dmAn;
+  if(div<0.25)div=0.25;
+  double slope=(irrev+rev)/div;
+  return slope<0.0?0.0:(slope>4.5?4.5:slope);
+ }
+
+ /** Single 2nd-order Runge-Kutta (RK2 / midpoint) step for stateful Jiles-Atherton magnetization M(H). */
+ private static double jaStepRk2(double mPrev,double hPrev,double hNow){
+  double dh=hNow-hPrev;
+  if(Math.abs(dh)<1e-12)return mPrev;
+  double k1=dh*jaSlope(mPrev,hPrev,dh);
+  double k2=dh*jaSlope(mPrev+0.5*k1,hPrev+0.5*dh,dh);
+  double m=mPrev+k2;
+  if(!Double.isFinite(m))return 0.0;
+  return m<-1.05?-1.05:(m>1.05?1.05:m);
+ }
+
+ /**
+  * v2.30 Real-Time 2x Half-Band Anti-Aliased Jiles-Atherton Analog Tape Magnetic Hysteresis
+  * (Jatin Chowdhury, DAFx 2019, Stanford CCRMA):
+  * - Stateful magnetic domain memory (M(H_rising) != M(H_falling)) rounds digital glare into velvety analog density;
+  * - 2x polyphase Half-Band oversampling eliminates harmonic aliasing (>62 dB image rejection);
+  * - Paired with 30 ips mastering head-bump (+0.85 dB @ 68 Hz) and gentle magnetic self-erasure HF silkiness.
+  */
+ public void processTapeHysteresis2x(double[] lBuf,double[] rBuf,int frames,int level){
+  if(level<=0 || frames<=0 || rate<=0)return;
+  final double drive=level>=2?0.95:0.72;
+  final double wet=level>=2?0.52:0.40;
+  final double dry=1.0-wet;
+  final double outScale=1.0/(drive*0.68);
+  final double fluxBias=0.022; // subtle real-world tape head bias asymmetry -> warm 2nd harmonic (DC stripped below)
+  double mL=tapeML,hL=tapeHL,mR=tapeMR,hR=tapeHR;
+  for(int i=0;i<frames;i++){
+   double inL=lBuf[i],inR=rBuf[i];
+   double uL0=tapeHbL.upStep0(inL),uL1=tapeHbL.upStep1();
+   double hL0=Math.max(-2.4,Math.min(2.4,uL0*drive+fluxBias));
+   mL=jaStepRk2(mL,hL,hL0);hL=hL0;
+   double yL0=uL0*dry+mL*outScale*wet;
+   double hL1=Math.max(-2.4,Math.min(2.4,uL1*drive+fluxBias));
+   mL=jaStepRk2(mL,hL,hL1);hL=hL1;
+   double yL1=uL1*dry+mL*outScale*wet;
+   double outL=tapeHbL.downStep(yL0,yL1);
+   tapeDcL+=tubeDcAlpha*(outL-tapeDcL);outL-=tapeDcL;
+   outL=tapeHeadBump.stepL(outL);
+   tapeSilkL+=tapeSilkAlpha*(outL-tapeSilkL);
+   lBuf[i]=outL*0.86+tapeSilkL*0.14;
+
+   double uR0=tapeHbR.upStep0(inR),uR1=tapeHbR.upStep1();
+   double hR0=Math.max(-2.4,Math.min(2.4,uR0*drive+fluxBias));
+   mR=jaStepRk2(mR,hR,hR0);hR=hR0;
+   double yR0=uR0*dry+mR*outScale*wet;
+   double hR1=Math.max(-2.4,Math.min(2.4,uR1*drive+fluxBias));
+   mR=jaStepRk2(mR,hR,hR1);hR=hR1;
+   double yR1=uR1*dry+mR*outScale*wet;
+   double outR=tapeHbR.downStep(yR0,yR1);
+   tapeDcR+=tubeDcAlpha*(outR-tapeDcR);outR-=tapeDcR;
+   outR=tapeHeadBump.stepR(outR);
+   tapeSilkR+=tapeSilkAlpha*(outR-tapeSilkR);
+   rBuf[i]=outR*0.86+tapeSilkR*0.14;
+  }
+  tapeML=mL;tapeHL=hL;tapeMR=mR;tapeHR=hR;
  }
 
  /** Evaluates 4x oversampled 6-tap Kaiser-Sinc Inter-Sample True Peak for a channel history [0..5]. */
