@@ -30,6 +30,7 @@ final class ListeningStatsUi {
   if(service==null){act.toast("播放器正在连接");return;}
 
   final ListeningStats.Summary sum=service.listeningStatsSummary();
+  final EarDoseMeter.Summary dose=service.earDoseSummary();
   final ArrayList<ListeningHistory.Entry> top=service.listeningTopTracks(5);
 
   final int maxH=Math.max(UiStyle.dp(act,360),act.getResources().getDisplayMetrics().heightPixels*76/100);
@@ -83,11 +84,14 @@ final class ListeningStatsUi {
    +(sum.activeDays>0?(" · 日均 "+ListeningStats.formatDuration(sum.recordedDaysMs/sum.activeDays)):"");
   addStatRow(act,box,"活跃听歌天数",activeVal);
 
-  // WHO Weekly Ear-Care reference line
+  // WHO-ITU H.870 real-time A-weighted sound dose + weekly listening reference
   TextView whoNote=new TextView(act);
-  whoNote.setText(ListeningStats.weeklyEarCareNote(sum.weekMs));
+  whoNote.setText(EarDoseMeter.formatDoseSummary(dose)+"\n"+ListeningStats.weeklyEarCareNote(sum.weekMs));
   whoNote.setTextSize(11f);
-  whoNote.setTextColor(sum.weekMs>=35L*3_600_000L?0xffe0b25c:UiStyle.TEXT_SUB);
+  whoNote.setLineSpacing(0,1.3f);
+  UiStyle.applyTabular(whoNote);
+  boolean highDose=(dose!=null && dose.weeklyPct>=80.0) || sum.weekMs>=35L*3_600_000L;
+  whoNote.setTextColor(highDose?0xffe0b25c:UiStyle.TEXT_SUB);
   whoNote.setPadding(UiStyle.dp(act,2),UiStyle.dp(act,10),UiStyle.dp(act,2),UiStyle.dp(act,4));
   box.addView(whoNote);
 

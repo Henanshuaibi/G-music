@@ -1,7 +1,8 @@
 package cn.pulse.player;
 
 /**
- * Zero-MB lock-free procedural stereo soundscape synthesizer shared by Sleep Mode and Study Mode.
+ * Zero-MB lock-free procedural stereo soundscape & psychoacoustic isolation shield synthesizer
+ * shared by Sleep Mode and Study Mode.
  * Runs directly inside HiResPlayer / HiFiDsp's single output pipeline (never opens a second AudioTrack,
  * so USB UAC exclusive, AAudio MMAP, and Bluetooth share the exact same safe output path & limiter).
  *
@@ -10,8 +11,12 @@ package cn.pulse.player;
  * - 1: 0.1 Hz Breathing Ocean (10s cycle: ~4s gentle swell inhale + ~6s slow ebb exhale, Sci Rep 2026)
  * - 2: Gentle Rain (warm LP pink bed + sparse stereo droplets + slow organic breeze)
  * - 3: Soft Pink Noise (Paul Kellet 7-stage -3 dB/oct + 3.6 kHz warm lowpass; timed bedtime use only)
- * - 4: Low-Pitch Speech-Shaped Masking (Osaka Univ. Frontiers SSN: warm <150 Hz base, >5.8 kHz cutoff,
- *      smooth 2.5-4.5 kHz consonant masking contour for dormitory/library speech privacy)
+ * - 4: Low-Pitch Speech-Shaped Masking (LP-SSN; Pourfannan & Ishiguro Front. 2024 PMC10803579; Renz JASA 2018:
+ *      35-135 Hz low-frequency dominance + 420 Hz F1 vowel filler + 3.4 kHz consonant masking + 3-pole 5.4 kHz zero-hiss cutoff)
+ * - 5: Low-Frequency Isolation Shield (Warm Brownian -6 dB/oct + 36 Hz HPF + 63-320 Hz traffic/snore contour
+ *      + steep 3-pole 850 Hz anti-REM-arousal LPF per Basner et al. SLEEP 2026 & Vincens et al. PMC12901012)
+ * - 6: Spring-Stream Speech Isolation Shield (Haapakangas & Hongisto Front. Psychol. 2017 PMC5515102;
+ *      DeLoach et al. JASA 2015: stationary natural water spectrum covering 260 Hz-4.5 kHz speech band with minimal cognitive load)
  */
 public final class SleepAmbientEngine {
  public static final int OFF=0;
@@ -19,9 +24,28 @@ public final class SleepAmbientEngine {
  public static final int RAIN=2;
  public static final int PINK=3;
  public static final int SPEECH_MASK=4;
+ public static final int SLEEP_ISOLATE=5;
+ public static final int STREAM_MASK=6;
+ public static final int MAX_TYPE=STREAM_MASK;
 
- public static final String[] NAMES={"关闭","0.1Hz 呼吸海浪","自然轻雨声","极柔粉红噪","语声掩蔽 (SSN)"};
- public static final String[] SHORT_NAMES={"关","0.1Hz海浪","轻雨声","柔粉红噪","语声掩蔽"};
+ public static final String[] NAMES={
+  "关闭",
+  "0.1Hz 呼吸海浪",
+  "自然轻雨声",
+  "极柔粉红噪",
+  "语声隔音盾 (LP-SSN)",
+  "低频隔噪盾 (暖棕噪)",
+  "溪流隔音盾 (自然水声)"
+ };
+ public static final String[] SHORT_NAMES={
+  "关",
+  "0.1Hz海浪",
+  "轻雨声",
+  "柔粉红噪",
+  "语声隔音盾",
+  "低频隔噪盾",
+  "溪流隔音盾"
+ };
 
  // Independent stereo xorshift64* states (decorrelated binaural noise floor)
  private long rngL=0x243f6a8885a308d3L;
@@ -33,33 +57,59 @@ public final class SleepAmbientEngine {
  private double pkA0=0.99886,pkA1=0.99332,pkA2=0.96900,pkA3=0.86650,pkA4=0.55000,pkA5=-0.7616;
  private double pkB0=0.0555179,pkB1=0.0750759,pkB2=0.1538520,pkB3=0.3104856,pkB4=0.5329522,pkB5=0.0168980,pkB6=0.115926,pkW=0.5362;
 
- // Spectral shaping filters (1-pole / 2-pole cascades, recomputed on sampleRate change)
+ // Sample-rate-invariant Brownian (-6 dB/oct) integrator + DC/infrasonic blocker for SLEEP_ISOLATE & LP-SSN
+ private double brL,brR,dcL,dcR;
+ private double brLeakA,brGain,hp36A;
+
+ // Spectral shaping filters (1-pole / 2-pole / 3-pole cascades, recomputed on sampleRate change)
  private int cachedRate=0;
  private double lpPinkA,lpRainA,lpOceanLowA,lpOceanFoamA,lpSsnCutA,lpSsnWarmA;
- private double lpL1,lpL2,lpR1,lpR2,foamL,foamR,warmL,warmR;
+ private double lpIsoCutA,lpStrCutA,lpStrBedA;
+ private double lpL1,lpL2,lpL3,lpR1,lpR2,lpR3,foamL,foamR,warmL,warmR;
 
- // Consonant-band gentle resonant biquad (2.8 kHz, Q=0.75) for Low-Pitch SSN speech masking
+ // Peaking EQ #1 (3.4 kHz consonant mask in LP-SSN) & Peaking EQ #2 (420 Hz vowel F1 mask in LP-SSN)
  private double ssnB0,ssnB1,ssnB2,ssnA1,ssnA2;
  private double ssnLx1,ssnLx2,ssnLy1,ssnLy2,ssnRx1,ssnRx2,ssnRy1,ssnRy2;
+ private double ssnVowB0,ssnVowB1,ssnVowB2,ssnVowA1,ssnVowA2;
+ private double ssnVowLx1,ssnVowLx2,ssnVowLy1,ssnVowLy2,ssnVowRx1,ssnVowRx2,ssnVowRy1,ssnVowRy2;
 
- // 0.1 Hz Ocean breathing phase (0..1 per 10.0s cycle) & slow Rain breeze phase
+ // Peaking EQ for SLEEP_ISOLATE (150 Hz traffic/snore contour) & STREAM_MASK (1.8 kHz speech-band natural water shimmer)
+ private double isoB0,isoB1,isoB2,isoA1,isoA2;
+ private double isoLx1,isoLx2,isoLy1,isoLy2,isoRx1,isoRx2,isoRy1,isoRy2;
+ private double strB0,strB1,strB2,strA1,strA2;
+ private double strLx1,strLx2,strLy1,strLy2,strRx1,strRx2,strRy1,strRy2;
+
+ // 0.1 Hz Ocean breathing phase (0..1 per 10.0s cycle), slow Rain breeze & stationary Stream flow phases
  private double oceanPhase=0.0;
  private double rainWindPhaseL=0.0,rainWindPhaseR=0.37;
+ private double streamPhaseL=0.0,streamPhaseR=0.41;
 
  // Sparse stereo raindrop transient resonators (2-pole decaying micro-droplets)
  private double dropAmpL=0.0,dropPhaseL=0.0,dropIncL=0.0,dropDecayL=0.995;
  private double dropAmpR=0.0,dropPhaseR=0.0,dropIncR=0.0,dropDecayR=0.995;
 
+ // Adaptive music-gap complement envelope (ducks isolation shield subtly during loud music, full floor in quiet gaps)
+ private double musicEnv=0.0,musicAttA=0.0,musicRelA=0.0;
+
  // Click-free gain & mode smoothing
  private double smoothGain=0.0;
  private int lastType=OFF;
 
+ public static boolean isIsolationShield(int type){
+  return type==SPEECH_MASK || type==SLEEP_ISOLATE || type==STREAM_MASK;
+ }
+
  public void reset(){
   pL0=pL1=pL2=pL3=pL4=pL5=pL6=0.0;
   pR0=pR1=pR2=pR3=pR4=pR5=pR6=0.0;
-  lpL1=lpL2=lpR1=lpR2=foamL=foamR=warmL=warmR=0.0;
+  brL=brR=dcL=dcR=0.0;
+  lpL1=lpL2=lpL3=lpR1=lpR2=lpR3=foamL=foamR=warmL=warmR=0.0;
   ssnLx1=ssnLx2=ssnLy1=ssnLy2=ssnRx1=ssnRx2=ssnRy1=ssnRy2=0.0;
+  ssnVowLx1=ssnVowLx2=ssnVowLy1=ssnVowLy2=ssnVowRx1=ssnVowRx2=ssnVowRy1=ssnVowRy2=0.0;
+  isoLx1=isoLx2=isoLy1=isoLy2=isoRx1=isoRx2=isoRy1=isoRy2=0.0;
+  strLx1=strLx2=strLy1=strLy2=strRx1=strRx2=strRy1=strRy2=0.0;
   dropAmpL=dropAmpR=0.0;
+  musicEnv=0.0;
   smoothGain=0.0;
   lastType=OFF;
  }
@@ -107,6 +157,17 @@ public final class SleepAmbientEngine {
   return 1.0-Math.exp(-2.0*Math.PI*clamped/fs);
  }
 
+ private static void computePeaking(double[] out,double freqHz,double gainDb,double q,int sr){
+  double f0=Math.min(freqHz,sr*0.38);
+  double w0=2.0*Math.PI*f0/sr;
+  double cosW=Math.cos(w0),sinW=Math.sin(w0);
+  double A=Math.pow(10.0,gainDb/40.0);
+  double alpha=sinW/(2.0*q);
+  double b0=1.0+alpha*A,b1=-2.0*cosW,b2=1.0-alpha*A;
+  double a0=1.0+alpha/A,a1=-2.0*cosW,a2=1.0-alpha/A;
+  out[0]=b0/a0;out[1]=b1/a0;out[2]=b2/a0;out[3]=a1/a0;out[4]=a2/a0;
+ }
+
  private void ensureRate(int fs){
   int sr=Math.max(8000,fs);
   if(sr==cachedRate)return;
@@ -128,22 +189,39 @@ public final class SleepAmbientEngine {
   pkB5=0.0168980*bScale;
   pkB6=0.115926*bScale;
   pkW=0.5362*bScale;
+
+  // Exact variance-invariant leaky Brownian (-6 dB/oct above 42 Hz) + 36 Hz infrasonic block
+  brLeakA=onePoleAlpha(42.0,sr);
+  brGain=Math.sqrt(brLeakA*(2.0-brLeakA));
+  hp36A=onePoleAlpha(36.0,sr);
+
   lpPinkA=onePoleAlpha(3600.0,sr);
   lpRainA=onePoleAlpha(2500.0,sr);
   lpOceanLowA=onePoleAlpha(380.0,sr);
   lpOceanFoamA=onePoleAlpha(1850.0,sr);
-  lpSsnCutA=onePoleAlpha(5600.0,sr);
-  lpSsnWarmA=onePoleAlpha(140.0,sr);
+  lpSsnCutA=onePoleAlpha(5400.0,sr);  // 3-pole zero-hiss cutoff (<6 kHz per PMC10803579)
+  lpSsnWarmA=onePoleAlpha(135.0,sr);  // <135 Hz low-frequency dominance base
+  lpIsoCutA=onePoleAlpha(850.0,sr);   // 3-pole anti-REM-arousal cutoff (>2 kHz crushed >24 dB)
+  lpStrCutA=onePoleAlpha(4500.0,sr);  // Natural spring-stream speech-band ceiling
+  lpStrBedA=onePoleAlpha(240.0,sr);   // Calm riverbed warmth
 
-  // Peaking EQ at 3200 Hz (+5.5 dB, Q=0.85) for gentle consonant-intelligibility masking inside Low-Pitch SSN
-  double f0=Math.min(3200.0,sr*0.38);
-  double w0=2.0*Math.PI*f0/sr;
-  double cosW=Math.cos(w0),sinW=Math.sin(w0);
-  double A=Math.pow(10.0,5.5/40.0);
-  double alpha=sinW/(2.0*0.85);
-  double b0=1.0+alpha*A,b1=-2.0*cosW,b2=1.0-alpha*A;
-  double a0=1.0+alpha/A,a1=-2.0*cosW,a2=1.0-alpha/A;
-  ssnB0=b0/a0;ssnB1=b1/a0;ssnB2=b2/a0;ssnA1=a1/a0;ssnA2=a2/a0;
+  double[] c=new double[5];
+  // LP-SSN consonant intelligibility masker (2.2-5.0 kHz, centered 3.4 kHz, Fogerty & Humes 2012 / PMC10803579)
+  computePeaking(c,3400.0,6.2,0.78,sr);
+  ssnB0=c[0];ssnB1=c[1];ssnB2=c[2];ssnA1=c[3];ssnA2=c[4];
+  // LP-SSN vocal F1 vowel-formant filler (240-680 Hz, centered 420 Hz)
+  computePeaking(c,420.0,2.8,0.72,sr);
+  ssnVowB0=c[0];ssnVowB1=c[1];ssnVowB2=c[2];ssnVowA1=c[3];ssnVowA2=c[4];
+  // SLEEP_ISOLATE traffic / HVAC / snoring fundamental contour (63-320 Hz, centered 150 Hz)
+  computePeaking(c,150.0,3.2,0.65,sr);
+  isoB0=c[0];isoB1=c[1];isoB2=c[2];isoA1=c[3];isoA2=c[4];
+  // STREAM_MASK broad natural water speech-blurring presence (900 Hz - 3.8 kHz, centered 1.8 kHz)
+  computePeaking(c,1800.0,2.2,0.65,sr);
+  strB0=c[0];strB1=c[1];strB2=c[2];strA1=c[3];strA2=c[4];
+
+  // Slow music-gap envelope tracker (350 ms attack / 750 ms release -> zero pumping)
+  musicAttA=1.0-Math.exp(-1.0/(sr*0.350));
+  musicRelA=1.0-Math.exp(-1.0/(sr*0.750));
  }
 
  /** Asymmetric 0.1 Hz (10s) breathing envelope: 4.0s smooth swell (inhale) + 6.0s slow ebb (exhale). */
@@ -185,7 +263,7 @@ public final class SleepAmbientEngine {
  /** Fills interleaved float PCM buffer with standalone procedural soundscape for ambient-only playback. */
  public void fillStereo(float[] out,int offset,int frames,int channels,int sampleRate,int type,float gain){
   if(frames<=0 || out==null || channels<=0)return;
-  int effType=(type>OFF && type<=SPEECH_MASK)?type:OCEAN_01HZ;
+  int effType=(type>OFF && type<=MAX_TYPE)?type:OCEAN_01HZ;
   ensureRate(sampleRate);
   if(effType!=lastType){
    smoothGain=0.0;
@@ -199,6 +277,7 @@ public final class SleepAmbientEngine {
  private void renderInternal(double[] lBuf,double[] rBuf,float[] interleaved,int offset,int frames,int channels,int type,double targetGain,double gainAlpha,boolean additive){
   final double invSr=1.0/cachedRate;
   final double dropProb=11.0*invSr; // ~11 soft micro-droplets/sec per ear
+  final boolean adaptiveGap=additive && isIsolationShield(type);
   for(int f=0;f<frames;f++){
    smoothGain+=gainAlpha*(targetGain-smoothGain);
    if(smoothGain<1e-6 && targetGain==0.0){
@@ -251,19 +330,70 @@ public final class SleepAmbientEngine {
     sL=(lpL1*modL+dL*0.42)*1.25;
     sR=(lpR1*modR+dR*0.42)*1.25;
    }else if(type==SPEECH_MASK){
-    // Low-Pitch Speech-Shaped Masking (Osaka Univ. Frontiers):
-    // 2-pole LP cutoff <5.6kHz (zero hiss) + warm <140Hz low base + smooth 3.2kHz consonant masking contour
+    // Low-Pitch Speech-Shaped Isolation Shield (Pourfannan & Ishiguro Front. 2024 PMC10803579; Renz JASA 2018):
+    // 3-pole zero-hiss LPF (<5.4 kHz) + mono-coherent <135 Hz low dominance + 420 Hz vowel F1 + 3.4 kHz consonant masker
     double pL=nextPinkL(),pR=nextPinkR();
-    lpL1+=lpSsnCutA*(pL-lpL1);lpL2+=lpSsnCutA*(lpL1-lpL2);
-    lpR1+=lpSsnCutA*(pR-lpR1);lpR2+=lpSsnCutA*(lpR1-lpR2);
-    warmL+=lpSsnWarmA*(lpL2-warmL);
-    warmR+=lpSsnWarmA*(lpR2-warmR);
-    double shapedL=ssnB0*lpL2+ssnB1*ssnLx1+ssnB2*ssnLx2-ssnA1*ssnLy1-ssnA2*ssnLy2;
-    ssnLx2=ssnLx1;ssnLx1=lpL2;ssnLy2=ssnLy1;ssnLy1=shapedL;
-    double shapedR=ssnB0*lpR2+ssnB1*ssnRx1+ssnB2*ssnRx2-ssnA1*ssnRy1-ssnA2*ssnRy2;
-    ssnRx2=ssnRx1;ssnRx1=lpR2;ssnRy2=ssnRy1;ssnRy1=shapedR;
-    sL=(shapedL*0.62+warmL*1.15)*0.95;
-    sR=(shapedR*0.62+warmR*1.15)*0.95;
+    dcL+=hp36A*(pL-dcL);double hpL=pL-dcL;
+    dcR+=hp36A*(pR-dcR);double hpR=pR-dcR;
+    lpL1+=lpSsnCutA*(hpL-lpL1);lpL2+=lpSsnCutA*(lpL1-lpL2);lpL3+=lpSsnCutA*(lpL2-lpL3);
+    lpR1+=lpSsnCutA*(hpR-lpR1);lpR2+=lpSsnCutA*(lpR1-lpR2);lpR3+=lpSsnCutA*(lpR2-lpR3);
+    warmL+=lpSsnWarmA*(lpL3-warmL);
+    warmR+=lpSsnWarmA*(lpR3-warmR);
+    double mWarmL=0.72*warmL+0.28*warmR;
+    double mWarmR=0.72*warmR+0.28*warmL;
+    // Vowel formant F1 (420 Hz) -> Consonant intelligibility (3.4 kHz) cascade
+    double vL=ssnVowB0*lpL3+ssnVowB1*ssnVowLx1+ssnVowB2*ssnVowLx2-ssnVowA1*ssnVowLy1-ssnVowA2*ssnVowLy2;
+    ssnVowLx2=ssnVowLx1;ssnVowLx1=lpL3;ssnVowLy2=ssnVowLy1;ssnVowLy1=vL;
+    double vR=ssnVowB0*lpR3+ssnVowB1*ssnVowRx1+ssnVowB2*ssnVowRx2-ssnVowA1*ssnVowRy1-ssnVowA2*ssnVowRy2;
+    ssnVowRx2=ssnVowRx1;ssnVowRx1=lpR3;ssnVowRy2=ssnVowRy1;ssnVowRy1=vR;
+    double shapedL=ssnB0*vL+ssnB1*ssnLx1+ssnB2*ssnLx2-ssnA1*ssnLy1-ssnA2*ssnLy2;
+    ssnLx2=ssnLx1;ssnLx1=vL;ssnLy2=ssnLy1;ssnLy1=shapedL;
+    double shapedR=ssnB0*vR+ssnB1*ssnRx1+ssnB2*ssnRx2-ssnA1*ssnRy1-ssnA2*ssnRy2;
+    ssnRx2=ssnRx1;ssnRx1=vR;ssnRy2=ssnRy1;ssnRy1=shapedR;
+    sL=(shapedL*0.58+mWarmL*1.28)*0.94;
+    sR=(shapedR*0.58+mWarmR*1.28)*0.94;
+   }else if(type==SLEEP_ISOLATE){
+    // Low-Frequency Sleep Isolation Shield (Basner et al. SLEEP 2026 & Vincens et al. PMC12901012):
+    // True -6 dB/oct Brownian rumble + 36 Hz ear-comfort HPF + 150 Hz traffic/snore contour
+    // + steep 3-pole 850 Hz anti-REM-arousal LPF (crushes >2 kHz hiss >24 dB) + mono-coherent bass ergonomics
+    brL=(1.0-brLeakA)*brL+brGain*nextWhiteL();
+    brR=(1.0-brLeakA)*brR+brGain*nextWhiteR();
+    dcL+=hp36A*(brL-dcL);double hpL=brL-dcL;
+    dcR+=hp36A*(brR-dcR);double hpR=brR-dcR;
+    double cL=0.68*hpL+0.32*hpR;
+    double cR=0.68*hpR+0.32*hpL;
+    lpL1+=lpIsoCutA*(cL-lpL1);lpL2+=lpIsoCutA*(lpL1-lpL2);lpL3+=lpIsoCutA*(lpL2-lpL3);
+    lpR1+=lpIsoCutA*(cR-lpR1);lpR2+=lpIsoCutA*(lpR1-lpR2);lpR3+=lpIsoCutA*(lpR2-lpR3);
+    double shL=isoB0*lpL3+isoB1*isoLx1+isoB2*isoLx2-isoA1*isoLy1-isoA2*isoLy2;
+    isoLx2=isoLx1;isoLx1=lpL3;isoLy2=isoLy1;isoLy1=shL;
+    double shR=isoB0*lpR3+isoB1*isoRx1+isoB2*isoRx2-isoA1*isoRy1-isoA2*isoRy2;
+    isoRx2=isoRx1;isoRx1=lpR3;isoRy2=isoRy1;isoRy1=shR;
+    sL=shL*0.44;
+    sR=shR*0.44;
+   }else if(type==STREAM_MASK){
+    // Spring-Stream Cognitive Speech Masking Shield (Haapakangas & Hongisto Front. Psychol. 2017; DeLoach JASA 2015):
+    // Stationary natural woodland stream covering 260 Hz-4.5 kHz speech intelligibility with minimal changing-state load
+    streamPhaseL+=0.13*invSr;if(streamPhaseL>=1.0)streamPhaseL-=1.0;
+    streamPhaseR+=0.19*invSr;if(streamPhaseR>=1.0)streamPhaseR-=1.0;
+    double modL=0.92+0.08*Math.sin(2.0*Math.PI*streamPhaseL);
+    double modR=0.92+0.08*Math.sin(2.0*Math.PI*streamPhaseR);
+    double pL=nextPinkL(),pR=nextPinkR();
+    dcL+=hp36A*(pL-dcL);double hpL=pL-dcL;
+    dcR+=hp36A*(pR-dcR);double hpR=pR-dcR;
+    lpL1+=lpStrCutA*(hpL-lpL1);lpL2+=lpStrCutA*(lpL1-lpL2);
+    lpR1+=lpStrCutA*(hpR-lpR1);lpR2+=lpStrCutA*(lpR1-lpR2);
+    warmL+=lpStrBedA*(lpL2-warmL);
+    warmR+=lpStrBedA*(lpR2-warmR);
+    double bedL=0.70*warmL+0.30*warmR;
+    double bedR=0.70*warmR+0.30*warmL;
+    double flowL=lpL2-warmL;
+    double flowR=lpR2-warmR;
+    double shL=strB0*flowL+strB1*strLx1+strB2*strLx2-strA1*strLy1-strA2*strLy2;
+    strLx2=strLx1;strLx1=flowL;strLy2=strLy1;strLy1=shL;
+    double shR=strB0*flowR+strB1*strRx1+strB2*strRx2-strA1*strRy1-strA2*strRy2;
+    strRx2=strRx1;strRx1=flowR;strRy2=strRy1;strRy1=shR;
+    sL=(bedL*0.85+shL*0.92*modL)*1.16;
+    sR=(bedR*0.85+shR*0.92*modR)*1.16;
    }else{
     // Soft Pink Noise: warm 3.6 kHz rolled-off pink bed
     double pL=nextPinkL(),pR=nextPinkR();
@@ -273,7 +403,15 @@ public final class SleepAmbientEngine {
     sR=lpR1*1.18;
    }
 
-   double outL=sL*smoothGain,outR=sR*smoothGain;
+   double effGain=smoothGain;
+   if(adaptiveGap){
+    // Music-gap floor stabilizer: full isolation shield in quiet pauses, subtle -2.8 dB duck during loud music
+    double mAbs=0.5*(Math.abs(lBuf[f])+Math.abs(rBuf[f]));
+    musicEnv+=(mAbs>musicEnv?musicAttA:musicRelA)*(mAbs-musicEnv);
+    double excess=Math.max(0.0,Math.min(1.0,(musicEnv-0.035)/0.14));
+    effGain*=(1.0-0.28*excess);
+   }
+   double outL=sL*effGain,outR=sR*effGain;
    if(additive){
     lBuf[f]+=outL;
     rBuf[f]+=outR;

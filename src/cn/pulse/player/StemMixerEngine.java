@@ -59,13 +59,21 @@ public final class StemMixerEngine {
                                 int paeMode,boolean veilMode,boolean dirac3d,boolean bweMode){
   return isActive(vocalDbX10,harmDbX10,percDbX10,backWidthPct,paeMode) || veilMode || dirac3d || bweMode;
  }
+ public static boolean isActive(int vocalDbX10,int harmDbX10,int percDbX10,int backWidthPct,
+                                int paeMode,float veilAmt,float dirac3dAmt,float bweAmt,
+                                float sootheAmt,float derevAmt,float subAlignAmt){
+  return isActive(vocalDbX10,harmDbX10,percDbX10,backWidthPct,paeMode)
+   || veilAmt>0.001f || dirac3dAmt>0.001f || bweAmt>0.001f
+   || sootheAmt>0.001f || derevAmt>0.001f || subAlignAmt>0.001f;
+ }
 
  private static native long nativeCreate(int sampleRate);
  private static native void nativeReset(long handle);
  private static native void nativeDestroy(long handle);
  private static native void nativeProcess(long handle,double[] l,double[] r,int frames,
                                           float gVocal,float gHarm,float gPerc,float backWidth,
-                                          float paeAmt,float veilAmt,float dirac3dAmt,float bweAmt);
+                                          float paeAmt,float veilAmt,float dirac3dAmt,float bweAmt,
+                                          float sootheAmt,float derevAmt,float subAlignAmt);
 
  private long nativeHandle;
  private int rate;
@@ -120,6 +128,10 @@ public final class StemMixerEngine {
  private float[] bwePrevLr,bwePrevLi,bwePrevRr,bwePrevRi,bweSynLr,bweSynLi,bweSynRr,bweSynRi,bwePrevMag;
  private float bweESrc,bweEHf,bweFluxAvg;
  private int bweRng=0x51a7c3d9;
+ // v2.40 Engine 7 (513-Bin Soothe2-Class Resonance Melter) & Engine 8 (STFT Blind Dereverb)
+ private float[] sootheDb,drvLate,drvGain;
+ private float[][] drvPwr;
+ private int drvPos;
 
  private static float clampf(float v,float lo,float hi){return v<lo?lo:(v>hi?hi:v);}
  private static float pwrToDb(float p){return (float)(10.0*Math.log10(Math.max(p,1e-18f)));}
@@ -167,6 +179,8 @@ public final class StemMixerEngine {
   bwePrevLr=new float[256];bwePrevLi=new float[256];bwePrevRr=new float[256];bwePrevRi=new float[256];
   bweSynLr=new float[BINS];bweSynLi=new float[BINS];bweSynRr=new float[BINS];bweSynRi=new float[BINS];
   bwePrevMag=new float[256];bweESrc=0f;bweEHf=0f;bweFluxAvg=0f;bweRng=0x51a7c3d9;
+  sootheDb=new float[BINS];drvPwr=new float[6][BINS];drvLate=new float[BINS];drvGain=new float[BINS];
+  Arrays.fill(drvGain,1f);drvPos=0;
   initBarkMap(fs);
   inFill=0;outRead=HOP;ringPos=0;
  }
@@ -182,6 +196,8 @@ public final class StemMixerEngine {
    Arrays.fill(bwePrevLr,0f);Arrays.fill(bwePrevLi,0f);Arrays.fill(bwePrevRr,0f);Arrays.fill(bwePrevRi,0f);
    Arrays.fill(bweSynLr,0f);Arrays.fill(bweSynLi,0f);Arrays.fill(bweSynRr,0f);Arrays.fill(bweSynRi,0f);
    Arrays.fill(bwePrevMag,0f);bweESrc=0f;bweEHf=0f;bweFluxAvg=0f;bweRng=0x51a7c3d9;
+   Arrays.fill(sootheDb,0f);Arrays.fill(drvLate,0f);Arrays.fill(drvGain,1f);drvPos=0;
+   for(int d=0;d<6;d++)Arrays.fill(drvPwr[d],0f);
    for(int t=0;t<TIME;t++){
     Arrays.fill(stLRe[t],0f);Arrays.fill(stLIm[t],0f);
     Arrays.fill(stRRe[t],0f);Arrays.fill(stRIm[t],0f);Arrays.fill(mag[t],0f);
@@ -199,32 +215,43 @@ public final class StemMixerEngine {
 
  public void processStereo(double[] lBuf,double[] rBuf,int frames,int sampleRate,
                            int vocalDbX10,int harmDbX10,int percDbX10,int backWidthPct){
-  processStereo(lBuf,rBuf,frames,sampleRate,vocalDbX10,harmDbX10,percDbX10,backWidthPct,PAE_OFF,false,false,false);
+  processStereo(lBuf,rBuf,frames,sampleRate,vocalDbX10,harmDbX10,percDbX10,backWidthPct,PAE_OFF,0f,0f,0f,0f,0f,0f);
  }
 
  public void processStereo(double[] lBuf,double[] rBuf,int frames,int sampleRate,
                            int vocalDbX10,int harmDbX10,int percDbX10,int backWidthPct,int paeMode){
-  processStereo(lBuf,rBuf,frames,sampleRate,vocalDbX10,harmDbX10,percDbX10,backWidthPct,paeMode,false,false,false);
+  processStereo(lBuf,rBuf,frames,sampleRate,vocalDbX10,harmDbX10,percDbX10,backWidthPct,paeMode,0f,0f,0f,0f,0f,0f);
  }
 
  public void processStereo(double[] lBuf,double[] rBuf,int frames,int sampleRate,
                            int vocalDbX10,int harmDbX10,int percDbX10,int backWidthPct,
                            int paeMode,boolean veilMode,boolean dirac3d,boolean bweMode){
-  if(frames<=0 || !isActive(vocalDbX10,harmDbX10,percDbX10,backWidthPct,paeMode,veilMode,dirac3d,bweMode))return;
+  processStereo(lBuf,rBuf,frames,sampleRate,vocalDbX10,harmDbX10,percDbX10,backWidthPct,
+   paeMode,veilMode?1f:0f,dirac3d?1f:0f,bweMode?1f:0f,0f,0f,0f);
+ }
+
+ public void processStereo(double[] lBuf,double[] rBuf,int frames,int sampleRate,
+                           int vocalDbX10,int harmDbX10,int percDbX10,int backWidthPct,
+                           int paeMode,float veilAmt,float dirac3dAmt,float bweAmt,
+                           float sootheAmt,float derevAmt,float subAlignAmt){
+  if(frames<=0 || !isActive(vocalDbX10,harmDbX10,percDbX10,backWidthPct,paeMode,veilAmt,dirac3dAmt,bweAmt,sootheAmt,derevAmt,subAlignAmt))return;
   ensureReady(sampleRate);
   float gV=(float)Math.pow(10.0,Math.max(-18.0,Math.min(6.0,vocalDbX10/10.0))/20.0);
   float gH=(float)Math.pow(10.0,Math.max(-18.0,Math.min(6.0,harmDbX10/10.0))/20.0);
   float gP=(float)Math.pow(10.0,Math.max(-18.0,Math.min(6.0,percDbX10/10.0))/20.0);
   float bw=Math.max(0f,Math.min(1f,backWidthPct/100f));
   float pae=paeMode>=PAE_IMMERSIVE?1.0f:(paeMode==PAE_NATURAL?0.55f:0.0f);
-  float veil=veilMode?1.0f:0.0f;
-  float d3d=dirac3d?1.0f:0.0f;
-  float bwe=bweMode?1.0f:0.0f;
+  float veil=clampf(veilAmt,0f,1.5f);
+  float d3d=clampf(dirac3dAmt,0f,1.5f);
+  float bwe=clampf(bweAmt,0f,1.5f);
+  float sth=clampf(sootheAmt,0f,1.5f);
+  float drv=clampf(derevAmt,0f,1.5f);
+  float subA=clampf(subAlignAmt,0f,1.5f);
   if(nativeHandle!=0){
-   nativeProcess(nativeHandle,lBuf,rBuf,frames,gV,gH,gP,bw,pae,veil,d3d,bwe);
+   nativeProcess(nativeHandle,lBuf,rBuf,frames,gV,gH,gP,bw,pae,veil,d3d,bwe,sth,drv,subA);
    return;
   }
-  processJava(lBuf,rBuf,frames,gV,gH,gP,bw,pae,veil,d3d,bwe);
+  processJava(lBuf,rBuf,frames,gV,gH,gP,bw,pae,veil,d3d,bwe,sth,drv,subA);
  }
 
  private static void fft1024(float[] re,float[] im,boolean inv){
@@ -253,23 +280,35 @@ public final class StemMixerEngine {
  }
 
  private void processJava(double[] lBuf,double[] rBuf,int frames,float gV,float gH,float gP,
-                          float bw,float pae,float veil,float d3d,float bweAmt){
+                          float bw,float paeAmt,float veilAmt,float d3dAmt,float bweAmt,
+                          float sootheAmt,float derevAmt,float subAlignAmt){
   float[] tw=new float[9],fw=new float[9];
   float[] bPwr=new float[BARKS],fastDb=new float[BARKS],ltasDb=new float[BARKS],rawDb=new float[BARKS],bandLin=new float[BARKS];
+  float[] sp=new float[BINS],sd=new float[BINS];
   final int half=N>>1;
   final float binHz=(float)rate/N;
   final boolean stemsUnity=Math.abs(gV-1f)<1e-4f && Math.abs(gH-1f)<1e-4f && Math.abs(gP-1f)<1e-4f && bw<1e-4f;
+  final float pae=clampf(paeAmt,0f,1.35f);
+  final float veil=clampf(veilAmt,0f,1.5f);
+  final float d3d=clampf(d3dAmt,0f,1.5f);
+  final float bwe=(rate>=40000)?clampf(bweAmt,0f,1.5f):0f;
+  final float soothe=clampf(sootheAmt,0f,1.5f);
+  final float derev=clampf(derevAmt,0f,1.5f);
+  final float subAlign=clampf(subAlignAmt,0f,1.5f);
   final boolean doPae=pae>0.001f;
   final boolean doVeil=veil>0.001f;
   final boolean doDirac=d3d>0.001f;
-  final float bwe=(rate>=40000)?clampf(bweAmt,0f,1f):0f;
   final boolean doBwe=bwe>0.001f;
+  final boolean doSoothe=soothe>0.001f;
+  final boolean doDerev=derev>0.001f;
+  final boolean doSubAlign=subAlign>0.001f;
   final float paeAlpha=0.09f;
-  final float ambEff=Math.max(pae,d3d);
+  final float ambEff=Math.min(1.28f,Math.max(pae,d3d));
   final float ambGain=1f+(doDirac?(0.62f*ambEff):(0.60f*pae));
   final float ambAng=doDirac?(0.48f*ambEff):(0.42f*pae);
   final float paeCos=(doPae||doDirac)?(float)Math.cos(ambAng):1f;
   final float paeSin=(doPae||doDirac)?(float)Math.sin(ambAng):0f;
+  final float elevScale=Math.min(1.30f,d3d);
 
   for(int i=0;i<frames;i++){
    float xL=(float)lBuf[i],xR=(float)rBuf[i];
@@ -386,13 +425,13 @@ public final class StemMixerEngine {
        else if(b>=1 && b<=3)targ-=percShift*1.0f;
        ltasNudge=clampf(((targ+ltasAnchor)-ltasDb[b])*0.26f,-2.4f,2.4f)*ltasConf;
       }
-      float gd=clampf((unmaskDb-tameDb+ltasNudge)*veil,-5.2f,4.6f);
+      float gd=clampf((unmaskDb-tameDb+ltasNudge)*veil,-6.0f,5.4f);
       rawDb[b]=gd;
       if(b>=1 && b<=21){float w=barkFast[b];wSum+=w;gWSum+=w*gd;}
      }
-     float normDb=(wSum>1e-12f)?clampf(gWSum/wSum,-3.0f,3.0f):0f;
+     float normDb=(wSum>1e-12f)?clampf(gWSum/wSum,-3.2f,3.2f):0f;
      for(int b=0;b<BARKS;b++){
-      float targetDb=clampf(rawDb[b]-normDb,-5.5f,5.2f);
+      float targetDb=clampf(rawDb[b]-normDb,-6.2f,5.6f);
       barkGainDb[b]+=0.22f*(targetDb-barkGainDb[b]);
       bandLin[b]=dbToLin(barkGainDb[b]);
      }
@@ -400,6 +439,45 @@ public final class StemMixerEngine {
       float g0=bandLin[binB0[k]],g1=bandLin[binB1[k]];
       float g=g0+binBw[k]*(g1-g0);
       oLRe[k]*=g;oLIm[k]*=g;oRRe[k]*=g;oRIm[k]*=g;
+     }
+    }
+
+    // Pass 2b2: v2.40 Engine 7 — 513-Bin Soothe2-Class ERB-Scaled Adaptive Resonance & Roughness Melter (runs BEFORE BWE!)
+    if(doSoothe){
+     int sLo=Math.max(5,(int)(2200f/binHz));
+     int sHi=Math.min(BINS-6,(int)(11500f/binHz));
+     int pLo=Math.max(0,sLo-20),pHi=Math.min(BINS-1,sHi+20);
+     float sPeak=-120f;
+     for(int k=pLo;k<=pHi;k++){
+      float yLr=oLRe[k],yLi=oLIm[k],yRr=oRRe[k],yRi=oRIm[k];
+      float p=0.5f*(yLr*yLr+yLi*yLi+yRr*yRr+yRi*yRi);
+      sp[k]=p;
+      float d=pwrToDb(p);
+      sd[k]=d;
+      if(k>=sLo && k<=sHi && d>sPeak)sPeak=d;
+     }
+     float maxCut=Math.min(10.5f,7.8f*soothe);
+     for(int k=sLo;k<=sHi;k++){
+      int st=(int)(0.036f*k);
+      if(st<1)st=1;else if(st>4)st=4;
+      while(st>1 && (k-5*st<pLo || k+5*st>pHi))st--;
+      float fp=sp[k-5*st]+sp[k-4*st]+sp[k-3*st]+sp[k-2*st]+sp[k+2*st]+sp[k+3*st]+sp[k+4*st]+sp[k+5*st];
+      float envDb=pwrToDb(fp*0.125f);
+      float f=k*binHz;
+      float wEar=1f;
+      if(f<2800f)wEar=clampf((f-2200f)/600f,0f,1f);
+      else if(f>8000f)wEar=1f-0.55f*(f-8000f)/3500f;
+      float prot=sd[k]-envDb;
+      float targCut=0f;
+      if(sd[k]>sPeak-38f && sd[k]>-72f && prot>5.5f){
+       targCut=-clampf((prot-5.5f)*0.62f*wEar*soothe,0f,maxCut);
+      }
+      float a=(targCut<sootheDb[k])?0.45f:0.14f;
+      sootheDb[k]+=a*(targCut-sootheDb[k]);
+      if(sootheDb[k]<-0.02f){
+       float g=dbToLin(sootheDb[k]);
+       oLRe[k]*=g;oLIm[k]*=g;oRRe[k]*=g;oRIm[k]*=g;
+      }
      }
     }
 
@@ -484,8 +562,10 @@ public final class StemMixerEngine {
      }
     }
 
-    // Pass 2d: v2.20 PAE + v2.30 Engine 2a — STFT DirAC Azimuth ITD/ILD + Diffuse 360° Envelopment
-    if(doPae || doDirac){
+    // Pass 2d: Shared Coherence — v2.40 <135Hz Bass Phase Align + STFT Blind Dereverb + v2.20 PAE + v2.30/v2.40 DirAC 3D + Height Dome
+    if(doPae || doDirac || doDerev || doSubAlign){
+     int drvSlot=drvPos;
+     int drvOld=(drvPos+1)%6;
      for(int k=0;k<BINS;k++){
       float f=k*binHz;
       float yLr=oLRe[k],yLi=oLIm[k],yRr=oRRe[k],yRi=oRIm[k];
@@ -496,12 +576,57 @@ public final class StemMixerEngine {
       float sCr=paeCr[k]+paeAlpha*(cr-paeCr[k]);
       float sCi=paeCi[k]+paeAlpha*(ci-paeCi[k]);
       paePL[k]=sPL;paePR[k]=sPR;paeCr[k]=sCr;paeCi[k]=sCi;
-      if(f>=160f && f<=14500f){
-       float geo=(float)Math.sqrt(sPL*sPR);
+      float geo=(float)Math.sqrt(sPL*sPR);
+
+      // 2d-i: v2.40 <135 Hz Stereo Bass Phase-Coherency Alignment (zero-atan2 algebraic rotation)
+      if(doSubAlign && f>=25f && f<=135f){
+       float magC=(float)Math.sqrt(sCr*sCr+sCi*sCi);
+       if(geo>1e-10f && magC>1e-10f){
+        float cosD=sCr/(geo+1e-12f);
+        if(cosD<0.78f){
+         float ur=sCr/magC,ui=sCi/magC;
+         float rotRr=yRr*ur-yRi*ui,rotRi=yRr*ui+yRi*ur;
+         float taper=(f>100f)?(135f-f)/35f:1f;
+         float al=clampf((0.78f-cosD)*1.25f,0f,1f)*clampf(subAlign,0f,1f)*taper;
+         float nRr=(1f-al)*yRr+al*rotRr,nRi=(1f-al)*yRi+al*rotRi;
+         float nMag=(float)Math.sqrt(nRr*nRr+nRi*nRi);
+         float oMag=(float)Math.sqrt(pR);
+         if(nMag>1e-8f){float sc=oMag/nMag;yRr=nRr*sc;yRi=nRi*sc;}
+         else{yRr=rotRr;yRi=rotRi;}
+         oRRe[k]=yRr;oRIm[k]=yRi;
+        }
+       }
+      }
+
+      // 2d-ii: v2.40 Engine 8 — STFT Blind Dereverberation (Habets 2009 / Lemercier 2024 freq-dependent T60 x Pulkki diffuseness gate)
+      float psi=Math.min(1f,(float)Math.sqrt(sCr*sCr+sCi*sCi)/(geo+1e-12f));
+      if(doDerev && f>=160f && f<=16000f){
+       float sBin=0.5f*(sPL+sPR);
+       float pDel=drvPwr[drvOld][k];
+       drvPwr[drvSlot][k]=sBin;
+       float hfT=clampf((f-1500f)/14500f,0f,1f);
+       float decF=0.925f-0.095f*hfT;
+       float lDec=decF*drvLate[k],lInj=0.90f*pDel;
+       drvLate[k]=lDec>lInj?lDec:lInj;
+       float diffW=clampf(((1f-psi)-0.12f)*1.65f,0f,1f);
+       float fW=1f;
+       if(f<280f)fW=(f-160f)/120f;
+       else if(f>13000f)fW=(16000f-f)/3000f;
+       float tRev=(sBin>1e-12f)?clampf(drvLate[k]/(sBin+1e-12f),0f,1f):0f;
+       float revFrac=diffW*(0.45f+0.55f*tRev);
+       float gFloor=clampf(1f-0.72f*derev,0.20f,0.92f);
+       float gRaw=1f-0.80f*derev*revFrac*fW;
+       float gTarg=gRaw<gFloor?gFloor:gRaw;
+       drvGain[k]+=((gTarg>drvGain[k])?0.55f:0.26f)*(gTarg-drvGain[k]);
+       float dg=drvGain[k];
+       yLr*=dg;yLi*=dg;yRr*=dg;yRi*=dg;
+       oLRe[k]=yLr;oLIm[k]=yLi;oRRe[k]=yRr;oRIm[k]=yRi;
+      }
+
+      // 2d-iii: PAE + DirAC 3D Woodworth ITD/ILD + Blauert 7.6k/10.6k Dome & JASA 2026 1kHz Front-Back Anchor
+      if((doPae || doDirac) && f>=160f && f<=14500f){
        float sumP=sPL+sPR+1e-12f;
        float bal=(2f*geo)/sumP;
-       float psi=(float)Math.sqrt(sCr*sCr+sCi*sCi)/(geo+1e-12f);
-       if(psi>1f)psi=1f;
        float om=1f-psi;
        float wAmb=bal*om*(float)Math.sqrt(om);
        if(f<280f)wAmb*=(f-160f)/120f;
@@ -513,7 +638,7 @@ public final class StemMixerEngine {
         float pan=(sPL-sPR)/sumP;
         float apan=Math.abs(pan);
         if(apan>0.10f){
-         float lat=((apan-0.10f)/0.90f)*d3d;
+         float lat=Math.min(1.22f,((apan-0.10f)/0.90f)*d3d);
          float hfSh=clampf((f-650f)/2200f,0f,1f);
          float pinna=0f;
          if(f>6200f && f<10200f){float dp=(f-8200f)/2000f;pinna=1f-dp*dp;}
@@ -540,15 +665,31 @@ public final class StemMixerEngine {
           dLr=fl*cs-fi*sn;dLi=fl*sn+fi*cs;
          }
         }
+        if(apan<0.25f){
+         float frontW=(0.25f-apan)*4f*elevScale;
+         float fDb=0f;
+         if(f>750f && f<1450f){float u=(f-1050f)/400f;fDb-=0.75f*frontW*(1f-u*u);}
+         else if(f>2400f && f<4600f){float u=(f-3500f)/1100f;fDb+=0.55f*frontW*(1f-u*u);}
+         if(fDb!=0f){float fg=dbToLin(fDb);dLr*=fg;dLi*=fg;dRr*=fg;dRi*=fg;}
+        }
        }
 
-       float aLr=yLr*wAmb*ambGain,aLi=yLi*wAmb*ambGain;
-       float aRr=yRr*wAmb*ambGain,aRi=yRi*wAmb*ambGain;
+       float elevG=1f;
+       if(doDirac){
+        float elevDb=0f;
+        if(f>6000f && f<9200f){float u=(f-7600f)/1600f;elevDb+=1.8f*elevScale*(1f-u*u);}
+        if(f>9200f && f<12000f){float u=(f-10600f)/1400f;elevDb-=1.8f*elevScale*(1f-u*u);}
+        if(elevDb!=0f)elevG=dbToLin(elevDb);
+       }
+       float aGain=wAmb*ambGain*elevG;
+       float aLr=yLr*aGain,aLi=yLi*aGain;
+       float aRr=yRr*aGain,aRi=yRi*aGain;
        float sn=((k&1)!=0)?paeSin:-paeSin;
        oLRe[k]=dLr+(aLr*paeCos-aLi*sn);oLIm[k]=dLi+(aLr*sn+aLi*paeCos);
        oRRe[k]=dRr+(aRr*paeCos+aRi*sn);oRIm[k]=dRi+(-aRr*sn+aRi*paeCos);
       }
      }
+     if(doDerev)drvPos=(drvPos+1)%6;
     }
 
     if(++ringPos>=TIME)ringPos=0;

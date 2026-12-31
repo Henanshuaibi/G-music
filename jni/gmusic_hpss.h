@@ -306,6 +306,13 @@ typedef struct {
     float bwe_e_hf;
     float bwe_flux_avg;
     uint32_t bwe_rng;
+
+    /* v2.40 Engine 7 (513-Bin Soothe2-Class Resonance Melter) & Engine 8 (STFT Blind Dereverb) */
+    float soothe_db[GM_HPSS_BINS];
+    float drv_pwr[6][GM_HPSS_BINS];
+    float drv_late[GM_HPSS_BINS];
+    float drv_gain[GM_HPSS_BINS];
+    int drv_pos;
 } gm_hpss_ctx_t;
 
 static void gm_hpss_init_bark_map(gm_hpss_ctx_t *c) {
@@ -339,6 +346,7 @@ static void gm_hpss_reset(gm_hpss_ctx_t *c) {
     c->sample_rate = sr;
     c->out_read = GM_HPSS_HOP;
     c->bwe_rng = 0x51a7c3d9u;
+    for (int k = 0; k < GM_HPSS_BINS; k++) c->drv_gain[k] = 1.0f;
     gm_hpss_init_bark_map(c);
 }
 
@@ -349,6 +357,7 @@ static gm_hpss_ctx_t *gm_hpss_create(int sample_rate) {
     c->sample_rate = sample_rate > 8000 ? sample_rate : 48000;
     c->out_read = GM_HPSS_HOP;
     c->bwe_rng = 0x51a7c3d9u;
+    for (int k = 0; k < GM_HPSS_BINS; k++) c->drv_gain[k] = 1.0f;
     gm_hpss_init_bark_map(c);
     return c;
 }
@@ -366,7 +375,8 @@ static inline float gm_hpss_rand_pm1(uint32_t *st) {
 
 static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, float g_perc,
                                 float back_width, float pae_amt,
-                                float veil_amt, float dirac3d_amt, float bwe_amt) {
+                                float veil_amt, float dirac3d_amt, float bwe_amt,
+                                float soothe_amt, float derev_amt, float sub_align_amt) {
     /* 1. Forward two-for-one real stereo FFT on windowed inL/inR */
 #if defined(__aarch64__)
     for (int i = 0; i < GM_HPSS_N; i += 4) {
@@ -489,14 +499,20 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
     }
 
     const float bin_hz = (float)c->sample_rate / (float)GM_HPSS_N;
-    const float pae = gm_hpss_clampf(pae_amt, 0.0f, 1.0f);
-    const float veil = gm_hpss_clampf(veil_amt, 0.0f, 1.0f);
-    const float d3d = gm_hpss_clampf(dirac3d_amt, 0.0f, 1.0f);
-    const float bwe = (c->sample_rate >= 40000) ? gm_hpss_clampf(bwe_amt, 0.0f, 1.0f) : 0.0f;
+    const float pae = gm_hpss_clampf(pae_amt, 0.0f, 1.35f);
+    const float veil = gm_hpss_clampf(veil_amt, 0.0f, 1.5f);
+    const float d3d = gm_hpss_clampf(dirac3d_amt, 0.0f, 1.5f);
+    const float bwe = (c->sample_rate >= 40000) ? gm_hpss_clampf(bwe_amt, 0.0f, 1.5f) : 0.0f;
+    const float soothe = gm_hpss_clampf(soothe_amt, 0.0f, 1.5f);
+    const float derev = gm_hpss_clampf(derev_amt, 0.0f, 1.5f);
+    const float sub_align = gm_hpss_clampf(sub_align_amt, 0.0f, 1.5f);
     const int do_pae = pae > 0.001f;
     const int do_veil = veil > 0.001f;
     const int do_dirac = d3d > 0.001f;
     const int do_bwe = bwe > 0.001f;
+    const int do_soothe = soothe > 0.001f;
+    const int do_derev = derev > 0.001f;
+    const int do_sub_align = sub_align > 0.001f;
 
     /* Pass 2a: HPSS Stem Separation -> outL/outR */
     for (int k = 0; k < GM_HPSS_BINS; k++) {
@@ -632,7 +648,7 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
                 ltas_nudge = gm_hpss_clampf(err * 0.26f, -2.4f, 2.4f) * ltas_conf;
             }
 
-            float gd = gm_hpss_clampf((unmask_db - tame_db + ltas_nudge) * veil, -5.2f, 4.6f);
+            float gd = gm_hpss_clampf((unmask_db - tame_db + ltas_nudge) * veil, -6.0f, 5.4f);
             raw_db[b] = gd;
             if (b >= 1 && b <= 21) {
                 float w = c->bark_fast[b];
@@ -641,10 +657,10 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
             }
         }
         /* Loudness-conserving normalization (honest contrast, zero fake loudness boost) */
-        float norm_db = (w_sum > 1e-12f) ? gm_hpss_clampf(g_w_sum / w_sum, -3.0f, 3.0f) : 0.0f;
+        float norm_db = (w_sum > 1e-12f) ? gm_hpss_clampf(g_w_sum / w_sum, -3.2f, 3.2f) : 0.0f;
         float band_lin[GM_HPSS_BARKS];
         for (int b = 0; b < GM_HPSS_BARKS; b++) {
-            float target_db = gm_hpss_clampf(raw_db[b] - norm_db, -5.5f, 5.2f);
+            float target_db = gm_hpss_clampf(raw_db[b] - norm_db, -6.2f, 5.6f);
             c->bark_gain_db[b] += 0.22f * (target_db - c->bark_gain_db[b]);
             band_lin[b] = gm_hpss_db_to_lin(c->bark_gain_db[b]);
         }
@@ -654,6 +670,56 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
             float g = g0 + c->bin_bw[k] * (g1 - g0);
             c->outL_re[k] *= g; c->outL_im[k] *= g;
             c->outR_re[k] *= g; c->outR_im[k] *= g;
+        }
+    }
+
+    /* Pass 2b2: v2.40 Engine 7 — 513-Bin Soothe2-Class ERB-Scaled Adaptive Resonance & Roughness Melter
+     * (Glasberg & Moore ERB critical-band scale; Zwicker/Fastl roughness; Herbst Music Perception 2019; runs BEFORE BWE!) */
+    if (do_soothe) {
+        float sp[GM_HPSS_BINS], sd[GM_HPSS_BINS];
+        int s_lo = (int)(2200.0f / bin_hz);
+        if (s_lo < 5) s_lo = 5;
+        int s_hi = (int)(11500.0f / bin_hz);
+        if (s_hi > GM_HPSS_BINS - 6) s_hi = GM_HPSS_BINS - 6;
+        int p_lo = s_lo - 20; if (p_lo < 0) p_lo = 0;
+        int p_hi = s_hi + 20; if (p_hi >= GM_HPSS_BINS) p_hi = GM_HPSS_BINS - 1;
+        float s_peak = -120.0f;
+        for (int k = p_lo; k <= p_hi; k++) {
+            float yLr = c->outL_re[k], yLi = c->outL_im[k];
+            float yRr = c->outR_re[k], yRi = c->outR_im[k];
+            float p = 0.5f * (yLr * yLr + yLi * yLi + yRr * yRr + yRi * yRi);
+            sp[k] = p;
+            float d = gm_hpss_pwr_to_db(p);
+            sd[k] = d;
+            if (k >= s_lo && k <= s_hi && d > s_peak) s_peak = d;
+        }
+        float max_cut = 7.8f * soothe;
+        if (max_cut > 10.5f) max_cut = 10.5f;
+        for (int k = s_lo; k <= s_hi; k++) {
+            /* ERB-proportional flanking stride (~1 ERB width from 2.2 kHz to 11.5 kHz, catches wide 6-9 kHz sibilance peaks!) */
+            int st = (int)(0.036f * (float)k);
+            if (st < 1) st = 1;
+            else if (st > 4) st = 4;
+            while (st > 1 && (k - 5 * st < p_lo || k + 5 * st > p_hi)) st--;
+            float fp = sp[k - 5 * st] + sp[k - 4 * st] + sp[k - 3 * st] + sp[k - 2 * st]
+                     + sp[k + 2 * st] + sp[k + 3 * st] + sp[k + 4 * st] + sp[k + 5 * st];
+            float env_db = gm_hpss_pwr_to_db(fp * 0.125f);
+            float f = (float)k * bin_hz;
+            float w_ear = 1.0f;
+            if (f < 2800.0f) w_ear = gm_hpss_clampf((f - 2200.0f) / 600.0f, 0.0f, 1.0f);
+            else if (f > 8000.0f) w_ear = 1.0f - 0.55f * (f - 8000.0f) / 3500.0f;
+            float prot = sd[k] - env_db;
+            float targ_cut = 0.0f;
+            if (sd[k] > s_peak - 38.0f && sd[k] > -72.0f && prot > 5.5f) {
+                targ_cut = -gm_hpss_clampf((prot - 5.5f) * 0.62f * w_ear * soothe, 0.0f, max_cut);
+            }
+            float a = (targ_cut < c->soothe_db[k]) ? 0.45f : 0.14f;
+            c->soothe_db[k] += a * (targ_cut - c->soothe_db[k]);
+            if (c->soothe_db[k] < -0.02f) {
+                float g = gm_hpss_db_to_lin(c->soothe_db[k]);
+                c->outL_re[k] *= g; c->outL_im[k] *= g;
+                c->outR_re[k] *= g; c->outR_im[k] *= g;
+            }
         }
     }
 
@@ -807,15 +873,19 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
         }
     }
 
-    /* Pass 2d: v2.20 PAE + v2.30 Engine 2a — STFT DirAC Azimuth ITD/ILD + Diffuse 360° Envelopment
-     * (Pulkki DirAC JAES 2007; Avendano & Jot JAES 2004; Best et al. Trends in Hearing 2020) */
-    if (do_pae || do_dirac) {
+    /* Pass 2d: Shared Coherence — v2.40 <135Hz Bass Phase Align + STFT Blind Dereverb
+     * + v2.20 PAE + v2.30/v2.40 DirAC 3D Azimuth ITD/ILD + Baumgartner/Blauert Vertical Elevation Dome */
+    if (do_pae || do_dirac || do_derev || do_sub_align) {
         const float pae_alpha = 0.09f;
-        const float amb_eff = d3d > pae ? d3d : pae;
+        const float amb_raw = d3d > pae ? d3d : pae;
+        const float amb_eff = amb_raw > 1.28f ? 1.28f : amb_raw;
         const float amb_gain = 1.0f + (do_dirac ? (0.62f * amb_eff) : (0.60f * pae));
         const float amb_ang = do_dirac ? (0.48f * amb_eff) : (0.42f * pae);
-        const float pae_cos = (float)gm_math_cos((double)amb_ang);
-        const float pae_sin = (float)gm_math_sin((double)amb_ang);
+        const float pae_cos = (do_pae || do_dirac) ? (float)gm_math_cos((double)amb_ang) : 1.0f;
+        const float pae_sin = (do_pae || do_dirac) ? (float)gm_math_sin((double)amb_ang) : 0.0f;
+        const float elev_scale = d3d > 1.30f ? 1.30f : d3d;
+        const int drv_slot = c->drv_pos;
+        const int drv_old = (drv_slot + 1) % 6;
 
         for (int k = 0; k < GM_HPSS_BINS; k++) {
             float f = (float)k * bin_hz;
@@ -832,13 +902,70 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
             float sCi = c->pae_ci[k] + pae_alpha * (ci - c->pae_ci[k]);
             c->pae_pL[k] = sPL; c->pae_pR[k] = sPR;
             c->pae_cr[k] = sCr; c->pae_ci[k] = sCi;
+            float geo = gm_hpss_sqrtf(sPL * sPR);
 
-            if (f >= 160.0f && f <= 14500.0f) {
-                float geo = gm_hpss_sqrtf(sPL * sPR);
+            /* 2d-i: v2.40 <135 Hz Stereo Bass Phase-Coherency Alignment (zero-atan2 algebraic rotation) */
+            if (do_sub_align && f >= 25.0f && f <= 135.0f) {
+                float mag_c = gm_hpss_sqrtf(sCr * sCr + sCi * sCi);
+                if (geo > 1e-10f && mag_c > 1e-10f) {
+                    float cos_d = sCr / (geo + 1e-12f);
+                    if (cos_d < 0.78f) {
+                        float ur = sCr / mag_c, ui = sCi / mag_c;
+                        float rotRr = yRr * ur - yRi * ui;
+                        float rotRi = yRr * ui + yRi * ur;
+                        float taper = (f > 100.0f) ? (135.0f - f) / 35.0f : 1.0f;
+                        float al = gm_hpss_clampf((0.78f - cos_d) * 1.25f, 0.0f, 1.0f)
+                                 * gm_hpss_clampf(sub_align, 0.0f, 1.0f) * taper;
+                        float nRr = (1.0f - al) * yRr + al * rotRr;
+                        float nRi = (1.0f - al) * yRi + al * rotRi;
+                        float nMag = gm_hpss_sqrtf(nRr * nRr + nRi * nRi);
+                        float oMag = gm_hpss_sqrtf(pR);
+                        if (nMag > 1e-8f) {
+                            float sc = oMag / nMag;
+                            yRr = nRr * sc; yRi = nRi * sc;
+                        } else {
+                            yRr = rotRr; yRi = rotRi;
+                        }
+                        c->outR_re[k] = yRr; c->outR_im[k] = yRi;
+                    }
+                }
+            }
+
+            float psi = gm_hpss_sqrtf(sCr * sCr + sCi * sCi) / (geo + 1e-12f);
+            if (psi > 1.0f) psi = 1.0f;
+
+            /* 2d-ii: v2.40 Engine 8 — STFT Blind Dereverberation (Habets 2009 / Lemercier 2024 freq-dependent T60 x Pulkki diffuseness gate) */
+            if (do_derev && f >= 160.0f && f <= 16000.0f) {
+                float s_bin = 0.5f * (sPL + sPR);
+                float p_del = c->drv_pwr[drv_old][k];
+                c->drv_pwr[drv_slot][k] = s_bin;
+                /* Real room acoustics: HF decays faster than low-mid boxiness (T60(8kHz) ~ 0.45 * T60(500Hz)) */
+                float hf_t = gm_hpss_clampf((f - 1500.0f) / 14500.0f, 0.0f, 1.0f);
+                float dec_f = 0.925f - 0.095f * hf_t;
+                float l_dec = dec_f * c->drv_late[k];
+                float l_inj = 0.90f * p_del;
+                c->drv_late[k] = l_dec > l_inj ? l_dec : l_inj;
+                float diff_w = gm_hpss_clampf(((1.0f - psi) - 0.12f) * 1.65f, 0.0f, 1.0f);
+                float f_w = 1.0f;
+                if (f < 280.0f) f_w = (f - 160.0f) / 120.0f;
+                else if (f > 13000.0f) f_w = (16000.0f - f) / 3000.0f;
+                float t_rev = (s_bin > 1e-12f)
+                    ? gm_hpss_clampf(c->drv_late[k] / (s_bin + 1e-12f), 0.0f, 1.0f) : 0.0f;
+                float rev_frac = diff_w * (0.45f + 0.55f * t_rev);
+                float g_floor = gm_hpss_clampf(1.0f - 0.72f * derev, 0.20f, 0.92f);
+                float g_raw = 1.0f - 0.80f * derev * rev_frac * f_w;
+                float g_targ = g_raw < g_floor ? g_floor : g_raw;
+                c->drv_gain[k] += ((g_targ > c->drv_gain[k]) ? 0.55f : 0.26f) * (g_targ - c->drv_gain[k]);
+                float dg = c->drv_gain[k];
+                yLr *= dg; yLi *= dg; yRr *= dg; yRi *= dg;
+                c->outL_re[k] = yLr; c->outL_im[k] = yLi;
+                c->outR_re[k] = yRr; c->outR_im[k] = yRi;
+            }
+
+            /* 2d-iii: PAE + DirAC 3D Woodworth ITD/ILD + Blauert 7.6k/10.6k Dome & JASA 2026 1kHz Front-Back Anchor */
+            if ((do_pae || do_dirac) && f >= 160.0f && f <= 14500.0f) {
                 float sumP = sPL + sPR + 1e-12f;
                 float bal = (2.0f * geo) / sumP;
-                float psi = gm_hpss_sqrtf(sCr * sCr + sCi * sCi) / (geo + 1e-12f);
-                if (psi > 1.0f) psi = 1.0f;
                 float om = 1.0f - psi;
                 float w_amb = bal * om * gm_hpss_sqrtf(om);
                 if (f < 280.0f) w_amb *= (f - 160.0f) / 120.0f;
@@ -854,6 +981,7 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
                     float apan = pan >= 0.0f ? pan : -pan;
                     if (apan > 0.10f) {
                         float lat = ((apan - 0.10f) / 0.90f) * d3d;
+                        if (lat > 1.22f) lat = 1.22f;
                         /* Woodworth head-shadow ILD above 650 Hz + subtle outer-ear pinna cue at 7-9.5 kHz */
                         float hf_sh = gm_hpss_clampf((f - 650.0f) / 2200.0f, 0.0f, 1.0f);
                         float pinna = 0.0f;
@@ -873,14 +1001,12 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
                         float cs = (float)gm_math_cos(phi);
                         float sn = (float)gm_math_sin(phi);
 
-                        /* Woodworth acoustic head-diffraction cross-arrival into contralateral ear
-                         * (gives hard-panned instruments realistic outside-the-head ITD + HF head shadow) */
+                        /* Woodworth acoustic head-diffraction cross-arrival into contralateral ear */
                         float x_lp = 1.0f / (1.0f + (f / 1450.0f) * (f / 1450.0f));
                         float x_gain = 0.24f * lat * (0.28f + 0.72f * x_lp);
                         float dry_balance = 1.0f - 0.14f * lat * x_lp;
 
                         if (pan > 0.0f) {
-                            /* Source panned Left -> Right ear is contralateral */
                             float sLr = dLr, sLi = dLi;
                             dLr = sLr * g_near * dry_balance;
                             dLi = sLi * g_near * dry_balance;
@@ -889,7 +1015,6 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
                             dRr = fr * cs - fi * sn;
                             dRi = fr * sn + fi * cs;
                         } else {
-                            /* Source panned Right -> Left ear is contralateral */
                             float sRr = dRr, sRi = dRi;
                             dRr = sRr * g_near * dry_balance;
                             dRi = sRi * g_near * dry_balance;
@@ -899,10 +1024,41 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
                             dLi = fl * sn + fi * cs;
                         }
                     }
+                    if (apan < 0.25f) {
+                        /* JASA Mar 2026 (159(3):1906): suppress Blauert 1 kHz rear-confusion anomaly & gently anchor center frontal vocals */
+                        float fw = (0.25f - apan) * 4.0f * elev_scale;
+                        float f_db = 0.0f;
+                        if (f > 750.0f && f < 1450.0f) {
+                            float u = (f - 1050.0f) * (1.0f / 400.0f);
+                            f_db -= 0.75f * fw * (1.0f - u * u);
+                        } else if (f > 2400.0f && f < 4600.0f) {
+                            float u = (f - 3500.0f) * (1.0f / 1100.0f);
+                            f_db += 0.55f * fw * (1.0f - u * u);
+                        }
+                        if (f_db != 0.0f) {
+                            float fg = gm_hpss_db_to_lin(f_db);
+                            dLr *= fg; dLi *= fg; dRr *= fg; dRi *= fg;
+                        }
+                    }
                 }
 
-                float aLr = yLr * w_amb * amb_gain, aLi = yLi * w_amb * amb_gain;
-                float aRr = yRr * w_amb * amb_gain, aRi = yRi * w_amb * amb_gain;
+                float elev_g = 1.0f;
+                if (do_dirac) {
+                    float elev_db = 0.0f;
+                    /* Blauert overhead directional band (6.0-9.2 kHz, peak 7.6 kHz) + rear-confusion notch (10.6 kHz) */
+                    if (f > 6000.0f && f < 9200.0f) {
+                        float u = (f - 7600.0f) * (1.0f / 1600.0f);
+                        elev_db += 1.8f * elev_scale * (1.0f - u * u);
+                    }
+                    if (f > 9200.0f && f < 12000.0f) {
+                        float u = (f - 10600.0f) * (1.0f / 1400.0f);
+                        elev_db -= 1.8f * elev_scale * (1.0f - u * u);
+                    }
+                    if (elev_db != 0.0f) elev_g = gm_hpss_db_to_lin(elev_db);
+                }
+                float a_gain = w_amb * amb_gain * elev_g;
+                float aLr = yLr * a_gain, aLi = yLi * a_gain;
+                float aRr = yRr * a_gain, aRi = yRi * a_gain;
                 float sn = (k & 1) ? pae_sin : -pae_sin;
                 c->outL_re[k] = dLr + (aLr * pae_cos - aLi * sn);
                 c->outL_im[k] = dLi + (aLr * sn + aLi * pae_cos);
@@ -910,6 +1066,7 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
                 c->outR_im[k] = dRi + (-aRr * sn + aRi * pae_cos);
             }
         }
+        if (do_derev) c->drv_pos = (c->drv_pos + 1) % 6;
     }
 
     if (++c->ring_pos >= GM_HPSS_TIME) c->ring_pos = 0;
@@ -950,7 +1107,8 @@ static void gm_hpss_process_hop(gm_hpss_ctx_t *c, float g_vocal, float g_harm, f
 
 static void gm_hpss_process_double(gm_hpss_ctx_t *c, double *lBuf, double *rBuf, int frames,
                                    float g_vocal, float g_harm, float g_perc, float back_width,
-                                   float pae_amt, float veil_amt, float dirac3d_amt, float bwe_amt) {
+                                   float pae_amt, float veil_amt, float dirac3d_amt, float bwe_amt,
+                                   float soothe_amt, float derev_amt, float sub_align_amt) {
     if (!c || frames <= 0) return;
     for (int i = 0; i < frames; i++) {
         /* Shift hop-ready samples into sliding input window */
@@ -966,7 +1124,8 @@ static void gm_hpss_process_double(gm_hpss_ctx_t *c, double *lBuf, double *rBuf,
         c->inR[GM_HPSS_N - GM_HPSS_HOP + c->in_fill] = xR;
         c->in_fill++;
         if (c->in_fill >= GM_HPSS_HOP) {
-            gm_hpss_process_hop(c, g_vocal, g_harm, g_perc, back_width, pae_amt, veil_amt, dirac3d_amt, bwe_amt);
+            gm_hpss_process_hop(c, g_vocal, g_harm, g_perc, back_width, pae_amt,
+                                veil_amt, dirac3d_amt, bwe_amt, soothe_amt, derev_amt, sub_align_amt);
             memmove(c->inL, c->inL + GM_HPSS_HOP, (GM_HPSS_N - GM_HPSS_HOP) * sizeof(float));
             memmove(c->inR, c->inR + GM_HPSS_HOP, (GM_HPSS_N - GM_HPSS_HOP) * sizeof(float));
             c->in_fill = 0;
@@ -993,13 +1152,15 @@ JNIEXPORT void JNICALL Java_cn_pulse_player_StemMixerEngine_nativeDestroy(JNIEnv
 JNIEXPORT void JNICALL Java_cn_pulse_player_StemMixerEngine_nativeProcess(
         JNIEnv *env, jclass cls, jlong handle, jdoubleArray jL, jdoubleArray jR, jint frames,
         jfloat gVocal, jfloat gHarm, jfloat gPerc, jfloat backWidth, jfloat paeAmt,
-        jfloat veilAmt, jfloat dirac3dAmt, jfloat bweAmt) {
+        jfloat veilAmt, jfloat dirac3dAmt, jfloat bweAmt,
+        jfloat sootheAmt, jfloat derevAmt, jfloat subAlignAmt) {
     (void)cls;
     gm_hpss_ctx_t *c = (gm_hpss_ctx_t *)(uintptr_t)handle;
     if (!c || !jL || !jR || frames <= 0) return;
     jdouble *l = (*env)->GetDoubleArrayElements(env, jL, NULL);
     jdouble *r = (*env)->GetDoubleArrayElements(env, jR, NULL);
-    if (l && r) gm_hpss_process_double(c, l, r, frames, gVocal, gHarm, gPerc, backWidth, paeAmt, veilAmt, dirac3dAmt, bweAmt);
+    if (l && r) gm_hpss_process_double(c, l, r, frames, gVocal, gHarm, gPerc, backWidth, paeAmt,
+                                       veilAmt, dirac3dAmt, bweAmt, sootheAmt, derevAmt, subAlignAmt);
     if (l) (*env)->ReleaseDoubleArrayElements(env, jL, l, 0);
     if (r) (*env)->ReleaseDoubleArrayElements(env, jR, r, 0);
 }

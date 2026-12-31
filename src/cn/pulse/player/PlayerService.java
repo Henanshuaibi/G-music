@@ -122,7 +122,7 @@ public class PlayerService extends MediaBrowserService {
  private final BroadcastReceiver noisy=new BroadcastReceiver(){public void onReceive(Context c,Intent i){if(uacOpening || (uacSession!=null && uacSession.healthy()))return;pauseWithReason("耳机/蓝牙断开广播");}};
  private final BroadcastReceiver volumeReceiver=new BroadcastReceiver(){
   public void onReceive(Context c,Intent i){
-   if(audio==null || !SleepMode.isActive(PlayerService.this))return;
+   if(audio==null || !SleepMode.isSystemCapActive(PlayerService.this,audio))return;
    if(uacSession!=null && uacSession.healthy())return;
    SleepMode.clampSystemVolumeIfNeeded(PlayerService.this,audio);
   }
@@ -143,7 +143,15 @@ public class PlayerService extends MediaBrowserService {
    smartDecision=SmartAutoTuner.resolveInitial(this,current().url,current().title,current().artist);
   }
   focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setOnAudioFocusChangeListener(this::audioFocusChanged,main).build();
-  ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(new NotificationChannel("music","音乐播放",NotificationManager.IMPORTANCE_LOW));
+  NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+  if(nm!=null){
+   nm.createNotificationChannel(new NotificationChannel("music","音乐播放",NotificationManager.IMPORTANCE_LOW));
+   NotificationChannel earCh=new NotificationChannel("ear_care","护耳透气提醒",NotificationManager.IMPORTANCE_DEFAULT);
+   earCh.setDescription("连续佩戴耳机久听后的轻柔静默休息提醒");
+   earCh.setSound(null,null);
+   earCh.enableVibration(false);
+   nm.createNotificationChannel(earCh);
+  }
   session=new MediaSession(this,"G music");
   session.setRatingType(Rating.RATING_HEART);
   Intent launchMain=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -206,6 +214,8 @@ public class PlayerService extends MediaBrowserService {
    else if("prev".equals(a))next(-1);
    else if("favorite".equals(a))notificationFavorite(i.getStringExtra("source"));
    else if("playback_mode".equals(a))cyclePlaybackMode();
+   else if("ear_rest_5m".equals(a))startEarCareRestBreak();
+   else if("ear_dismiss".equals(a))dismissEarCareReminder();
    else if(Intent.ACTION_MEDIA_BUTTON.equals(a)){
     isMediaBtn=true;
     android.view.KeyEvent ke=null;
@@ -354,6 +364,7 @@ public class PlayerService extends MediaBrowserService {
       autoRecoverCount++;
       final int attempt=autoRecoverCount;
       final long delayMs=attempt==1?300L:(attempt==2?1200L:(attempt==3?2500L:(attempt==4?4000L:6000L)));
+      if(activeResolveKey!=null && activeResolveKey.startsWith("yt:"))YtClient.markActiveClientDegraded();
       recordPause("网络/解码波动，自动断点重连第"+attempt+"次");
       if(uacSession!=null && !uacSession.healthy())closeUacSession(false);
       int keepLen=duration();
@@ -980,8 +991,11 @@ public class PlayerService extends MediaBrowserService {
    int cur=UsbExclusive.uacVolume(this);
    int safe=UsbExclusive.clampSafeUacVolume(cur,true,UsbExclusive.earCareMaxUacVol(this));
    if(safe<cur)setUacVolume(safe);
+   if(uacSession==null || !uacSession.healthy())SleepMode.clampSystemVolumeIfNeeded(this,audio);
   }else{
    earCareTracker.reset();
+   cancelEarCareRestBreak(false);
+   if(player instanceof HiResPlayer)((HiResPlayer)player).setEarCareContinuousMinutes(0);
   }
   refreshDsp();
  }
@@ -991,6 +1005,7 @@ public class PlayerService extends MediaBrowserService {
    int cur=UsbExclusive.uacVolume(this);
    int safe=UsbExclusive.clampSafeUacVolume(cur,true,UsbExclusive.earCareMaxUacVol(this));
    if(safe<cur)setUacVolume(safe);
+   if(uacSession==null || !uacSession.healthy())SleepMode.clampSystemVolumeIfNeeded(this,audio);
   }
   update();
  }
@@ -998,16 +1013,93 @@ public class PlayerService extends MediaBrowserService {
   UsbExclusive.setEarCareRestMinutes(this,minutes);
   update();
  }
- public int earCarePlayMinutes(){return earCareTracker.activeMinutes();}
- public boolean earCareRestReminderActive(){
-  return UsbExclusive.earCareEnabled(this) && earCareTracker.shouldRemind(UsbExclusive.earCareRestMinutes(this));
+ public void setEarCareSensitive(boolean on){
+  UsbExclusive.setEarCareSensitive(this,on);
+  update();
  }
+ private long earRestBreakUntilElapsed=0L;
+ private final Runnable earRestTick=new Runnable(){
+  public void run(){
+   if(earRestBreakUntilElapsed<=0L)return;
+   long rem=earRestBreakUntilElapsed-SystemClock.elapsedRealtime();
+   if(rem<=0L){
+    earRestBreakUntilElapsed=0L;
+    earCareTracker.reset();
+    if(player instanceof HiResPlayer)((HiResPlayer)player).setEarCareContinuousMinutes(0);
+    postEarCareNotification("护耳透气完成","5 分钟耳蜗透气已完成，连续佩戴时长已清零，随时可继续播放。",false);
+    update();
+    return;
+   }
+   notifyUiListeners();
+   main.postDelayed(this,1000L);
+  }
+ };
+ private void cancelEarCareNotification(){
+  try{
+   NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+   if(nm!=null)nm.cancel(2);
+  }catch(RuntimeException ignored){}
+ }
+ private void postEarCareNotification(String titleText,String bodyText,boolean withActions){
+  try{
+   NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+   if(nm==null)return;
+   Intent open=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+   Notification.Builder nb=new Notification.Builder(this,"ear_care")
+    .setSmallIcon(R.drawable.icon)
+    .setContentTitle(titleText)
+    .setContentText(bodyText)
+    .setStyle(new Notification.BigTextStyle().bigText(bodyText))
+    .setOnlyAlertOnce(true)
+    .setAutoCancel(true)
+    .setContentIntent(PendingIntent.getActivity(this,20,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));
+   if(withActions){
+    nb.addAction(new Notification.Action.Builder(android.R.drawable.ic_media_pause,"暂停透气 5 分钟",action("ear_rest_5m",6)).build());
+    nb.addAction(new Notification.Action.Builder(0,"知道了",action("ear_dismiss",7)).build());
+   }
+   nm.notify(2,nb.build());
+  }catch(RuntimeException ignored){}
+ }
+ public int earCarePlayMinutes(){return earCareTracker.activeMinutes();}
+ public int earRestRemainingSec(){
+  if(earRestBreakUntilElapsed<=0L)return 0;
+  return (int)Math.max(0L,(earRestBreakUntilElapsed-SystemClock.elapsedRealtime()+999L)/1000L);
+ }
+ public boolean earRestBreakActive(){return earRestRemainingSec()>0;}
+ public boolean earCareRestReminderActive(){
+  return UsbExclusive.earCareEnabled(this) && !earRestBreakActive() && earCareTracker.shouldRemind(UsbExclusive.earCareRestMinutes(this));
+ }
+ public boolean earCareBannerVisible(){return earRestBreakActive() || earCareRestReminderActive();}
  public String earCareRestBannerText(){
+  int remSec=earRestRemainingSec();
+  if(remSec>0){
+   return String.format(Locale.US,"护耳透气中 · 剩余 %d:%02d（摘下耳机放松，点此结束）",remSec/60,remSec%60);
+  }
   int mins=Math.max(UsbExclusive.earCareRestMinutes(this),earCareTracker.activeMinutes());
-  return "🎧 护耳提醒 · 已连续戴耳机 "+mins+" 分钟，建议休息 5 分钟（点此知道了）";
+  return "护耳提醒 · 已连听 "+mins+" 分钟 · 点此暂停透气 5 分钟";
+ }
+ public void startEarCareRestBreak(){
+  if(playWhenReady || playing())pauseWithReason("护耳 5 分钟透气休息");
+  earCareTracker.dismissReminder(UsbExclusive.earCareRestMinutes(this));
+  cancelEarCareNotification();
+  earRestBreakUntilElapsed=SystemClock.elapsedRealtime()+5L*60_000L;
+  main.removeCallbacks(earRestTick);
+  main.postDelayed(earRestTick,1000L);
+  update();
+ }
+ public void cancelEarCareRestBreak(boolean resetExposure){
+  main.removeCallbacks(earRestTick);
+  earRestBreakUntilElapsed=0L;
+  cancelEarCareNotification();
+  if(resetExposure){
+   earCareTracker.reset();
+   if(player instanceof HiResPlayer)((HiResPlayer)player).setEarCareContinuousMinutes(0);
+  }
+  notifyUiListeners();
  }
  public void dismissEarCareReminder(){
   earCareTracker.dismissReminder(UsbExclusive.earCareRestMinutes(this));
+  cancelEarCareNotification();
   update();
  }
  public String audioTelemetry(){
@@ -1120,6 +1212,7 @@ public class PlayerService extends MediaBrowserService {
    hadExternalAudio=nowExt;
    BluetoothInspector.attach(PlayerService.this);BluetoothInspector.refresh();
    syncProfileForCurrentOutput();
+   if(nowExt && (uacSession==null || !uacSession.healthy()))SleepMode.clampSystemVolumeIfNeeded(PlayerService.this,audio);
    if(now && !hadUsbOutput){hadUsbOutput=true;lastUsbAttachElapsed=SystemClock.elapsedRealtime();if(UsbExclusive.enabled(PlayerService.this)){if(UsbDacDriver.requestPermission(PlayerService.this) && current()!=null && (ready || loading))outputModeChanged();else refreshDsp();}else refreshDsp();}
    else if(!now && !hasWiredOrUsbOutput(audio) && UsbExclusive.hasBluetoothOutput(audio) && player instanceof HiResPlayer && ((HiResPlayer)player).isAaudioActive() && current()!=null && (ready || loading)){outputModeChanged();}
    else refreshDsp();
@@ -1598,7 +1691,8 @@ public class PlayerService extends MediaBrowserService {
     BiliClient.Result res=BiliClient.open(key.substring(5));
     newMedia=res.media;newBackups=res.backupUrls;newHeaders=BiliClient.mediaHeaders();
    }else if(key.startsWith("yt:")){
-    YtClient.Result res=YtClient.open(key);
+    int pinItag=YtClient.extractItagParam(mediaSource);
+    YtClient.Result res=YtClient.open(key,pinItag,true);
     newMedia=res.media;newHeaders=res.headers;
    }else if(key.startsWith("auto:") && track!=null){
     PlaylistImporter.ResolvedMedia rm=PlaylistImporter.resolveAutoTrack(PlayerService.this,track,false);
@@ -1748,17 +1842,58 @@ public class PlayerService extends MediaBrowserService {
    stats=new ListeningStats(new ListeningStats.Storage(){public String read(){return sp.getString("data","");}public void write(String s){sp.edit().putString("data",s).apply();}},devId);
    stats.migrateBaselineIfNeeded(history.totalMillis());
   }
+  if(earDose==null){
+   SharedPreferences ep=getSharedPreferences("ear_dose",0);
+   earDose=new EarDoseMeter(new EarDoseMeter.Storage(){public String read(){return ep.getString("ledger","");}public void write(String s){ep.edit().putString("ledger",s).apply();}});
+  }
   if(listening==null)listening=newListeningSession(history);
  }
  private final UsbExclusive.EarCareTracker earCareTracker=new UsbExclusive.EarCareTracker();
+ private EarDoseMeter earDose;
+ private long lastDoseSampleElapsed=0L;
+ private float currentSysVolFraction(){
+  if(audio==null)return 0.5f;
+  try{
+   int max=audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+   if(max>0)return Math.max(0f,Math.min(1f,(float)audio.getStreamVolume(AudioManager.STREAM_MUSIC)/max));
+  }catch(RuntimeException ignored){}
+  return 0.5f;
+ }
  private void sampleListening(){
   long nowElapsed=SystemClock.elapsedRealtime();
+  long nowWall=System.currentTimeMillis();
   boolean isPlayingNow=playing() && !seeking && playWhenReady;
-  if(listening!=null)listening.sample(current(),isPlayingNow,nowElapsed,System.currentTimeMillis());
-  boolean hasHp=(uacSession!=null && uacSession.healthy()) || UsbExclusive.hasExternalOutput(audio);
+  if(listening!=null)listening.sample(current(),isPlayingNow,nowElapsed,nowWall);
+  boolean uacOn=(uacSession!=null && uacSession.healthy());
+  boolean hasHp=uacOn || UsbExclusive.hasExternalOutput(audio);
+  boolean earOn=UsbExclusive.earCareEnabled(this);
   boolean wasRem=earCareRestReminderActive();
-  earCareTracker.update(nowElapsed,UsbExclusive.earCareEnabled(this) && isPlayingNow && hasHp,UsbExclusive.earCareRestMinutes(this));
-  if(!wasRem && earCareRestReminderActive())notifyUiListeners();
+  earCareTracker.update(nowElapsed,earOn && isPlayingNow && hasHp,UsbExclusive.earCareRestMinutes(this));
+  int contMins=earOn?earCareTracker.activeMinutes():0;
+  if(player instanceof HiResPlayer)((HiResPlayer)player).setEarCareContinuousMinutes(contMins);
+  if(!wasRem && earCareRestReminderActive()){
+   int mins=Math.max(UsbExclusive.earCareRestMinutes(this),contMins);
+   postEarCareNotification("护耳透气提醒","已连续戴耳机 "+mins+" 分钟，建议摘下耳机透气 5 分钟让耳蜗恢复。",true);
+   notifyUiListeners();
+  }
+  if(earDose!=null){
+   if(isPlayingNow && hasHp){
+    long dt=lastDoseSampleElapsed>0L && nowElapsed>lastDoseSampleElapsed?Math.min(nowElapsed-lastDoseSampleElapsed,30_000L):0L;
+    lastDoseSampleElapsed=nowElapsed;
+    float volLvl=uacOn?(UsbExclusive.uacVolume(this)/100f):currentSysVolFraction();
+    double awPwr=(player instanceof HiResPlayer)?((HiResPlayer)player).liveAWeightedPower():0.025;
+    if(awPwr<=1e-7 && !uacOn && !(player instanceof HiResPlayer))awPwr=0.025;
+    double dbA=EarDoseMeter.estimateDbA(awPwr,volLvl,uacOn,HiFiDsp.activeProfile(this));
+    earDose.record(nowWall,dt,dbA);
+   }else{
+    lastDoseSampleElapsed=0L;
+    earDose.setIdle();
+   }
+  }
+ }
+ public EarDoseMeter.Summary earDoseSummary(){
+  musicStores();sampleListening();
+  return earDose.summarize(System.currentTimeMillis(),UsbExclusive.earCareSensitive(this));
  }
  public PlaylistStore playlists(){musicStores();return playlists;}
  public ArrayList<ListeningHistory.Entry> listeningHistory(){musicStores();sampleListening();return history.ranked(System.currentTimeMillis());}
@@ -1935,6 +2070,7 @@ public class PlayerService extends MediaBrowserService {
  }
  public void toggle(){if(playWhenReady)pause();else resume();}
  public void resume(){
+  if(earRestBreakUntilElapsed>0L)cancelEarCareRestBreak(false);
   resumeFocus=false;
   if(sleepDeadlineElapsed<=0 && currentSleepGain<0.999f)applySleepGain(1f);
   if(ambientTrack!=null){
@@ -1950,7 +2086,7 @@ public class PlayerService extends MediaBrowserService {
   String reason=pendingPauseReason;pendingPauseReason="";
   if(audio!=null)recordPause(reason.isEmpty()?"手动暂停":reason);
   stablePlaySinceElapsed=0L;
-  playWhenReady=false;resumeFocus=false;if(!ready && loading && player==null)loading=false;if(playing())player.pause();status="已暂停";savePlayback();if(stats!=null)stats.flush();maybeSyncDirtyStats();update();
+  playWhenReady=false;resumeFocus=false;if(!ready && loading && player==null)loading=false;if(playing())player.pause();status="已暂停";savePlayback();if(stats!=null)stats.flush();if(earDose!=null)earDose.flush();maybeSyncDirtyStats();update();
  }
  public void next(int step){int n=PlaybackOrder.choose(tracks.size(),index,playbackMode,step,false,selectionRandom);if(n>=0){ambientTrack=null;play(n);}}
  private int clampPosition(int p){int length=duration();return Math.max(0,length>0?Math.min(p,length):p);}
@@ -2213,14 +2349,16 @@ public class PlayerService extends MediaBrowserService {
   session.setPlaybackState(state.build());
   if(foreground)((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(1,notification());
  }
- public void onTaskRemoved(Intent root){savePlayback();if(stats!=null)stats.flush();super.onTaskRemoved(root);}
+ public void onTaskRemoved(Intent root){savePlayback();if(stats!=null)stats.flush();if(earDose!=null)earDose.flush();super.onTaskRemoved(root);}
  public void onDestroy(){
   savePlayback();
   if(stats!=null)stats.flush();
+  if(earDose!=null)earDose.flush();
+  cancelEarCareNotification();
   if(SleepMode.hasPendingSnapshot(this) || SleepMode.isActive(this)){
    SleepMode.restoreSnapshotIfPending(this,audio,true);
    SleepMode.setActive(this,false);
   }
-  headTracker.stop();BluetoothInspector.detach();main.removeCallbacks(checkpoint);main.removeCallbacks(sleepTick);main.removeCallbacks(debouncedCloudSync);listeners.clear();analysisOwners.clear();releaseAnalysis();closeWarmedHttp();if(floatingLyrics!=null)floatingLyrics.detach();generation++;resolver.shutdownNow();lyricsExec.shutdownNow();coverExec.shutdownNow();cloudExec.shutdownNow();uacVolExec.shutdownNow();closeUacSession(true);releasePowerLocks();if(audio!=null){audio.unregisterAudioDeviceCallback(usbDeviceCallback);UsbExclusive.clear(audio);audio.abandonAudioFocusRequest(focus);}try{unregisterReceiver(usbReceiver);}catch(Exception ignored){}try{unregisterReceiver(volumeReceiver);}catch(Exception ignored){}try{unregisterReceiver(noisy);}catch(Exception ignored){}if(player!=null)player.release();session.release();super.onDestroy();
+  headTracker.stop();BluetoothInspector.detach();main.removeCallbacks(checkpoint);main.removeCallbacks(sleepTick);main.removeCallbacks(earRestTick);main.removeCallbacks(debouncedCloudSync);listeners.clear();analysisOwners.clear();releaseAnalysis();closeWarmedHttp();if(floatingLyrics!=null)floatingLyrics.detach();generation++;resolver.shutdownNow();lyricsExec.shutdownNow();coverExec.shutdownNow();cloudExec.shutdownNow();uacVolExec.shutdownNow();closeUacSession(true);releasePowerLocks();if(audio!=null){audio.unregisterAudioDeviceCallback(usbDeviceCallback);UsbExclusive.clear(audio);audio.abandonAudioFocusRequest(focus);}try{unregisterReceiver(usbReceiver);}catch(Exception ignored){}try{unregisterReceiver(volumeReceiver);}catch(Exception ignored){}try{unregisterReceiver(noisy);}catch(Exception ignored){}if(player!=null)player.release();session.release();super.onDestroy();
  }
 }

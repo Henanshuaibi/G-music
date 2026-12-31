@@ -26,16 +26,19 @@ public final class StudyMode {
  public static final String[] VOCAL_NAMES={"纯音乐直通","柔化人声","仅留伴奏"};
 
  public static final int BETA_OFF=0;
- public static final int BETA_LIGHT=1;   // ~14% smooth 16 Hz AM depth
- public static final int BETA_STANDARD=2; // ~24% smooth 16 Hz AM depth
- public static final String[] BETA_NAMES={"关闭","16Hz 轻度","16Hz 标准"};
+ public static final int BETA_LIGHT=1;    // ~14% smooth 16 Hz Beta AM (Woods & Loui, Commun. Biol. 2024)
+ public static final int BETA_STANDARD=2; // ~24% smooth 16 Hz Beta AM
+ public static final int GAMMA_40HZ=3;    // ~18% band-selective 180Hz-4.2kHz 40 Hz Gamma Music AM (Yokota et al., Front. Hum. Neurosci. 2024)
+ public static final String[] BETA_NAMES={"关闭","16Hz 轻度","16Hz 标准","40Hz Gamma"};
 
  public static final int[] AMBIENT_OPTIONS={
   SleepAmbientEngine.OFF,
   SleepAmbientEngine.SPEECH_MASK,
+  SleepAmbientEngine.STREAM_MASK,
+  SleepAmbientEngine.SLEEP_ISOLATE,
   SleepAmbientEngine.RAIN
  };
- public static final String[] AMBIENT_LABELS={"关闭","宿舍语声掩蔽","自然轻雨声"};
+ public static final String[] AMBIENT_LABELS={"关闭","语声隔音盾","溪流隔音盾","低频隔噪盾","自然轻雨声"};
 
  private StudyMode(){}
 
@@ -59,20 +62,24 @@ public final class StudyMode {
  public static int betaModMode(Context c){
   if(c==null)return BETA_OFF;
   int v=prefs(c).getInt("betaModMode",BETA_OFF);
-  return (v>=BETA_OFF && v<=BETA_STANDARD)?v:BETA_OFF;
+  return (v>=BETA_OFF && v<=GAMMA_40HZ)?v:BETA_OFF;
  }
  public static void setBetaModMode(Context c,int mode){
-  if(c!=null)prefs(c).edit().putInt("betaModMode",Math.max(BETA_OFF,Math.min(BETA_STANDARD,mode))).apply();
+  if(c!=null)prefs(c).edit().putInt("betaModMode",Math.max(BETA_OFF,Math.min(GAMMA_40HZ,mode))).apply();
  }
 
+ private static boolean isStudyAmbientType(int v){
+  return v==SleepAmbientEngine.SPEECH_MASK || v==SleepAmbientEngine.STREAM_MASK
+   || v==SleepAmbientEngine.SLEEP_ISOLATE || v==SleepAmbientEngine.RAIN;
+ }
  public static int ambientType(Context c){
   if(c==null)return SleepAmbientEngine.OFF;
   int v=prefs(c).getInt("ambientType",SleepAmbientEngine.OFF);
-  return (v==SleepAmbientEngine.SPEECH_MASK || v==SleepAmbientEngine.RAIN)?v:SleepAmbientEngine.OFF;
+  return isStudyAmbientType(v)?v:SleepAmbientEngine.OFF;
  }
  public static void setAmbientType(Context c,int type){
   if(c==null)return;
-  int ok=(type==SleepAmbientEngine.SPEECH_MASK || type==SleepAmbientEngine.RAIN)?type:SleepAmbientEngine.OFF;
+  int ok=isStudyAmbientType(type)?type:SleepAmbientEngine.OFF;
   prefs(c).edit().putInt("ambientType",ok).apply();
  }
 
@@ -84,10 +91,18 @@ public final class StudyMode {
   if(c!=null)prefs(c).edit().putInt("ambientMixPct",Math.max(5,Math.min(55,pct))).apply();
  }
 
- /** Returns target modulation depth [0.0 .. 0.24] for 16 Hz Beta rapid amplitude modulation. */
+ /** Returns target modulation depth [0.0 .. 0.24] for 16 Hz Beta or 40 Hz Gamma Music AM. */
  public static double betaDepth(int mode){
   if(mode==BETA_LIGHT)return 0.14;
   if(mode==BETA_STANDARD)return 0.24;
+  if(mode==GAMMA_40HZ)return 0.18;
+  return 0.0;
+ }
+
+ /** Returns modulation rate in Hz (16.0 Hz Beta or 40.0 Hz Gamma) for the selected neural entrainment mode. */
+ public static double modulationRateHz(int mode){
+  if(mode==GAMMA_40HZ)return 40.0;
+  if(mode==BETA_LIGHT || mode==BETA_STANDARD)return 16.0;
   return 0.0;
  }
 
@@ -100,9 +115,9 @@ public final class StudyMode {
   int bm=betaModMode(c);
   if(bm==BETA_LIGHT)sb.append(" · 16Hz轻度");
   else if(bm==BETA_STANDARD)sb.append(" · 16Hz标准");
+  else if(bm==GAMMA_40HZ)sb.append(" · 40Hz Gamma");
   int am=ambientType(c);
-  if(am==SleepAmbientEngine.SPEECH_MASK)sb.append(" · 语声掩蔽");
-  else if(am==SleepAmbientEngine.RAIN)sb.append(" · 轻雨声");
+  if(am>SleepAmbientEngine.OFF && am<SleepAmbientEngine.SHORT_NAMES.length)sb.append(" · ").append(SleepAmbientEngine.SHORT_NAMES[am]);
   return sb.toString();
  }
 }

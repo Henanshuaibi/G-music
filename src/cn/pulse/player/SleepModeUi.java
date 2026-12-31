@@ -24,12 +24,15 @@ final class SleepModeUi {
  private static final int ACCENT_BG=0x268ab4d8;
  private static final int ACCENT_STROKE=0x888ab4d8;
 
- private static final String[] AMBIENT_DESCS={
-  "仅播放当前歌曲，不叠加环境声景",
-  "0.1Hz 呼吸海浪 · 4 秒轻涨 6 秒缓退，引导慢呼吸入眠",
-  "自然轻雨声 · 柔低通雨幕与稀疏水滴，掩蔽环境微噪",
-  "极柔粉红噪 · 3.6kHz 柔低通，仅限睡前定时过渡（到期必静默）"
- };
+ private static String ambientDesc(int type){
+  switch(type){
+   case SleepAmbientEngine.OCEAN_01HZ: return "0.1Hz 呼吸海浪 · 4 秒轻涨 6 秒缓退，引导慢呼吸入眠";
+   case SleepAmbientEngine.SLEEP_ISOLATE: return "低频隔噪盾（暖棕噪 <850Hz）· 专盾车流/空调/鼾声低频并切除 >2kHz 刺耳嘶声，不打扰 REM 睡眠（音乐间隙自动托底）";
+   case SleepAmbientEngine.RAIN: return "自然轻雨声 · 柔低通雨幕与稀疏水滴，柔和掩蔽环境微噪";
+   case SleepAmbientEngine.PINK: return "极柔粉红噪 · 3.6kHz 柔低通，仅限睡前有限定时过渡（到期必静默）";
+   default: return "仅播放当前歌曲，不叠加声景或隔噪盾";
+  }
+ }
 
  private SleepModeUi(){}
 
@@ -112,23 +115,33 @@ final class SleepModeUi {
 
   box.addView(spacedDivider(act));
 
-  // Section 2: Offline 0-MB Soundscapes
-  box.addView(sectionLabel(act,"离线助眠声景（0 MB 实时合成，可叠在歌下或纯听）"));
-  final int[] ambTypes={SleepAmbientEngine.OFF,SleepAmbientEngine.OCEAN_01HZ,SleepAmbientEngine.RAIN,SleepAmbientEngine.PINK};
-  final String[] ambLabels={"关闭","0.1Hz海浪","轻雨声","柔粉红噪"};
+  // Section 2: Offline 0-MB Soundscapes & Low-Frequency Isolation Shield
+  box.addView(sectionLabel(act,"离线助眠声景与频段隔噪盾（0 MB 合成，可叠歌或纯听）"));
+  final int[] ambTypes={
+   SleepAmbientEngine.OFF,
+   SleepAmbientEngine.OCEAN_01HZ,
+   SleepAmbientEngine.SLEEP_ISOLATE,
+   SleepAmbientEngine.RAIN,
+   SleepAmbientEngine.PINK
+  };
+  final String[] ambLabels={"关闭","0.1Hz海浪","低频隔噪盾","自然轻雨","极柔粉红噪"};
   final Button[] ambBtns=new Button[ambTypes.length];
-  LinearLayout ambRow=new LinearLayout(act);
-  LinearLayout.LayoutParams arLp=new LinearLayout.LayoutParams(-1,-2);
-  arLp.topMargin=UiStyle.dp(act,6);
-  box.addView(ambRow,arLp);
-  for(int i=0;i<ambTypes.length;i++){
-   Button b=makePill(act,ambLabels[i]);
-   ambBtns[i]=b;
-   LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(0,UiStyle.dp(act,36),1f);
-   if(i>0)blp.leftMargin=UiStyle.dp(act,5);
-   ambRow.addView(b,blp);
+  for(int r=0;r<ambTypes.length;r+=3){
+   LinearLayout ambRow=new LinearLayout(act);
+   LinearLayout.LayoutParams arLp=new LinearLayout.LayoutParams(-1,-2);
+   arLp.topMargin=UiStyle.dp(act,r==0?6:5);
+   box.addView(ambRow,arLp);
+   for(int c=0;c<3 && r+c<ambTypes.length;c++){
+    int idx=r+c;
+    Button b=makePill(act,ambLabels[idx]);
+    ambBtns[idx]=b;
+    LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(0,UiStyle.dp(act,36),1f);
+    if(c>0)blp.leftMargin=UiStyle.dp(act,5);
+    ambRow.addView(b,blp);
+   }
   }
   final TextView ambDesc=makeText(act,"",11f,UiStyle.TEXT_SUB);
+  ambDesc.setLineSpacing(0,1.25f);
   ambDesc.setPadding(UiStyle.dp(act,2),UiStyle.dp(act,6),UiStyle.dp(act,2),UiStyle.dp(act,2));
   box.addView(ambDesc);
 
@@ -144,7 +157,7 @@ final class SleepModeUi {
   mixBar.setProgressTintList(ColorStateList.valueOf(ACCENT));
   mixBar.setThumbTintList(ColorStateList.valueOf(ACCENT));
   mixWrap.addView(mixBar,new LinearLayout.LayoutParams(-1,UiStyle.dp(act,36)));
-  final Button soloAmbBtn=makeFlatBtn(act,"仅听当前声景（不播歌曲，自动带定时）");
+  final Button soloAmbBtn=makeFlatBtn(act,"仅听当前隔噪/声景（不播歌曲，自动带定时）");
   LinearLayout.LayoutParams saLp=new LinearLayout.LayoutParams(-1,UiStyle.dp(act,38));
   saLp.topMargin=UiStyle.dp(act,2);
   mixWrap.addView(soloAmbBtn,saLp);
@@ -180,7 +193,7 @@ final class SleepModeUi {
 
   // Honest evidence-based footnote
   TextView note=makeText(act,
-   "循证护耳提示：建议设置 15–45 分钟有限定时，避免整夜连续粉红噪声影响 REM 深睡；侧睡佩戴入耳式耳机请放轻音量并注意耳道通气。",
+   "循证提示：频段隔噪盾通过精准心理声学掩蔽压低外界突响对比度（非麦克风反相 ANC）；2026《SLEEP》证实整夜 50dBA 宽频粉红噪会减少 REM 睡眠，嘈杂环境推荐「低频隔噪盾 (<850Hz)」配 15–45 分钟有限定时。",
    10.5f,UiStyle.TEXT_MUTED);
   note.setLineSpacing(0,1.3f);
   note.setPadding(UiStyle.dp(act,2),UiStyle.dp(act,12),UiStyle.dp(act,2),0);
@@ -201,7 +214,7 @@ final class SleepModeUi {
     StringBuilder sb=new StringBuilder();
     sb.append(curSoft?"柔音防惊醒(-3dBTP/柔鼓点)":"标准音色");
     sb.append(" · ").append(curCap>0?("音量锁≤"+curCap+"%"):"音量不限");
-    if(curAmb>SleepAmbientEngine.OFF)sb.append(" · ").append(SleepAmbientEngine.SHORT_NAMES[curAmb]);
+    if(curAmb>SleepAmbientEngine.OFF && curAmb<SleepAmbientEngine.SHORT_NAMES.length)sb.append(" · ").append(SleepAmbientEngine.SHORT_NAMES[curAmb]);
     statusSub.setText(sb.toString());
    }else if(timerOn){
     statusTitle.setText("普通定时运行中 · "+service.sleepTimerSummary());
@@ -219,7 +232,9 @@ final class SleepModeUi {
     else stylePrimaryBtn(act,primaryBtn,false,"一键开启睡眠模式（"+defMin+" 分钟）");
    }
    PlayerService.Track curTr=service.current();
-   boolean showExitAmb=service.isAmbientOnlyActive() && curTr!=null && !SleepMode.URL_SSN.equals(curTr.url);
+   boolean showExitAmb=service.isAmbientOnlyActive() && curTr!=null
+    && !SleepMode.URL_SSN.equals(curTr.url) && !SleepMode.URL_STREAM.equals(curTr.url)
+    && !(SleepMode.URL_ISOLATE.equals(curTr.url) && service.studyModeActive());
    int wantVis=showExitAmb?View.VISIBLE:View.GONE;
    if(exitAmbBtn.getVisibility()!=wantVis)exitAmbBtn.setVisibility(wantVis);
   };
@@ -254,9 +269,9 @@ final class SleepModeUi {
    for(int i=0;i<ambTypes.length;i++){
     stylePill(act,ambBtns[i],ambTypes[i]==curAmb);
    }
-   ambDesc.setText(AMBIENT_DESCS[Math.max(0,Math.min(AMBIENT_DESCS.length-1,curAmb))]);
+   ambDesc.setText(ambientDesc(curAmb));
    mixWrap.setVisibility(curAmb>SleepAmbientEngine.OFF?View.VISIBLE:View.GONE);
-   mixLabel.setText("声景混入比例（叠在音乐下方）  "+curMix+"%");
+   mixLabel.setText("隔噪/声景混入比例（叠在音乐下方）  "+curMix+"%");
    if(!mixBar.isPressed() && mixBar.getProgress()!=curMix)mixBar.setProgress(curMix);
    styleFlatNeutral(act,soloAmbBtn);
 

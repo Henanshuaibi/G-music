@@ -87,42 +87,50 @@ final class StudyModeUi {
 
   box.addView(spacedDivider(act));
 
-  // Control 3: 16 Hz Beta Rapid AM (Woods & Loui 2024)
-  box.addView(sectionLabel(act,"3 · 16Hz 神经锁相（走神日可选辅助）"));
-  final String[] betaLabels={"关闭（默认）","16Hz 轻度","16Hz 标准"};
-  final Button[] betaBtns=new Button[3];
-  LinearLayout betaRow=new LinearLayout(act);
-  LinearLayout.LayoutParams brLp=new LinearLayout.LayoutParams(-1,-2);
-  brLp.topMargin=UiStyle.dp(act,6);
-  box.addView(betaRow,brLp);
-  for(int i=0;i<3;i++){
-   Button b=makePill(act,betaLabels[i]);
-   betaBtns[i]=b;
-   LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(0,UiStyle.dp(act,36),1f);
-   if(i>0)blp.leftMargin=UiStyle.dp(act,6);
-   betaRow.addView(b,blp);
+  // Control 3: Neural Entrainment (16 Hz Beta AM — Woods & Loui 2024; 40 Hz Gamma Music — Yokota et al. 2024)
+  box.addView(sectionLabel(act,"3 · 神经锁相专注（16Hz Beta / 40Hz Gamma）"));
+  final String[] betaLabels={"关闭（默认）","16Hz 轻度","16Hz 标准","40Hz Gamma"};
+  final Button[] betaBtns=new Button[betaLabels.length];
+  for(int r=0;r<betaLabels.length;r+=2){
+   LinearLayout betaRow=new LinearLayout(act);
+   LinearLayout.LayoutParams brLp=new LinearLayout.LayoutParams(-1,-2);
+   brLp.topMargin=UiStyle.dp(act,r==0?6:5);
+   box.addView(betaRow,brLp);
+   for(int c=0;c<2 && r+c<betaLabels.length;c++){
+    int idx=r+c;
+    Button b=makePill(act,betaLabels[idx]);
+    betaBtns[idx]=b;
+    LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(0,UiStyle.dp(act,36),1f);
+    if(c>0)blp.leftMargin=UiStyle.dp(act,6);
+    betaRow.addView(b,blp);
+   }
   }
   final TextView betaHint=makeText(act,"",11f,UiStyle.TEXT_SUB);
+  betaHint.setLineSpacing(0,1.25f);
   betaHint.setPadding(UiStyle.dp(act,2),UiStyle.dp(act,6),UiStyle.dp(act,2),0);
   box.addView(betaHint);
 
   box.addView(spacedDivider(act));
 
-  // Control 4: Dormitory / Library Speech-Shaped Masking
-  box.addView(sectionLabel(act,"4 · 宿舍 / 自习室语声掩蔽（0 MB 实时合成）"));
+  // Control 4: Dormitory / Library Psychoacoustic Isolation Shields
+  box.addView(sectionLabel(act,"4 · 频段隔音盾 · 宿舍/自习室防干扰（0 MB 实时合成）"));
   final Button[] ambBtns=new Button[StudyMode.AMBIENT_OPTIONS.length];
-  LinearLayout ambRow=new LinearLayout(act);
-  LinearLayout.LayoutParams arLp=new LinearLayout.LayoutParams(-1,-2);
-  arLp.topMargin=UiStyle.dp(act,6);
-  box.addView(ambRow,arLp);
-  for(int i=0;i<StudyMode.AMBIENT_OPTIONS.length;i++){
-   Button b=makePill(act,StudyMode.AMBIENT_LABELS[i]);
-   ambBtns[i]=b;
-   LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(0,UiStyle.dp(act,36),1f);
-   if(i>0)blp.leftMargin=UiStyle.dp(act,6);
-   ambRow.addView(b,blp);
+  for(int r=0;r<StudyMode.AMBIENT_OPTIONS.length;r+=3){
+   LinearLayout ambRow=new LinearLayout(act);
+   LinearLayout.LayoutParams arLp=new LinearLayout.LayoutParams(-1,-2);
+   arLp.topMargin=UiStyle.dp(act,r==0?6:5);
+   box.addView(ambRow,arLp);
+   for(int c=0;c<3 && r+c<StudyMode.AMBIENT_OPTIONS.length;c++){
+    int idx=r+c;
+    Button b=makePill(act,StudyMode.AMBIENT_LABELS[idx]);
+    ambBtns[idx]=b;
+    LinearLayout.LayoutParams blp=new LinearLayout.LayoutParams(0,UiStyle.dp(act,36),1f);
+    if(c>0)blp.leftMargin=UiStyle.dp(act,5);
+    ambRow.addView(b,blp);
+   }
   }
   final TextView ambHint=makeText(act,"",11f,UiStyle.TEXT_SUB);
+  ambHint.setLineSpacing(0,1.25f);
   ambHint.setPadding(UiStyle.dp(act,2),UiStyle.dp(act,6),UiStyle.dp(act,2),0);
   box.addView(ambHint);
 
@@ -138,13 +146,13 @@ final class StudyModeUi {
   mixBar.setProgressTintList(ColorStateList.valueOf(ACCENT));
   mixBar.setThumbTintList(ColorStateList.valueOf(ACCENT));
   mixWrap.addView(mixBar,new LinearLayout.LayoutParams(-1,UiStyle.dp(act,36)));
-  final Button soloBtn=makeFlatBtn(act,"纯听当前掩蔽声景（不播歌曲）");
+  final Button soloBtn=makeFlatBtn(act,"纯听当前隔音盾（不播歌曲，静默隔噪）");
   LinearLayout.LayoutParams sbLp=new LinearLayout.LayoutParams(-1,UiStyle.dp(act,38));
   sbLp.topMargin=UiStyle.dp(act,2);
   mixWrap.addView(soloBtn,sbLp);
 
   TextView note=makeText(act,
-   "循证说明：依据 2025 NYAS 与认知声学研究，稳态低起伏纯音乐最不易抢占工作记忆；16Hz 柔和幅调源于 Commun. Biol. 2024，敏感耳可保持关闭。",
+   "循证说明：频段隔音盾以心理声学掩蔽压低周围说话与低频噪声（非麦克风 ANC）；我们刻意放弃千人试验失灵的传统双耳节拍，改用顶刊实证的 16Hz Beta（Nature Commun. Biol. 2024）与 40Hz Gamma Music（Front. 2024）温和内嵌幅调，且纯听隔音盾同样生效。",
    10.5f,UiStyle.TEXT_MUTED);
   note.setLineSpacing(0,1.3f);
   note.setPadding(UiStyle.dp(act,2),UiStyle.dp(act,12),UiStyle.dp(act,2),0);
@@ -176,7 +184,7 @@ final class StudyModeUi {
 
    steadyBtn.setText(UiStyle.twoLineText(
     "纯音乐稳态护耳与防跳戏："+(steady?"已开启":"已关闭"),
-    "双向抚平古典/钢琴强弱巨差 · 柔化突兀起音 · 3.4k/9k 省力防疲劳 · 维也纳厅自动控混响",
+    "双向抚平强弱巨差 · 柔化突兀起音 · 居中收敛夸张左右声像防抢占阅读注意力 · 维也纳厅控混响",
     steady?Color.WHITE:UiStyle.TEXT_SUB,UiStyle.TEXT_MUTED));
    styleToggleRow(act,steadyBtn,steady);
 
@@ -185,19 +193,48 @@ final class StudyModeUi {
     :(vm==StudyMode.VOCAL_SOFT?"柔化人声 -7.5 dB · 听熟悉流行歌单时大幅降低歌词阅读干扰"
     :"仅留伴奏 -12 dB · 通过 0 MB HPSS 物理分轨尽量隐去人声"));
 
-   for(int i=0;i<3;i++)stylePill(act,betaBtns[i],i==bm);
-   betaHint.setText(bm==StudyMode.BETA_OFF?"已关闭 · 零调制，保持纯正自然听感"
-    :(bm==StudyMode.BETA_LIGHT?"轻度 14% 柔和 16Hz 正弦幅调 · 温和提神且不突兀"
-    :"标准 24% 柔和 16Hz 正弦幅调 · 适合极易走神的高强度复习"));
+   for(int i=0;i<betaBtns.length;i++)stylePill(act,betaBtns[i],i==bm);
+   String bh;
+   switch(bm){
+    case StudyMode.BETA_LIGHT:
+     bh="16Hz Beta 轻度 (14% · Nature Commun. Biol. 2024) · 温和维持额叶持续注意力，不易察觉、适合长时阅读";
+     break;
+    case StudyMode.BETA_STANDARD:
+     bh="16Hz Beta 标准 (24% · Woods & Loui 2024) · 较强抗走神锁相，适合极易分心的高强度刷题复习";
+     break;
+    case StudyMode.GAMMA_40HZ:
+     bh="40Hz Gamma Music (Front. 2024) · 仅对 180Hz–4.2kHz 钢琴/弦乐中频温和内嵌 40Hz 调制（零低频嗡鸣与高频滋声），助力深度记忆编码与解题";
+     break;
+    default:
+     bh="已关闭 · 零调制，保持纯正自然听感";
+     break;
+   }
+   betaHint.setText(bh);
 
    for(int i=0;i<StudyMode.AMBIENT_OPTIONS.length;i++){
     stylePill(act,ambBtns[i],StudyMode.AMBIENT_OPTIONS[i]==am);
    }
-   ambHint.setText(am==SleepAmbientEngine.OFF?"关闭环境掩蔽，仅听音乐本身"
-    :(am==SleepAmbientEngine.SPEECH_MASK?"低音语声掩蔽（SSN）· 针对人声辅音区设计，低音量即可模糊周围交谈声"
-    :"自然轻雨声 · 温暖柔低通雨幕，隔离宿舍与自习室杂音"));
+   String ah;
+   switch(am){
+    case SleepAmbientEngine.SPEECH_MASK:
+     ah="语声隔音盾 (LP-SSN · 2024 Frontiers) · 专盾 420Hz 元音 + 2.2–5kHz 辅音区、切掉 >5.4kHz 嘶声，低音量即可模糊周围交谈声";
+     break;
+    case SleepAmbientEngine.STREAM_MASK:
+     ah="溪流隔音盾 (自然水声 · JASA/Frontiers 实证最佳) · 260Hz–4.5kHz 稳态自然水流掩蔽人声，久听零烦躁且最不占工作记忆";
+     break;
+    case SleepAmbientEngine.SLEEP_ISOLATE:
+     ah="低频隔噪盾 (暖棕噪 <850Hz) · 专盾空调/车流/拖椅/隔壁低频轰鸣，切除 >2kHz 嘶声，音乐间隙自动补稳隔噪层";
+     break;
+    case SleepAmbientEngine.RAIN:
+     ah="自然轻雨声 · 温暖柔低通雨幕与稀疏水滴，柔和隔离宿舍与自习室环境杂音";
+     break;
+    default:
+     ah="关闭环境隔音盾，仅听音乐本身";
+     break;
+   }
+   ambHint.setText(ah);
    mixWrap.setVisibility(am>SleepAmbientEngine.OFF?View.VISIBLE:View.GONE);
-   mixLabel.setText("掩蔽声景混入比例  "+mix+"%");
+   mixLabel.setText("隔音盾混入比例  "+mix+"%");
    if(!mixBar.isPressed() && mixBar.getProgress()!=mix)mixBar.setProgress(mix);
    styleFlatNeutral(act,soloBtn);
   };
@@ -239,7 +276,7 @@ final class StudyModeUi {
    });
   }
 
-  for(int i=0;i<3;i++){
+  for(int i=0;i<betaBtns.length;i++){
    final int mode=i;
    betaBtns[i].setOnClickListener(v->{
     StudyMode.setBetaModMode(act,mode);

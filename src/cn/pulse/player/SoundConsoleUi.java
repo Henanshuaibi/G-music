@@ -241,42 +241,72 @@ final class SoundConsoleUi {
   LinearLayout.LayoutParams abLp2=new LinearLayout.LayoutParams(0,act.dp(38),1f);abLp2.setMargins(act.dp(3),0,act.dp(3),0);
   abRow.addView(abBtn,abLp1);abRow.addView(pureBtn,abLp2);
 
-  // 2b. v2.30 5 Top-Journal Acoustic Toggles + quiet inline plain-Chinese explanation bar (zero popup, zero toast)
-  final TextView v230Heading=sectionHeading(act,"顶刊声学增强 · 一键直开",2);
-  box.addView(v230Heading);
-  final String[] v230Names={"耳蜗掀窗帘","3D 脱塞舞台","高频开天窗","压烂歌解放","模拟磁带味"};
-  final String[] v230OnTips={
-   "耳蜗掀窗帘已开：24 段人耳掩蔽模型，自动削掉闷糊频段并拉出被盖住的人声与乐器细节，不靠偷偷变大声，听感明显更清透。",
-   "3D 脱塞舞台已开：把正前方主唱往前推出脑外，同时给左右乐器加上真实绕头定位，脱塞感强且不闷不回声。",
-   "高频开天窗已开：按真实倍频补回 B 站/流媒体被切掉的 10–20 kHz 泛音与钹片空气感，静音零底噪，无损歌也会轻度提亮。",
-   "压烂歌解放已开：修补口水歌削顶破音，拉回被压平的鼓点弹性与音符间黑背景，大动态古典会自动让路不乱改。",
-   "模拟磁带味已开：实时物理模拟母带磁带磁滞，磨圆刺耳数码毛刺，人声更润、低频更有弹性，久听不累。"
+  // 2b. v2.40 Symmetrical 4x2 Top-Journal 8-Core Matrix + 1-Tap Intensity Pill + Inline Plain-Chinese Tip Bar
+  LinearLayout v230HeaderRow=new LinearLayout(act);
+  v230HeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+  v230HeaderRow.setGravity(Gravity.CENTER_VERTICAL);
+  final TextView v230Heading=sectionHeading(act,"顶刊八核增强",2);
+  v230Heading.setPadding(act.dp(5),act.dp(4),act.dp(4),act.dp(4));
+  v230HeaderRow.addView(v230Heading,new LinearLayout.LayoutParams(0,-2,1f));
+  final String[] strTips={
+   "力度已切「轻柔 0.65×」：克制润色、贴近原声骨架，适合发烧久听和无损纯音乐。",
+   "力度已切「标准 1.00×」：论文推荐参考强度，一耳朵清透立体又不失自然平衡。",
+   "力度已切「极致 1.45×」：八核火力全开，声场、空气感、低潜与模拟质感拉到最大，同时真峰限幅死守零削波。"
   };
-  final Button[] v230Btns=new Button[5];
+  final Button v240StrengthBtn=act.button("力度：标准",()->{
+   int next=(UsbExclusive.v240Strength(act)+1)%3;
+   UsbExclusive.setV240Strength(act,next);
+   lastV230Tip[0]=strTips[next];
+   if(service!=null)service.refreshDsp();
+   refreshUi[0].run();act.refresh();
+  });
+  v240StrengthBtn.setTextSize(11f);
+  v240StrengthBtn.setPadding(act.dp(10),0,act.dp(10),0);
+  v230HeaderRow.addView(v240StrengthBtn,new LinearLayout.LayoutParams(-2,act.dp(28)){{rightMargin=act.dp(3);}});
+  box.addView(v230HeaderRow,new LinearLayout.LayoutParams(-1,-2));
+
+  final String[] v230Names={
+   "耳蜗掀窗帘","丝滑去毛刺","高频开天窗","压烂歌解放",
+   "3D 脱塞舞台","贴耳去混响","箱体真下潜","模拟磁带味"
+  };
+  final String[] v230OnTips={
+   "耳蜗掀窗帘已开：24 段人耳耳蜗掩蔽模型，自动削掉闷糊频段并拉出被盖住的人声与乐器细节，不靠变大声就明显清透。",
+   "丝滑去毛刺已开：513 频点 Soothe 级动态融峰，只定点融化女声齿音、擦片刺耳尖峰，绝不把整首歌压闷。",
+   "高频开天窗已开：按真实倍频补回 B 站/流媒体被切掉的 10–20 kHz 泛音与空气光泽，静音零底噪，无损歌轻度提亮。",
+   "压烂歌解放已开：3 段 Janssen 反削波与微动态重建，修补口水歌削顶破音、拉回鼓点弹性，大动态古典自动让路。",
+   "3D 脱塞舞台已开：DirAC 空间方位 + 顶棚高度耳廓线索，主唱推出脑外居中、乐器立体环绕，不闷不回声。",
+   "贴耳去混响已开：Habets 盲去混响引擎，剥离廉价录音/Live 现场的多余浴室混响尾音，让歌手与乐器更干净贴耳。",
+   "箱体真下潜已开：135 Hz 以下低频相位对齐 + 33–66 Hz 纯净超低潜合成，给入耳塞补出真音箱胸腔下潜且不糊人声。",
+   "模拟磁带味已开：2 倍过采样 Jiles-Atherton 磁滞物理建模，磨圆数码冷硬感，人声更润、质感更像母带盘带。"
+  };
+  final Button[] v230Btns=new Button[8];
   LinearLayout v230Row1=new LinearLayout(act);box.addView(v230Row1,new LinearLayout.LayoutParams(-1,-2));
   LinearLayout v230Row2=new LinearLayout(act);box.addView(v230Row2,new LinearLayout.LayoutParams(-1,-2));
-  for(int i=0;i<5;i++){
+  for(int i=0;i<8;i++){
    final int idx=i;
    Button tb=act.button(v230Names[i],()->{
     if(HiFiDsp.isAbBypass())HiFiDsp.setAbBypass(false);
     boolean next;
     switch(idx){
      case 0: next=!UsbExclusive.veilMode(act);UsbExclusive.setVeilMode(act,next);break;
-     case 1: next=!UsbExclusive.stage3dPro(act);UsbExclusive.setStage3dPro(act,next);break;
+     case 1: next=!UsbExclusive.sootheMode(act);UsbExclusive.setSootheMode(act,next);break;
      case 2: next=!UsbExclusive.bweMode(act);UsbExclusive.setBweMode(act,next);break;
      case 3: next=UsbExclusive.dynRestoreMode(act)==DynamicRestorer.MODE_OFF;UsbExclusive.setDynRestoreMode(act,next?DynamicRestorer.MODE_SMART:DynamicRestorer.MODE_OFF);break;
+     case 4: next=!UsbExclusive.stage3dPro(act);UsbExclusive.setStage3dPro(act,next);break;
+     case 5: next=!UsbExclusive.dereverbMode(act);UsbExclusive.setDereverbMode(act,next);break;
+     case 6: next=!UsbExclusive.subOctaveMode(act);UsbExclusive.setSubOctaveMode(act,next);break;
      default: next=!UsbExclusive.tapeMode(act);UsbExclusive.setTapeMode(act,next);break;
     }
-    lastV230Tip[0]=next?v230OnTips[idx]:("已关闭「"+v230Names[idx]+"」· 随时点按即可重开，或点上方「原声 A/B 对比」盲听区别。");
+    lastV230Tip[0]=next?v230OnTips[idx]:("已关闭「"+v230Names[idx]+"」· 随时点按重开，或点上方「原声 A/B 对比」直接盲听区别。");
     if(service!=null)service.refreshDsp();
     refreshUi[0].run();act.refresh();
    });
-   tb.setTextSize(11.5f);tb.setSingleLine(true);tb.setEllipsize(TextUtils.TruncateAt.END);
-   tb.setPadding(act.dp(4),0,act.dp(4),0);
+   tb.setTextSize(11f);tb.setSingleLine(true);tb.setEllipsize(TextUtils.TruncateAt.END);
+   tb.setPadding(act.dp(2),0,act.dp(2),0);
    v230Btns[i]=tb;
    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,act.dp(36),1f);
    lp.setMargins(act.dp(3),act.dp(3),act.dp(3),act.dp(3));
-   (i<3?v230Row1:v230Row2).addView(tb,lp);
+   (i<4?v230Row1:v230Row2).addView(tb,lp);
   }
   final TextView v230TipTv=act.text("",12,0xffd4d4dc);
   v230TipTv.setTextSize(11.5f);
@@ -297,9 +327,9 @@ final class SoundConsoleUi {
 
   box.addView(act.hairlineDivider());
 
-  // 4. Daily switches (compact, zero toast)
+  // 4. Daily switches (compact, zero toast) — Ear-Care 2.0
   CheckedTextView earCareRow=(CheckedTextView)act.getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,box,false);
-  earCareRow.setText("护耳听力保护\n柔化刺耳峰 · 防切歌爆响 · 安全音量上限");
+  earCareRow.setText("护耳 2.0 听力保护\n高清去毛刺 · 1.2ms 尖峰防卫 · 全通道上限 · 防炸耳软起声");
   earCareRow.setTextColor(0xffb8f2d8);earCareRow.setTextSize(12.5f);earCareRow.setPadding(act.dp(6),act.dp(6),act.dp(6),act.dp(6));
   earCareRow.setOnClickListener(v->{
    boolean next=!UsbExclusive.earCareEnabled(act);
@@ -314,7 +344,8 @@ final class SoundConsoleUi {
   earCareBox.setBackground(UiStyle.roundedStrokeBg(act,0x166cd9a8,0x366cd9a8,0.8f,10));
   box.addView(earCareBox,new LinearLayout.LayoutParams(-1,-2){{setMargins(act.dp(3),0,act.dp(3),act.dp(6));}});
   final TextView earCareMeta=act.text("",11,0xff9ee8c7);
-  earCareMeta.setGravity(Gravity.LEFT);earCareMeta.setPadding(act.dp(2),0,act.dp(2),act.dp(4));
+  earCareMeta.setGravity(Gravity.LEFT);earCareMeta.setLineSpacing(0,1.25f);UiStyle.applyTabular(earCareMeta);
+  earCareMeta.setPadding(act.dp(2),0,act.dp(2),act.dp(5));
   earCareBox.addView(earCareMeta);
   final int[] capVals={60,70,80,100};
   final String[] capNames={"上限60%","70%推荐","上限80%","不限"};
@@ -324,10 +355,29 @@ final class SoundConsoleUi {
   });
   final int[] restVals={30,45,60,0};
   final String[] restNames={"30分提醒","45分提醒","60分提醒","关提醒"};
-  final Button[] restBtns=addPillRow(act,earCareBox,restNames,32,11f,0,i->{
+  final Button[] restBtns=addPillRow(act,earCareBox,restNames,32,11f,4,i->{
    if(service!=null)service.setEarCareRestMinutes(restVals[i]);else UsbExclusive.setEarCareRestMinutes(act,restVals[i]);
    refreshUi[0].run();act.refresh();
   });
+  LinearLayout earActRow=new LinearLayout(act);
+  earActRow.setOrientation(LinearLayout.HORIZONTAL);
+  final Button earSensBtn=act.button("标准 80dBA",()->{
+   boolean next=!UsbExclusive.earCareSensitive(act);
+   if(service!=null)service.setEarCareSensitive(next);else UsbExclusive.setEarCareSensitive(act,next);
+   refreshUi[0].run();
+  });
+  final Button earRestNowBtn=act.button("暂停透气 5 分钟",()->{
+   if(service==null)return;
+   if(service.earRestBreakActive())service.cancelEarCareRestBreak(false);
+   else service.startEarCareRestBreak();
+   refreshUi[0].run();act.refresh();
+  });
+  earSensBtn.setTextSize(11f);earRestNowBtn.setTextSize(11f);
+  earSensBtn.setPadding(act.dp(4),0,act.dp(4),0);earRestNowBtn.setPadding(act.dp(4),0,act.dp(4),0);
+  LinearLayout.LayoutParams eaLp1=new LinearLayout.LayoutParams(0,act.dp(32),1f);eaLp1.setMargins(act.dp(2),0,act.dp(3),0);
+  LinearLayout.LayoutParams eaLp2=new LinearLayout.LayoutParams(0,act.dp(32),1f);eaLp2.setMargins(act.dp(3),0,act.dp(2),0);
+  earActRow.addView(earSensBtn,eaLp1);earActRow.addView(earRestNowBtn,eaLp2);
+  earCareBox.addView(earActRow,new LinearLayout.LayoutParams(-1,-2));
 
   CheckedTextView usbRow=(CheckedTextView)act.getLayoutInflater().inflate(android.R.layout.simple_list_item_multiple_choice,box,false);
   usbRow.setText("USB 硬件独占直驱\n插 USB 小尾巴绕过系统重采样直锁晶振");
@@ -546,7 +596,24 @@ final class SoundConsoleUi {
   final Runnable syncEarCareMeta=()->{
    int mins=service==null?0:service.earCarePlayMinutes();
    int lim=UsbExclusive.earCareRestMinutes(act);
-   earCareMeta.setText("连续戴耳机 "+mins+" 分钟"+(lim>0?(" / "+lim+" 分提醒"):"")+" · 摘下暂停 5 分钟清零");
+   int remSec=service==null?0:service.earRestRemainingSec();
+   double fatDb=EarDoseMeter.progressiveFatigueAttenDb(mins);
+   StringBuilder sb=new StringBuilder();
+   if(remSec>0){
+    sb.append(String.format(Locale.US,"耳蜗透气倒计时 %d:%02d（摘下耳机放松）",remSec/60,remSec%60));
+   }else{
+    sb.append("连续戴耳机 ").append(mins).append(" 分钟");
+    if(lim>0)sb.append(" / ").append(lim).append(" 分提醒");
+    if(fatDb<=-0.4)sb.append(String.format(Locale.US," · 渐进减压 %.1f dB",fatDb));
+   }
+   EarDoseMeter.Summary dose=service==null?null:service.earDoseSummary();
+   if(dose!=null){
+    sb.append("\n").append(EarDoseMeter.formatDoseSummary(dose));
+   }else{
+    sb.append("\nUSB + 蓝牙 + 有线全通道上限 · 1.2s 防炸耳软起声");
+   }
+   earCareMeta.setText(sb.toString());
+   earRestNowBtn.setText(remSec>0?String.format(Locale.US,"透气中 %d:%02d · 结束",remSec/60,remSec%60):"暂停透气 5 分钟");
   };
   final Runnable syncYawLabel=()->{
    int htm=UsbExclusive.headTrackingMode(act);
@@ -605,17 +672,23 @@ final class SoundConsoleUi {
    stylePill(act,abBtn,ab,accent);
    modeDesc.setText(masterModeHint(activeMode,eff));
 
-   // Sync v2.30 5 top-journal switches + quiet inline plain-Chinese explanation bar
+   // Sync v2.40 8 top-journal switches + 3-level intensity pill + quiet inline plain-Chinese explanation bar
+   int strLv=UsbExclusive.v240Strength(act);
+   v240StrengthBtn.setText("力度："+UsbExclusive.v240StrengthLabel(strLv));
+   stylePill(act,v240StrengthBtn,!ab && strLv!=UsbExclusive.STRENGTH_STANDARD,accent);
    boolean[] v230On={
     UsbExclusive.veilMode(act),
-    UsbExclusive.stage3dPro(act),
+    UsbExclusive.sootheMode(act),
     UsbExclusive.bweMode(act),
     UsbExclusive.dynRestoreMode(act)>DynamicRestorer.MODE_OFF,
+    UsbExclusive.stage3dPro(act),
+    UsbExclusive.dereverbMode(act),
+    UsbExclusive.subOctaveMode(act),
     UsbExclusive.tapeMode(act)
    };
    int v230Cnt=0;
    StringBuilder onList=new StringBuilder();
-   for(int i=0;i<5;i++){
+   for(int i=0;i<8;i++){
     if(v230On[i]){
      v230Cnt++;
      if(onList.length()>0)onList.append(" + ");
@@ -623,15 +696,15 @@ final class SoundConsoleUi {
     }
     stylePill(act,v230Btns[i],!ab && v230On[i],accent);
    }
-   v230Heading.setText("顶刊声学增强 · 一键直开（已开 "+v230Cnt+"/5 项）");
+   v230Heading.setText("顶刊八核增强（已开 "+v230Cnt+"/8）");
    if(ab){
-    v230TipTv.setText("当前处于「原声 A/B 对比」：全部 5 项已暂时旁路，方便直接盲听对比前后变化。");
+    v230TipTv.setText("当前处于「原声 A/B 对比」：全部 8 核已暂时旁路，方便直接盲听对比前后变化。");
    }else if(!lastV230Tip[0].isEmpty()){
     v230TipTv.setText(lastV230Tip[0]);
    }else if(v230Cnt>0){
-    v230TipTv.setText("已生效："+onList+" · 点上面任意开关可自由组合并查看白话效果说明。");
+    v230TipTv.setText("已生效："+onList+"（"+UsbExclusive.v240StrengthLabel(strLv)+"力度）· 点任意开关自由组合并查看白话说明。");
    }else{
-    v230TipTv.setText("当前 5 项均已关闭（纯原声直通）· 点上面任意开关可单独打开体验，底部实时显示白话说明。");
+    v230TipTv.setText("当前 8 核均已关闭（纯原声直通）· 点上面任意开关可独立体验，右上角可切轻柔/标准/极致力度。");
    }
 
    int curSt=UsbExclusive.stemPreset(act);
@@ -670,6 +743,10 @@ final class SoundConsoleUi {
     int mint=0xff6cd9a8;
     for(int i=0;i<capVals.length;i++)stylePill(act,capBtns[i],capVals[i]==earCap,mint);
     for(int i=0;i<restVals.length;i++)stylePill(act,restBtns[i],restVals[i]==earRest,mint);
+    boolean earSens=UsbExclusive.earCareSensitive(act);
+    earSensBtn.setText(earSens?"敏感 75dBA（已开）":"标准 80dBA");
+    stylePill(act,earSensBtn,earSens,mint);
+    stylePill(act,earRestNowBtn,service!=null && service.earRestBreakActive(),mint);
    }
 
    if(labOpen){

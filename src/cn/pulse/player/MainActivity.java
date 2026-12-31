@@ -188,7 +188,11 @@ public class MainActivity extends Activity {
   LinearLayout.LayoutParams slLp=new LinearLayout.LayoutParams(-1,-2);slLp.topMargin=dp(5);root.addView(sleepRow,slLp);
   studyRow=UiStyle.makeBannerRow(this,0xff7ec8a8,this::studyModeDialog);studyBanner=UiStyle.bannerText(studyRow);studyRow.setVisibility(View.GONE);
   LinearLayout.LayoutParams sdLp=new LinearLayout.LayoutParams(-1,-2);sdLp.topMargin=dp(5);root.addView(studyRow,sdLp);
-  earCareRow=UiStyle.makeBannerRow(this,0xff6cd9a8,()->{if(service!=null)service.dismissEarCareReminder();});earCareBanner=UiStyle.bannerText(earCareRow);earCareRow.setVisibility(View.GONE);
+  earCareRow=UiStyle.makeBannerRow(this,0xff6cd9a8,()->{
+   if(service==null)return;
+   if(service.earRestBreakActive()){service.cancelEarCareRestBreak(false);toast("已结束护耳透气计时，随时可恢复播放");}
+   else{service.startEarCareRestBreak();toast("已暂停播放，开始 5 分钟护耳透气倒计时");}
+  });earCareBanner=UiStyle.bannerText(earCareRow);earCareRow.setVisibility(View.GONE);
   LinearLayout.LayoutParams ecLp=new LinearLayout.LayoutParams(-1,-2);ecLp.topMargin=dp(5);root.addView(earCareRow,ecLp);
   pulse=new PulseView(this);root.addView(pulse,new LinearLayout.LayoutParams(-1,0,1));
   playbackPanel=new LinearLayout(this);playbackPanel.setOrientation(LinearLayout.VERTICAL);root.addView(playbackPanel,new LinearLayout.LayoutParams(-1,-2));
@@ -808,10 +812,11 @@ public class MainActivity extends Activity {
     volumeHud.show("USB 音量  "+UsbExclusive.uacVolumeLabel(curVol)+(hitCap?SleepMode.uacCapTag(this):""));
     return true;
    }
-   if(keyCode==KeyEvent.KEYCODE_VOLUME_UP && SleepMode.isActive(this)){
+   if(keyCode==KeyEvent.KEYCODE_VOLUME_UP){
     android.media.AudioManager am=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
     if(SleepMode.wouldExceedSystemCap(this,am)){
-     volumeHud.show("睡眠音量锁保护中（上限 "+SleepMode.volCapPct(this)+"%）");
+     String capLbl=SleepMode.activeSystemCapLabel(this,am);
+     volumeHud.show((capLbl.isEmpty()?"安全音量上限":capLbl)+" 保护中");
      return true;
     }
    }
@@ -833,7 +838,7 @@ public class MainActivity extends Activity {
    else studyRow.setVisibility(View.GONE);
   }
   if(earCareRow!=null && earCareBanner!=null){
-   if(service!=null && service.earCareRestReminderActive()){earCareRow.setVisibility(View.VISIBLE);setText(earCareBanner,service.earCareRestBannerText());}
+   if(service!=null && service.earCareBannerVisible()){earCareRow.setVisibility(View.VISIBLE);setText(earCareBanner,service.earCareRestBannerText());}
    else earCareRow.setVisibility(View.GONE);
   }
   if(service==null)return;PlayerService.Track t=service.current();
@@ -887,7 +892,7 @@ public class MainActivity extends Activity {
   if(sleepBanner!=null && service.sleepTimerActive())setText(sleepBanner,service.sleepBannerText());
   if(studyBanner!=null && service.studyModeActive())setText(studyBanner,service.studyBannerText());
   if(earCareRow!=null && earCareBanner!=null){
-   if(service.earCareRestReminderActive()){if(earCareRow.getVisibility()!=View.VISIBLE)earCareRow.setVisibility(View.VISIBLE);setText(earCareBanner,service.earCareRestBannerText());}
+   if(service.earCareBannerVisible()){if(earCareRow.getVisibility()!=View.VISIBLE)earCareRow.setVisibility(View.VISIBLE);setText(earCareBanner,service.earCareRestBannerText());}
    else if(earCareRow.getVisibility()!=View.GONE)earCareRow.setVisibility(View.GONE);
   }
   LrcLyrics lrc=service.lyrics();

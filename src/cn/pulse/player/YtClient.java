@@ -7,26 +7,59 @@ import java.util.regex.*;
 import org.json.*;
 
 /**
- * 原生 YouTube 音频搜索与直链解析引擎（Innertube WEB 搜索 + IOS 公开音轨直出）：
- * - 不依赖第三方中转站，直连解析高码率音频流（优先 M4A/AAC，其次 Opus/WebM），直接送入 HiResPlayer 32-bit 浮点管线；
+ * 原生 YouTube 音频搜索与直链解析引擎（Innertube WEB 搜索 + 2026 多客户端防 403 容灾接力）：
+ * - 优先使用免 PO Token、全流不撞 1 MiB 403 墙的 VISIONOS (1.02/1.03/1.01)，自动容灾至 ANDROID/IOS (params=2AMB)；
+ * - 播放中途遇 403 或节点波动时自动轮换下一个健康客户端并尽量锁定相同 itag，避免超长音频 1 分钟断连；
  * - 遇到未开 VPN / 无网络或受限视频时快速失败，交由 PlayerService 自动无感回退到 B站同曲音源。
  */
 public final class YtClient {
+ public static final String VISIONOS_UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+ public static final String ANDROID_UA="com.google.android.youtube/20.10.38 (Linux; U; Android 15; en_US; Pixel 9 Build/AP4A.250205.002) gzip";
  public static final String IOS_UA="com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)";
  private static final String WEB_UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
  private static final Pattern ID_RE=Pattern.compile("^(?:yt:)?([0-9A-Za-z_-]{11})$");
  private static final Pattern URL_ID_RE=Pattern.compile("(?:youtu\\.be/|youtube\\.com/(?:watch\\?(?:[^#\\s]*&)?v=|shorts/|embed/|live/))([0-9A-Za-z_-]{11})");
+ private static final Pattern ITAG_RE=Pattern.compile("(?:[?&])itag=(\\d+)");
+ private static final String CPN_CHARS="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+ private static final long CLIENT_COOLDOWN_MS=10L*60_000L;
+
+ static final class ClientProfile {
+  final String name,version,clientId,ua,deviceMake,deviceModel,osName,osVersion,params;
+  final int androidSdk;
+  ClientProfile(String name,String version,String clientId,String ua,String deviceMake,String deviceModel,String osName,String osVersion,int androidSdk,String params){
+   this.name=name;this.version=version;this.clientId=clientId;this.ua=ua;
+   this.deviceMake=deviceMake;this.deviceModel=deviceModel;this.osName=osName;this.osVersion=osVersion;
+   this.androidSdk=androidSdk;this.params=params==null?"":params;
+  }
+ }
+
+ static final ClientProfile[] PLAYBACK_CLIENTS={
+  new ClientProfile("VISIONOS","1.02","101",VISIONOS_UA,"Apple","RealityDevice17,1","visionOS","26.5.23O471",0,""),
+  new ClientProfile("VISIONOS","1.03","101",VISIONOS_UA,"Apple","RealityDevice17,1","visionOS","26.5.23O471",0,""),
+  new ClientProfile("VISIONOS","1.01","101",VISIONOS_UA,"Apple","RealityDevice17,1","visionOS","26.5.23O471",0,""),
+  new ClientProfile("ANDROID","20.10.38","3",ANDROID_UA,"Google","Pixel 9","Android","15",35,"2AMB"),
+  new ClientProfile("IOS","20.10.4","5",IOS_UA,"Apple","iPhone16,2","iPhone","18.3.1.22D72",0,"2AMB")
+ };
+
+ private static final Object CLIENT_LOCK=new Object();
+ private static int activeClientIdx=0;
+ private static final long[] clientCooldownUntil=new long[PLAYBACK_CLIENTS.length];
 
  private YtClient(){}
 
  public static final class Result {
   public final String videoId,title,author,media,mime;
-  public final int expectedMs,bitrateKbps;
+  public final int expectedMs,bitrateKbps,itag,clientIndex;
   public final Map<String,String> headers;
-  Result(String id,String t,String a,String m,String mi,int ms){this(id,t,a,m,mi,ms,0);}
-  Result(String id,String t,String a,String m,String mi,int ms,int kbps){
-   this.videoId=id;this.title=t;this.author=a;this.media=m;this.mime=mi;this.expectedMs=ms;this.bitrateKbps=Math.max(0,kbps);
-   Map<String,String> h=new HashMap<>();h.put("User-Agent",IOS_UA);this.headers=h;
+  Result(String id,String t,String a,String m,String mi,int ms){this(id,t,a,m,mi,ms,0,0,0,VISIONOS_UA);}
+  Result(String id,String t,String a,String m,String mi,int ms,int kbps){this(id,t,a,m,mi,ms,kbps,0,0,VISIONOS_UA);}
+  Result(String id,String t,String a,String m,String mi,int ms,int kbps,int itag,int clientIndex,String ua){
+   this.videoId=id;this.title=t;this.author=a;this.media=m;this.mime=mi;
+   this.expectedMs=ms;this.bitrateKbps=Math.max(0,kbps);this.itag=Math.max(0,itag);this.clientIndex=clientIndex;
+   Map<String,String> h=new HashMap<>();
+   h.put("User-Agent",(ua==null || ua.isEmpty())?VISIONOS_UA:ua);
+   h.put("Accept","*/*");
+   this.headers=Collections.unmodifiableMap(h);
   }
  }
 
@@ -38,6 +71,77 @@ public final class YtClient {
   Matcher url=URL_ID_RE.matcher(s);
   if(url.find())return url.group(1);
   return null;
+ }
+
+ public static int extractItagParam(String url){
+  if(url==null || url.isEmpty())return 0;
+  Matcher m=ITAG_RE.matcher(url);
+  if(m.find()){try{return Integer.parseInt(m.group(1));}catch(NumberFormatException ignored){}}
+  return 0;
+ }
+
+ /** Marks the currently preferred Innertube playback client degraded (e.g. after a mid-stream HTTP 403) and advances to the next healthy client. */
+ public static int markActiveClientDegraded(){
+  synchronized(CLIENT_LOCK){
+   int prev=activeClientIdx;
+   clientCooldownUntil[prev]=System.currentTimeMillis()+CLIENT_COOLDOWN_MS;
+   activeClientIdx=(prev+1)%PLAYBACK_CLIENTS.length;
+   return activeClientIdx;
+  }
+ }
+
+ static void resetClientHealthForTest(){
+  synchronized(CLIENT_LOCK){
+   activeClientIdx=0;
+   Arrays.fill(clientCooldownUntil,0L);
+  }
+ }
+
+ static int[] clientAttemptOrder(boolean rotateCurrent){
+  int n=PLAYBACK_CLIENTS.length;
+  long now=System.currentTimeMillis();
+  int start;
+  synchronized(CLIENT_LOCK){
+   if(rotateCurrent){
+    clientCooldownUntil[activeClientIdx]=now+CLIENT_COOLDOWN_MS;
+    activeClientIdx=(activeClientIdx+1)%n;
+   }
+   start=activeClientIdx;
+  }
+  int[] order=new int[n];
+  int pos=0;
+  // First pass: non-cooled-down clients starting from activeClientIdx
+  for(int i=0;i<n;i++){
+   int idx=(start+i)%n;
+   if(clientCooldownUntil[idx]<=now)order[pos++]=idx;
+  }
+  // Second pass: cooled-down clients as last resort
+  for(int i=0;i<n;i++){
+   int idx=(start+i)%n;
+   if(clientCooldownUntil[idx]>now)order[pos++]=idx;
+  }
+  return order;
+ }
+
+ private static String generateCpn(){
+  java.util.Random r=new java.util.Random();
+  char[] buf=new char[16];
+  for(int i=0;i<buf.length;i++)buf[i]=CPN_CHARS.charAt(r.nextInt(CPN_CHARS.length()));
+  return new String(buf);
+ }
+
+ static JSONObject buildPlayerRequestBody(String vid,ClientProfile cp,String cpn)throws JSONException{
+  JSONObject client=new JSONObject()
+   .put("clientName",cp.name).put("clientVersion",cp.version)
+   .put("deviceMake",cp.deviceMake).put("deviceModel",cp.deviceModel)
+   .put("osName",cp.osName).put("osVersion",cp.osVersion)
+   .put("hl","zh-CN").put("gl","US");
+  if(cp.androidSdk>0)client.put("androidSdkVersion",cp.androidSdk);
+  JSONObject body=new JSONObject()
+   .put("context",new JSONObject().put("client",client))
+   .put("videoId",vid).put("cpn",cpn).put("contentCheckOk",true).put("racyCheckOk",true);
+  if(!cp.params.isEmpty())body.put("params",cp.params);
+  return body;
  }
 
  public static final class SearchPage {
@@ -62,7 +166,7 @@ public final class YtClient {
    if(q.isEmpty())return new SearchPage(new ArrayList<>(),"");
    body.put("query",q);
   }
-  String raw=postJson("https://www.youtube.com/youtubei/v1/search?prettyPrint=false",body.toString(),WEB_UA,timeoutMs,timeoutMs+2500);
+  String raw=postJson("https://www.youtube.com/youtubei/v1/search?prettyPrint=false",body.toString(),WEB_UA,null,timeoutMs,timeoutMs+2500);
   return parseSearchPageJson(raw,limit);
  }
 
@@ -143,21 +247,40 @@ public final class YtClient {
  }
 
  public static Result open(String idOrUrl)throws Exception{
+  return open(idOrUrl,0,false);
+ }
+
+ public static Result open(String idOrUrl,int preferItag,boolean rotateFromFailed)throws Exception{
   String vid=extractVideoId(idOrUrl);
   if(vid==null)throw new IOException("无效的 YouTube 视频编号");
-  JSONObject client=new JSONObject()
-   .put("clientName","IOS").put("clientVersion","20.10.4")
-   .put("deviceMake","Apple").put("deviceModel","iPhone16,2")
-   .put("osName","iPhone").put("osVersion","18.3.1.22D72")
-   .put("hl","zh-CN").put("gl","US");
-  JSONObject body=new JSONObject()
-   .put("context",new JSONObject().put("client",client))
-   .put("videoId",vid).put("contentCheckOk",true).put("racyCheckOk",true);
-  String raw=postJson("https://www.youtube.com/youtubei/v1/player?prettyPrint=false",body.toString(),IOS_UA,4800,7000);
-  return parsePlayerJson(vid,raw);
+  int[] order=clientAttemptOrder(rotateFromFailed);
+  Exception lastErr=null;
+  for(int idx:order){
+   ClientProfile cp=PLAYBACK_CLIENTS[idx];
+   try{
+    String cpn=generateCpn();
+    JSONObject body=buildPlayerRequestBody(vid,cp,cpn);
+    Map<String,String> extra=new HashMap<>();
+    extra.put("X-YouTube-Client-Name",cp.clientId);
+    extra.put("X-YouTube-Client-Version",cp.version);
+    extra.put("Origin","https://www.youtube.com");
+    String raw=postJson("https://www.youtube.com/youtubei/v1/player?prettyPrint=false",body.toString(),cp.ua,extra,4800,7200);
+    Result r=parsePlayerJson(vid,raw,preferItag,idx,cp.ua,cpn);
+    synchronized(CLIENT_LOCK){activeClientIdx=idx;clientCooldownUntil[idx]=0L;}
+    return r;
+   }catch(Exception e){
+    lastErr=e;
+    if(e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException)throw e;
+   }
+  }
+  throw lastErr!=null?lastErr:new IOException("YouTube 音频流暂不可用");
  }
 
  static Result parsePlayerJson(String vid,String raw)throws Exception{
+  return parsePlayerJson(vid,raw,0,0,VISIONOS_UA,"");
+ }
+
+ static Result parsePlayerJson(String vid,String raw,int preferItag,int clientIndex,String ua,String cpn)throws Exception{
   JSONObject root=new JSONObject(raw);
   JSONObject ps=root.optJSONObject("playabilityStatus");
   String status=ps==null?"":ps.optString("status","");
@@ -172,19 +295,24 @@ public final class YtClient {
   if(vd!=null)try{durMs=Math.max(0,Integer.parseInt(vd.optString("lengthSeconds","0"))*1000);}catch(NumberFormatException ignored){}
   JSONObject sd=root.optJSONObject("streamingData");
   JSONArray fmts=sd==null?null:sd.optJSONArray("adaptiveFormats");
-  JSONObject best=pickBestAudio(fmts);
+  JSONObject best=pickBestAudio(fmts,preferItag);
   if(best==null)throw new IOException("该 YouTube 视频未提供公开直出音轨");
   String url=best.optString("url","");
+  if(cpn!=null && !cpn.isEmpty() && !url.contains("cpn=")){
+   url+=(url.indexOf('?')>=0?"&cpn=":"?cpn=")+cpn;
+  }
   String rawMime=best.optString("mimeType","audio/mp4");
   String mime=rawMime.contains(";")?rawMime.substring(0,rawMime.indexOf(';')).trim():rawMime.trim();
   int kbps=(best.optInt("bitrate",0)+500)/1000;
-  return new Result(vid,title,author,url,mime,durMs,kbps);
+  int itag=best.optInt("itag",0);
+  return new Result(vid,title,author,url,mime,durMs,kbps,itag,clientIndex,ua);
  }
 
- /** Picks best direct audio stream: >=220k AAC (e.g. 256k) > 48kHz full-20kHz flagship Opus (itag 251 / >=96k VBR) > >=100k M4A/AAC. */
- static JSONObject pickBestAudio(JSONArray formats){
+ /** Picks best direct audio stream: pinned preferItag (for seamless refresh) > >=220k AAC > 48kHz Opus (itag 251 / >=96k VBR) > >=100k M4A/AAC. */
+ static JSONObject pickBestAudio(JSONArray formats){return pickBestAudio(formats,0);}
+ static JSONObject pickBestAudio(JSONArray formats,int preferItag){
   if(formats==null)return null;
-  JSONObject bestOpus=null,bestMp4=null,bestAny=null;
+  JSONObject bestOpus=null,bestMp4=null,bestAny=null,pinned=null;
   int opusBr=-1,mp4Br=-1,anyBr=-1;
   boolean hasOpus251=false;
   for(int i=0;i<formats.length();i++){
@@ -194,6 +322,7 @@ public final class YtClient {
    String url=f.optString("url","");
    if(!mime.startsWith("audio/") || !url.startsWith("https://"))continue;
    int br=f.optInt("bitrate",0),itag=f.optInt("itag",0);
+   if(preferItag>0 && itag==preferItag && pinned==null)pinned=f;
    if(br>anyBr){anyBr=br;bestAny=f;}
    if(f.optBoolean("isDrc",false))continue;
    if(mime.startsWith("audio/webm") && mime.toLowerCase(Locale.ROOT).contains("opus")){
@@ -205,6 +334,7 @@ public final class YtClient {
    }
    if(mime.startsWith("audio/mp4") && br>mp4Br){mp4Br=br;bestMp4=f;}
   }
+  if(pinned!=null)return pinned;
   if(bestMp4!=null && mp4Br>=220000)return bestMp4;
   if(bestOpus!=null && (hasOpus251 || opusBr>=96000))return bestOpus;
   if(bestMp4!=null && mp4Br>=100000)return bestMp4;
@@ -255,7 +385,7 @@ public final class YtClient {
   return bestScore>-200?best:candidates.get(0);
  }
 
- private static String postJson(String endpoint,String jsonBody,String ua,int connectMs,int readMs)throws IOException{
+ private static String postJson(String endpoint,String jsonBody,String ua,Map<String,String> extraHeaders,int connectMs,int readMs)throws IOException{
   HttpURLConnection c=null;
   try{
    byte[] data=jsonBody.getBytes(StandardCharsets.UTF_8);
@@ -265,6 +395,11 @@ public final class YtClient {
    c.setRequestProperty("Content-Type","application/json; charset=UTF-8");
    c.setRequestProperty("User-Agent",ua);
    c.setRequestProperty("Accept","application/json");
+   if(extraHeaders!=null){
+    for(Map.Entry<String,String> e:extraHeaders.entrySet()){
+     if(e.getKey()!=null && e.getValue()!=null)c.setRequestProperty(e.getKey(),e.getValue());
+    }
+   }
    try(OutputStream os=c.getOutputStream()){os.write(data);}
    int code=c.getResponseCode();
    if(code<200 || code>=300)throw new IOException("YouTube HTTP "+code);

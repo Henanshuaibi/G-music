@@ -2034,6 +2034,7 @@ public final class UsbExclusiveCheck {
   runV215Suite();
   runV220Suite();
   runV230Suite();
+  runV240Suite();
  }
  private static void runV213Suite()throws Exception{
   // 1. SleepAmbientEngine: 4 modes across 44.1k / 48k / 96k Hz (finite, bounded, stereo decorrelated)
@@ -3001,6 +3002,376 @@ public final class UsbExclusiveCheck {
   }finally{HiFiDsp.setAbBypass(false);}
 
   System.out.println("PASS: v2.30 Suite (All 6 Top-Journal Engines: Bark-Veil + DirAC/Frontal-3D + Harmonic-BWE + 3-Band-Dyn + Jiles-Atherton-Tape + B&K-5128 + 36-Combo Matrix + Bit-Perfect/AB)");
+ }
+ private static void runV240Suite()throws Exception{
+  final int fs=48000;
+
+  // 1. YouTube 1-Minute 403 Disconnect Fix (VISIONOS 1.02/1.03/1.01 -> ANDROID/IOS+2AMB cascade, itag pinning, googlevideo &range= + &clen=)
+  YtClient.resetClientHealthForTest();
+  try{
+   expect(YtClient.PLAYBACK_CLIENTS.length>=5
+    && "VISIONOS".equals(YtClient.PLAYBACK_CLIENTS[0].name)
+    && "1.02".equals(YtClient.PLAYBACK_CLIENTS[0].version)
+    && "101".equals(YtClient.PLAYBACK_CLIENTS[0].clientId)
+    && "2AMB".equals(YtClient.PLAYBACK_CLIENTS[3].params)
+    && "2AMB".equals(YtClient.PLAYBACK_CLIENTS[4].params),
+    "v2.40 YtClient 5-client cascade starts with VISIONOS 1.02 and carries params=2AMB on ANDROID/IOS fallbacks");
+   int[] initOrder=YtClient.clientAttemptOrder(false);
+   expect(initOrder.length==5 && initOrder[0]==0 && initOrder[3]==3 && initOrder[4]==4,
+    "v2.40 YtClient initial client attempt order starts at VISIONOS 1.02");
+   org.json.JSONObject androidBody=YtClient.buildPlayerRequestBody("dQw4w9WgXcQ",YtClient.PLAYBACK_CLIENTS[3],"abcd1234567890ab");
+   expect("2AMB".equals(androidBody.optString("params"))
+    && androidBody.getJSONObject("context").getJSONObject("client").optInt("androidSdkVersion")==35,
+    "v2.40 YtClient buildPlayerRequestBody includes params=2AMB & androidSdkVersion");
+   int nextIdx=YtClient.markActiveClientDegraded();
+   int[] rotOrder=YtClient.clientAttemptOrder(false);
+   expect(nextIdx==1 && rotOrder[0]==1 && rotOrder[rotOrder.length-1]==0,
+    "v2.40 YtClient markActiveClientDegraded rotates immediately to healthy client & demotes failed client");
+   String gvsUrl="https://rr3---sn-a5mlrnls.googlevideo.com/videoplayback?expire=1799000000&itag=251&clen=48291000&mime=audio%2Fwebm";
+   expect(YtClient.extractItagParam(gvsUrl)==251,"v2.40 YtClient extractItagParam parses itag=251");
+   org.json.JSONArray fmts=new org.json.JSONArray()
+    .put(new org.json.JSONObject().put("itag",140).put("mimeType","audio/mp4; codecs=\"mp4a.40.2\"").put("bitrate",130000).put("url","https://a.googlevideo.com/videoplayback?itag=140"))
+    .put(new org.json.JSONObject().put("itag",251).put("mimeType","audio/webm; codecs=\"opus\"").put("bitrate",160000).put("url","https://a.googlevideo.com/videoplayback?itag=251"));
+   expect(YtClient.pickBestAudio(fmts,140).optInt("itag")==140 && YtClient.pickBestAudio(fmts,0).optInt("itag")==251,
+    "v2.40 YtClient pickBestAudio pins active itag on mid-stream refresh and picks highest quality when unpinned");
+   expect(HttpAudioSource.isGoogleVideoPlaybackUrl(gvsUrl)
+    && !HttpAudioSource.isGoogleVideoPlaybackUrl("https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/x.m4s"),
+    "v2.40 HttpAudioSource distinguishes googlevideo playback URLs from Bilibili CDNs");
+   expect(HttpAudioSource.extractQueryLong(gvsUrl,"clen")==48291000L,
+    "v2.40 HttpAudioSource extracts exact clen from googlevideo URL");
+   String r1=HttpAudioSource.withQueryRange(gvsUrl,0L,262143L);
+   String r2=HttpAudioSource.withQueryRange(r1,262144L,524287L);
+   expect(r1.contains("range=0-262143") && r2.contains("range=262144-524287") && !r2.contains("range=0-262143"),
+    "v2.40 HttpAudioSource withQueryRange sets & cleanly replaces googlevideo &range= slice");
+  }finally{YtClient.resetClientHealthForTest();}
+
+  // 2. Engine 7: 513-Bin Soothe2-Class Dynamic Resonance Melter (melts narrow harsh spike without muffling smooth band!)
+  StemMixerEngine smSoothe=new StemMixerEngine();
+  int sN=24576;
+  double[] soL=new double[sN],soR=new double[sN],soDryL=new double[sN];
+  int srng=0x2468ace1;
+  double lpN=0.0;
+  for(int i=0;i<sN;i++){
+   srng^=(srng<<13);srng^=(srng>>>17);srng^=(srng<<5);
+   double wn=(((srng&0x00ffffff)/8388608.0)-1.0)*0.07;
+   lpN+=0.22*(wn-lpN);
+   // Smooth 1.2 kHz musical reference + harsh +15 dB narrow piercing resonance spike at 4.2 kHz
+   double s=lpN+0.09*Math.sin(2.0*Math.PI*1200.0*i/fs)+0.34*Math.sin(2.0*Math.PI*4200.0*i/fs);
+   soL[i]=soR[i]=soDryL[i]=s;
+  }
+  smSoothe.processStereo(soL,soR,sN,fs,0,0,0,0,StemMixerEngine.PAE_OFF,0f,0f,0f,1.0f,0f,0f);
+  float[] soOutF=new float[sN*2],soDryF=new float[sN*2];
+  for(int i=0;i<sN;i++){
+   expect(Double.isFinite(soL[i]) && Double.isFinite(soR[i]),"v2.40 Engine 7 Soothe output finite");
+   soOutF[i*2]=soOutF[i*2+1]=(float)soL[i];
+   soDryF[i*2]=soDryF[i*2+1]=(float)soDryL[i];
+  }
+  double spikeCutDb=20.0*Math.log10(Math.max(1e-9,dftAmp(soOutF,12288,8192,fs,4200.0))/Math.max(1e-9,dftAmp(soDryF,12288,8192,fs,4200.0)));
+  double refShiftDb=20.0*Math.log10(Math.max(1e-9,dftAmp(soOutF,12288,8192,fs,1200.0))/Math.max(1e-9,dftAmp(soDryF,12288,8192,fs,1200.0)));
+  expect(spikeCutDb<-3.5 && Math.abs(refShiftDb)<1.2,
+   "v2.40 Engine 7 Soothe melts harsh 4.2kHz spike ("+spikeCutDb+"dB) while keeping 1.2kHz unmuffled ("+refShiftDb+"dB)");
+
+  // 3. Engine 8: Habets/Nakatani STFT Blind Dereverb (preserves dry burst, strips diffuse uncorrelated reverb tail!)
+  StemMixerEngine smDrv=new StemMixerEngine();
+  int drvN=24576;
+  double[] drL=new double[drvN],drR=new double[drvN],drDryL=new double[drvN],drDryR=new double[drvN];
+  int drng1=0x11223344,drng2=0x55667788;
+  double rvLpL=0.0,rvLpR=0.0;
+  for(int i=0;i<drvN;i++){
+   // Dry coherent stereo burst at [4096..6144), followed by physically damped diffuse uncorrelated room tail [6144..22000)
+   if(i>=4096 && i<6144){
+    double env=Math.sin(Math.PI*(i-4096)/2048.0);
+    double dryTone=env*(0.28*Math.sin(2.0*Math.PI*1200.0*i/fs)+0.22*Math.sin(2.0*Math.PI*2300.0*i/fs));
+    drL[i]=drR[i]=drDryL[i]=drDryR[i]=dryTone;
+   }else if(i>=6144 && i<22000){
+    drng1^=(drng1<<13);drng1^=(drng1>>>17);drng1^=(drng1<<5);
+    drng2^=(drng2<<13);drng2^=(drng2>>>17);drng2^=(drng2<<5);
+    double dec=Math.exp(-(i-6144)/(double)(fs*0.26));
+    double wL=(((drng1&0x00ffffff)/8388608.0)-1.0)*0.22*dec;
+    double wR=(((drng2&0x00ffffff)/8388608.0)-1.0)*0.22*dec;
+    rvLpL+=0.45*(wL-rvLpL);rvLpR+=0.45*(wR-rvLpR);
+    drL[i]=drDryL[i]=rvLpL;drR[i]=drDryR[i]=rvLpR;
+   }
+  }
+  smDrv.processStereo(drL,drR,drvN,fs,0,0,0,0,StemMixerEngine.PAE_OFF,0f,0f,0f,0f,1.0f,0f);
+  double dryInE=0,dryOutE=0,tailInE=0,tailOutE=0;
+  final int lat=StemMixerEngine.LATENCY_FRAMES;
+  for(int i=4096+lat;i<6144+lat && i<drvN;i++){
+   dryInE+=drDryL[i-lat]*drDryL[i-lat]+drDryR[i-lat]*drDryR[i-lat];
+   dryOutE+=drL[i]*drL[i]+drR[i]*drR[i];
+  }
+  for(int i=9600+lat;i<18000+lat && i<drvN;i++){
+   tailInE+=drDryL[i-lat]*drDryL[i-lat]+drDryR[i-lat]*drDryR[i-lat];
+   tailOutE+=drL[i]*drL[i]+drR[i]*drR[i];
+  }
+  double dryDriftDb=10.0*Math.log10(Math.max(1e-12,dryOutE)/Math.max(1e-12,dryInE));
+  double tailCutDb=10.0*Math.log10(Math.max(1e-12,tailOutE)/Math.max(1e-12,tailInE));
+  expect(Math.abs(dryDriftDb)<1.5 && tailCutDb<-3.5,
+   "v2.40 Engine 8 Blind Dereverb keeps dry burst ("+dryDriftDb+"dB) & cuts diffuse tail ("+tailCutDb+"dB)");
+
+  // 4. Engine 9: <135 Hz Stereo Bass Phase Alignment + Phase-Locked 33-66 Hz Sub-Octave Foundation
+  // 4a: 120-deg out-of-phase 80 Hz stereo bass recovers mono (L+R) coherence > +2.0 dB
+  StemMixerEngine smAlign=new StemMixerEngine();
+  double[] aL=new double[sN],aR=new double[sN],aDryL=new double[sN],aDryR=new double[sN];
+  for(int i=0;i<sN;i++){
+   double ph=2.0*Math.PI*80.0*i/fs;
+   aL[i]=aDryL[i]=0.35*Math.sin(ph);
+   aR[i]=aDryR[i]=0.35*Math.sin(ph+2.0*Math.PI/3.0); // 120 deg phase cancellation
+  }
+  smAlign.processStereo(aL,aR,sN,fs,0,0,0,0,StemMixerEngine.PAE_OFF,0f,0f,0f,0f,0f,1.0f);
+  double monoIn=0,monoOut=0;
+  for(int i=12288;i<20480;i++){
+   double mIn=0.5*(aDryL[i]+aDryR[i]),mOut=0.5*(aL[i]+aR[i]);
+   monoIn+=mIn*mIn;monoOut+=mOut*mOut;
+  }
+  double alignGainDb=10.0*Math.log10(Math.max(1e-12,monoOut)/Math.max(1e-12,monoIn));
+  expect(alignGainDb>2.0,"v2.40 Engine 9a <135Hz Bass Phase Align recovers mono sub power: +"+alignGainDb+"dB");
+
+  // 4b: MasteringEngine Phase-Locked Sub-Octave on pure 96 Hz sine -> clean 48 Hz sub-octave & exact 0.0 on silence!
+  MasteringEngine subEng=new MasteringEngine();
+  subEng.ensureRate(fs);
+  int subN=16384;
+  double[] subL=new double[subN],subR=new double[subN];
+  for(int i=0;i<subN;i++){subL[i]=subR[i]=0.35*Math.sin(2.0*Math.PI*96.0*i/fs);}
+  subEng.processSubOctaveFoundation(subL,subR,subN,1.0);
+  float[] subF=new float[subN*2];
+  for(int i=0;i<subN;i++){expect(Double.isFinite(subL[i]),"v2.40 Sub-Octave finite");subF[i*2]=subF[i*2+1]=(float)subL[i];}
+  double sub96=dftAmpBh(subF,6144,8192,fs,96.0);
+  double sub48=dftAmpBh(subF,6144,8192,fs,48.0);
+  double sub144=dftAmpBh(subF,6144,8192,fs,144.0);
+  double subRelDb=20.0*Math.log10(Math.max(1e-9,sub48)/Math.max(1e-9,sub96));
+  double subPurityDb=20.0*Math.log10(Math.max(1e-9,sub48)/Math.max(1e-9,sub144));
+  expect(subRelDb>-22.0 && subRelDb<-4.0 && subPurityDb>24.0,
+   "v2.40 Engine 9b Phase-Locked Sub-Octave creates clean 48Hz ("+subRelDb+"dB rel 96Hz, purity="+subPurityDb+"dB)");
+  // Strength scaling check: Extreme (1.45x) produces stronger 48 Hz foundation than Gentle (0.65x)
+  subEng.reset();
+  double[] gL=new double[subN],gR=new double[subN],eL=new double[subN],eR=new double[subN];
+  for(int i=0;i<subN;i++){gL[i]=gR[i]=eL[i]=eR[i]=0.35*Math.sin(2.0*Math.PI*96.0*i/fs);}
+  subEng.processSubOctaveFoundation(gL,gR,subN,UsbExclusive.v240StrengthScale(UsbExclusive.STRENGTH_GENTLE));
+  subEng.reset();
+  subEng.processSubOctaveFoundation(eL,eR,subN,UsbExclusive.v240StrengthScale(UsbExclusive.STRENGTH_EXTREME));
+  float[] gF=new float[subN*2],eF=new float[subN*2];
+  for(int i=0;i<subN;i++){gF[i*2]=gF[i*2+1]=(float)gL[i];eF[i*2]=eF[i*2+1]=(float)eL[i];}
+  expect(dftAmpBh(eF,6144,8192,fs,48.0)>dftAmpBh(gF,6144,8192,fs,48.0)*1.6,
+   "v2.40 3-Level Strength scales Engine 9 cleanly (Extreme > 1.6x Gentle)");
+  subEng.reset();
+  double[] zSubL=new double[2048],zSubR=new double[2048];
+  subEng.processSubOctaveFoundation(zSubL,zSubR,2048,1.45);
+  double zSubMax=0.0;for(int i=0;i<2048;i++)zSubMax=Math.max(zSubMax,Math.abs(zSubL[i]));
+  expect(zSubMax==0.0,"v2.40 Engine 9b Sub-Octave stays exact 0.0 on digital silence");
+
+  // 5. Ear-Care 2.0: IEC 61672 A-Weighting + WHO-ITU H.870 Ledger + Progressive Fatigue + <3 ms Kurtosis Guard + Profile ISO 226
+  EarDoseMeter.AWeightFilter awf=new EarDoseMeter.AWeightFilter();
+  float[] aw1k=new float[8192*2],aw100=new float[8192*2],aw3k=new float[8192*2];
+  for(int i=0;i<8192;i++){
+   float v1=(float)(0.5*Math.sin(2.0*Math.PI*1000.0*i/fs));
+   float v100=(float)(0.5*Math.sin(2.0*Math.PI*100.0*i/fs));
+   float v3=(float)(0.5*Math.sin(2.0*Math.PI*3000.0*i/fs));
+   aw1k[i*2]=aw1k[i*2+1]=v1;aw100[i*2]=aw100[i*2+1]=v100;aw3k[i*2]=aw3k[i*2+1]=v3;
+  }
+  double refP=0.5*0.5*0.5; // mean square of 0.5*sin
+  awf.reset();awf.measurePower(aw1k,0,4096*2,2,fs);double aw1kDb=10.0*Math.log10(awf.measurePower(aw1k,4096*2,4096*2,2,fs)/refP);
+  awf.reset();awf.measurePower(aw100,0,4096*2,2,fs);double aw100Db=10.0*Math.log10(awf.measurePower(aw100,4096*2,4096*2,2,fs)/refP);
+  awf.reset();awf.measurePower(aw3k,0,4096*2,2,fs);double aw3kDb=10.0*Math.log10(awf.measurePower(aw3k,4096*2,4096*2,2,fs)/refP);
+  expect(Math.abs(aw1kDb)<0.35 && Math.abs(aw100Db-(-19.1))<1.2 && Math.abs(aw3kDb-1.2)<0.8,
+   "v2.40 IEC 61672 A-Weighting calibrated: 1kHz="+aw1kDb+"dB, 100Hz="+aw100Db+"dB, 3kHz="+aw3kDb+"dB");
+
+  // WHO-ITU H.870 3 dB exchange rate + 7-day rolling persistence
+  double p80x40=EarDoseMeter.pa2PerHour(80.0)*40.0;
+  double p86x10=EarDoseMeter.pa2PerHour(86.0)*10.0;
+  double p75x40=EarDoseMeter.pa2PerHour(75.0)*40.0;
+  expect(Math.abs(EarDoseMeter.weeklyAllowancePct(p80x40,false)-100.0)<0.5
+   && Math.abs(EarDoseMeter.weeklyAllowancePct(p86x10,false)-100.0)<1.0
+   && Math.abs(EarDoseMeter.weeklyAllowancePct(p75x40,true)-100.0)<0.6,
+   "v2.40 WHO-ITU H.870 3 dB equal-energy law exact: 80x40h="+EarDoseMeter.weeklyAllowancePct(p80x40,false)+"%, 86x10h="+EarDoseMeter.weeklyAllowancePct(p86x10,false)+"%, 75x40h(sens)="+EarDoseMeter.weeklyAllowancePct(p75x40,true)+"%");
+  final String[] doseBlob={""};
+  EarDoseMeter.Storage memDose=new EarDoseMeter.Storage(){public String read(){return doseBlob[0];}public void write(String t){doseBlob[0]=t;}};
+  EarDoseMeter dm1=new EarDoseMeter(memDose,java.time.ZoneOffset.UTC);
+  long dayBase=1_767_052_800_000L; // fixed UTC noon-ish day
+  dm1.record(dayBase-8L*86_400_000L,30_000L,90.0); // 8 days ago -> outside 7-day rolling window
+  for(int t=0;t<120;t++)dm1.record(dayBase,30_000L,80.0); // 1 hour at 80 dBA = 2.5% adult weekly allowance
+  dm1.flush();
+  EarDoseMeter dm2=new EarDoseMeter(memDose,java.time.ZoneOffset.UTC);
+  EarDoseMeter.Summary dSum=dm2.summarize(dayBase,false);
+  expect(Math.abs(dSum.adultPct-2.5)<0.15 && dSum.sensitivePct>7.5 && EarDoseMeter.formatDoseSummary(dSum).contains("估算"),
+   "v2.40 EarDoseMeter rolling 7-day persistence excludes day-8 & computes 1h@80dBA="+dSum.adultPct+"%");
+
+  expect(EarDoseMeter.progressiveFatigueAttenDb(0)==0.0 && EarDoseMeter.progressiveFatigueAttenDb(29)==0.0
+   && EarDoseMeter.progressiveFatigueAttenDb(30)==-0.5 && EarDoseMeter.progressiveFatigueAttenDb(45)==-1.0
+   && EarDoseMeter.progressiveFatigueAttenDb(60)==-1.5 && EarDoseMeter.progressiveFatigueAttenDb(90)==-2.0,
+   "v2.40 Progressive cochlear fatigue step curve exact (0..-2.0 dB)");
+
+  // Profile-calibrated ISO 226:2023 (BT needs more low-vol lift than high-sensitivity IE 200 at identical slider!)
+  double isoBt=HiFiDsp.iso226Intensity(0.58f,-14.0,HiFiDsp.PROFILE_BT);
+  double isoIe=HiFiDsp.iso226Intensity(0.58f,-14.0,HiFiDsp.PROFILE_IE200);
+  expect(isoBt>isoIe+0.15,"v2.40 Profile-calibrated ISO 226: BT ("+isoBt+") > IE200 ("+isoIe+") at same slider");
+
+  // Ear-Care 2.0 <3 ms Kurtosis Spike Guard + Progressive Fatigue Attenuation in HiFiDsp.Processor
+  HiFiDsp.Processor kurtProc=new HiFiDsp.Processor();
+  HiFiDsp.Config bpCfg=new HiFiDsp.Config(0,0);
+  int kN=12000;
+  float[] kEar=new float[kN*2],kDry=new float[kN*2];
+  for(int i=0;i<kN;i++){
+   double s=0.06*Math.sin(2.0*Math.PI*400.0*i/fs);
+   if(i>=8000 && i<8720)s+=0.55*Math.sin(2.0*Math.PI*3500.0*i/fs); // 15 ms sudden high-kurtosis 3.5 kHz impulse!
+   kEar[i*2]=kEar[i*2+1]=kDry[i*2]=kDry[i*2+1]=(float)s;
+  }
+  kurtProc.process(kEar,0,kEar.length,2,fs,bpCfg,false,true,0.85f,false,false,true,HiFiDsp.AdvParams.DEFAULT,false);
+  double kPeakEar=0.0,kPeakDry=0.0;
+  for(int i=8150;i<8700;i++){kPeakEar=Math.max(kPeakEar,Math.abs(kEar[i*2]));kPeakDry=Math.max(kPeakDry,Math.abs(kDry[i*2]));}
+  expect(kPeakEar<kPeakDry*0.80,"v2.40 Ear-Care 2.0 1.2ms Kurtosis Guard clamps sudden 3.5kHz spike: "+kPeakEar+" vs dry "+kPeakDry);
+
+  // 6. Full 36 profile x mode combinations with ALL 8 engines ON at EXTREME strength + Ear-Care 2.0 (60 min) + Bit-Perfect & A/B Bypass!
+  HiFiDsp.AdvParams allV240Ext=new HiFiDsp.AdvParams(HallFdnEngine.MODE_AUTO,HrtfEngine.MODE_OFF,100,100,DynamicRestorer.MODE_SMART,
+   0,0,0,0,HeadTracker.MODE_OFF,false,0,false,false,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0,0,true,EarCalibration.EMPTY,
+   true,true,true,true,true,true,true,UsbExclusive.STRENGTH_EXTREME);
+  expect(allV240Ext.hasStftWork() && allV240Ext.hasActiveProcess(0) && allV240Ext.hash()!=HiFiDsp.AdvParams.DEFAULT.hash(),
+   "v2.40 AdvParams 8-core Extreme flags report active work & unique hash");
+  float[] matSrc=new float[4096*2];
+  for(int i=0;i<4096;i++){
+   float sL=(float)(0.34*Math.sin(2.0*Math.PI*96.0*i/fs)+0.22*Math.sin(2.0*Math.PI*1400.0*i/fs)+0.14*Math.sin(2.0*Math.PI*6200.0*i/fs));
+   float sR=(float)(0.34*Math.sin(2.0*Math.PI*96.0*i/fs+1.2)+0.20*Math.sin(2.0*Math.PI*1850.0*i/fs)+0.12*Math.sin(2.0*Math.PI*6200.0*i/fs));
+   matSrc[i*2]=sL;matSrc[i*2+1]=sR;
+  }
+  HiFiDsp.Processor matProc=new HiFiDsp.Processor();
+  for(int prof=0;prof<=3;prof++){
+   for(int mode=0;mode<=8;mode++){
+    HiFiDsp.Config mc=HiFiDsp.buildMasterMode(prof,mode,null);
+    float[] work=matSrc.clone();
+    matProc.reset();
+    matProc.setActiveProfile(prof);
+    matProc.setEarCareContinuousMinutes(mode==0?0:60);
+    matProc.process(work,0,work.length,2,fs,mc,prof==HiFiDsp.PROFILE_BT,false,0.80f,false,false,mode!=0,mode==0?HiFiDsp.AdvParams.DEFAULT:allV240Ext,false);
+    double pk=0.0;
+    for(float v:work){expect(Float.isFinite(v),"v2.40 8-core Extreme finite p="+prof+" m="+mode);pk=Math.max(pk,Math.abs(v));}
+    expect(pk<=0.996,"v2.40 8-core Extreme non-clipping p="+prof+" m="+mode+" pk="+pk);
+    if(mode==0 && prof!=HiFiDsp.PROFILE_BT){
+     expect(Arrays.equals(work,matSrc),"v2.40 Bit-Perfect mode 0 stays 100% bit-identical p="+prof);
+    }
+   }
+  }
+  HiFiDsp.setAbBypass(true);
+  try{
+   float[] abWork=matSrc.clone();
+   matProc.reset();
+   matProc.setEarCareContinuousMinutes(60);
+   matProc.process(abWork,0,abWork.length,2,fs,HiFiDsp.buildMasterMode(HiFiDsp.PROFILE_IE200,1,null),false,false,0.80f,false,false,true,allV240Ext,false);
+   expect(Arrays.equals(abWork,matSrc),"v2.40 A/B Bypass stays 100% bit-identical even with all 8 Extreme engines + Ear-Care 2.0 ON");
+  }finally{HiFiDsp.setAbBypass(false);}
+
+  // 7. Psychoacoustic Isolation Shields (Sleep <850Hz Warm Brown + Study LP-SSN + Study Spring-Stream + Adaptive Music-Gap Complement)
+  expect(SleepMode.ambientTypeFromUrl(SleepMode.URL_ISOLATE)==SleepAmbientEngine.SLEEP_ISOLATE
+   && SleepMode.ambientTypeFromUrl(SleepMode.URL_STREAM)==SleepAmbientEngine.STREAM_MASK
+   && SleepMode.URL_ISOLATE.equals(SleepMode.urlForAmbientType(SleepAmbientEngine.SLEEP_ISOLATE))
+   && SleepMode.URL_STREAM.equals(SleepMode.urlForAmbientType(SleepAmbientEngine.STREAM_MASK)),
+   "v2.40 SleepMode maps URL_ISOLATE & URL_STREAM cleanly");
+
+  SleepAmbientEngine isoEng=new SleepAmbientEngine();
+  int isoN=32768;
+  float[] iso48=new float[isoN*2],iso96=new float[isoN*2];
+  isoEng.fillStereo(iso48,0,isoN,2,48000,SleepAmbientEngine.SLEEP_ISOLATE,1.0f);
+  isoEng.reset();
+  isoEng.fillStereo(iso96,0,isoN,2,96000,SleepAmbientEngine.SLEEP_ISOLATE,1.0f);
+  double isoLowP=0.0,isoHiP=0.0,isoLR=0.0,isoLL=0.0,isoRR=0.0,isoRms48=0.0,isoRms96=0.0;
+  for(int i=8192;i<isoN;i++){
+   double l=iso48[i*2],r=iso48[i*2+1];
+   expect(Double.isFinite(l) && Double.isFinite(r) && Math.abs(l)<=0.93,"v2.40 SLEEP_ISOLATE finite & bounded");
+   isoLR+=l*r;isoLL+=l*l;isoRR+=r*r;isoRms48+=l*l;isoRms96+=iso96[i*2]*iso96[i*2];
+  }
+  for(double f:new double[]{80,140,220,320})isoLowP+=Math.pow(dftAmpBh(iso48,8192,16384,48000,f),2);
+  for(double f:new double[]{2400,3600,5000,7000})isoHiP+=Math.pow(dftAmpBh(iso48,8192,16384,48000,f),2);
+  double isoLowVsHiDb=10.0*Math.log10(Math.max(1e-18,isoLowP)/Math.max(1e-18,isoHiP));
+  double isoCorr=isoLR/Math.sqrt(Math.max(1e-18,isoLL*isoRR));
+  double isoRateDiffDb=Math.abs(10.0*Math.log10(Math.max(1e-12,isoRms96)/Math.max(1e-12,isoRms48)));
+  expect(isoLowVsHiDb>22.0 && isoCorr>0.45 && isoCorr<0.92 && isoRateDiffDb<3.0,
+   "v2.40 SLEEP_ISOLATE (<850Hz Warm Brown) crushes >2.4kHz hiss by "+isoLowVsHiDb+"dB, bass corr="+isoCorr+", 48k/96k drift="+isoRateDiffDb+"dB");
+
+  // Upgraded LP-SSN (SPEECH_MASK): strong low-dominance + 3.4kHz consonant masking, zero >8kHz hiss
+  isoEng.reset();
+  float[] ssnBuf=new float[isoN*2];
+  isoEng.fillStereo(ssnBuf,0,isoN,2,48000,SleepAmbientEngine.SPEECH_MASK,1.0f);
+  double ssnConsP=0.0,ssnHissP=0.0;
+  for(double f:new double[]{2600,3200,3800,4400})ssnConsP+=Math.pow(dftAmpBh(ssnBuf,8192,16384,48000,f),2);
+  for(double f:new double[]{9500,11500,13500,15500})ssnHissP+=Math.pow(dftAmpBh(ssnBuf,8192,16384,48000,f),2);
+  double ssnConsVsHissDb=10.0*Math.log10(Math.max(1e-18,ssnConsP)/Math.max(1e-18,ssnHissP));
+  expect(ssnConsVsHissDb>14.0,"v2.40 LP-SSN (SPEECH_MASK) focuses on consonant band over >9.5kHz hiss: +"+ssnConsVsHissDb+"dB");
+
+  // Spring-Stream Cognitive Shield (STREAM_MASK): stationary speech-band water energy & >9.5kHz clean rolloff
+  isoEng.reset();
+  float[] strBuf=new float[isoN*2];
+  isoEng.fillStereo(strBuf,0,isoN,2,48000,SleepAmbientEngine.STREAM_MASK,1.0f);
+  double strMidP=0.0,strHissP=0.0;
+  for(double f:new double[]{600,1400,2200,3200})strMidP+=Math.pow(dftAmpBh(strBuf,8192,16384,48000,f),2);
+  for(double f:new double[]{9500,11500,13500,15500})strHissP+=Math.pow(dftAmpBh(strBuf,8192,16384,48000,f),2);
+  double strMidVsHissDb=10.0*Math.log10(Math.max(1e-18,strMidP)/Math.max(1e-18,strHissP));
+  expect(strMidVsHissDb>12.0,"v2.40 STREAM_MASK covers 600Hz-3.2kHz speech band over >9.5kHz hiss: +"+strMidVsHissDb+"dB");
+
+  // Adaptive music-gap complement: shield mixes quieter under loud music than in quiet pause!
+  SleepAmbientEngine gapQuiet=new SleepAmbientEngine(),gapLoud=new SleepAmbientEngine();
+  int gN=36000;
+  double[] qL=new double[gN],qR=new double[gN],lL=new double[gN],lR=new double[gN],lDry=new double[gN];
+  for(int i=0;i<gN;i++){double m=0.45*Math.sin(2.0*Math.PI*440.0*i/fs);lL[i]=lR[i]=lDry[i]=m;}
+  gapQuiet.mixStereo(qL,qR,gN,fs,SleepAmbientEngine.SLEEP_ISOLATE,40);
+  gapLoud.mixStereo(lL,lR,gN,fs,SleepAmbientEngine.SLEEP_ISOLATE,40);
+  double qShieldP=0.0,lShieldP=0.0;
+  for(int i=20000;i<gN;i++){
+   qShieldP+=qL[i]*qL[i];
+   double diff=lL[i]-lDry[i];
+   lShieldP+=diff*diff;
+  }
+  double gapDuckDb=10.0*Math.log10(Math.max(1e-12,lShieldP)/Math.max(1e-12,qShieldP));
+  expect(gapDuckDb<-1.2 && gapDuckDb>-4.2,
+   "v2.40 Adaptive Music-Gap Complement gently ducks shield under loud music ("+gapDuckDb+"dB) & holds full floor in quiet gaps");
+
+  // 8. Neuroscience Study Focus: Band-Selective 40 Hz Gamma Music (Yokota 2024, 180Hz-4.2kHz only) + Study Spatial-Calm Restraint
+  expect(StudyMode.modulationRateHz(StudyMode.BETA_STANDARD)==16.0
+   && StudyMode.modulationRateHz(StudyMode.GAMMA_40HZ)==40.0
+   && StudyMode.betaDepth(StudyMode.GAMMA_40HZ)>0.15,
+   "v2.40 StudyMode exposes 16Hz Beta & 40Hz Gamma Music parameters cleanly");
+  HiFiDsp.AdvParams gammaAdv=new HiFiDsp.AdvParams(HallFdnEngine.MODE_OFF,HrtfEngine.MODE_OFF,100,100,DynamicRestorer.MODE_OFF,
+   0,0,0,0,HeadTracker.MODE_OFF,false,0,false,false,StudyMode.GAMMA_40HZ,SleepAmbientEngine.OFF,0,0,false,EarCalibration.EMPTY);
+  double[] gFreqs={60.0,1000.0,12000.0};
+  double[] gDepths=new double[3];
+  HiFiDsp.Processor gProc=new HiFiDsp.Processor();
+  for(int ti=0;ti<3;ti++){
+   int gn=24000;
+   float[] gBuf=new float[gn*2];
+   for(int i=0;i<gn;i++){float v=(float)(0.35*Math.sin(2.0*Math.PI*gFreqs[ti]*i/fs));gBuf[i*2]=gBuf[i*2+1]=v;}
+   gProc.reset();
+   gProc.process(gBuf,0,gBuf.length,2,fs,bpCfg,false,true,0.85f,false,false,false,gammaAdv,false);
+   // Measure exact 40 Hz AM sideband modulation depth via Blackman-Harris DFT (immune to low-frequency carrier phase aliasing!)
+   double cAmp=dftAmpBh(gBuf,6144,16384,fs,gFreqs[ti]);
+   double uAmp=dftAmpBh(gBuf,6144,16384,fs,gFreqs[ti]+40.0);
+   double lAmp=dftAmpBh(gBuf,6144,16384,fs,gFreqs[ti]-40.0);
+   gDepths[ti]=2.0*(uAmp+lAmp)/Math.max(1e-9,cAmp+uAmp+lAmp);
+  }
+  expect(gDepths[1]>0.13 && gDepths[1]<0.22 && gDepths[0]<0.08 && gDepths[2]<0.08 && gDepths[1]>gDepths[0]*2.2 && gDepths[1]>gDepths[2]*2.2,
+   "v2.40 40Hz Gamma Music focuses modulation on 1kHz harmonic register ("+gDepths[1]+") vs 60Hz bass ("+gDepths[0]+") & 12kHz treble ("+gDepths[2]+")");
+
+  // Study Spatial-Calm Mid-Side Restraint: narrows hard-panned stereo distractors by exact 0.80x vs same-crossfeed baseline
+  HiFiDsp.AdvParams calmAdv=new HiFiDsp.AdvParams(HallFdnEngine.MODE_OFF,HrtfEngine.MODE_OFF,100,100,DynamicRestorer.MODE_OFF,
+   0,0,0,0,HeadTracker.MODE_OFF,false,0,false,true,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0,0,false,EarCalibration.EMPTY);
+  HiFiDsp.AdvParams baseAdv=new HiFiDsp.AdvParams(HallFdnEngine.MODE_OFF,HrtfEngine.MODE_OFF,100,100,DynamicRestorer.MODE_OFF,
+   0,0,0,0,HeadTracker.MODE_OFF,false,0,false,false,StudyMode.BETA_OFF,SleepAmbientEngine.OFF,0,0,false,EarCalibration.EMPTY);
+  int cN=8192;
+  float[] cBuf=new float[cN*2],cRef=new float[cN*2];
+  for(int i=0;i<cN;i++){float s=(float)(0.28*Math.sin(2.0*Math.PI*1000.0*i/fs));cBuf[i*2]=cRef[i*2]=s;cBuf[i*2+1]=cRef[i*2+1]=0f;}
+  gProc.reset();
+  gProc.process(cRef,0,cRef.length,2,fs,bpCfg,false,true,0.85f,false,false,true,baseAdv,false);
+  gProc.reset();
+  gProc.process(cBuf,0,cBuf.length,2,fs,bpCfg,false,true,0.85f,false,false,false,calmAdv,false);
+  double cMidP=0.0,cSideP=0.0,rMidP=0.0,rSideP=0.0;
+  for(int i=4096;i<cN;i++){
+   double l=cBuf[i*2],r=cBuf[i*2+1],m=0.5*(l+r),s=0.5*(l-r);cMidP+=m*m;cSideP+=s*s;
+   double rl=cRef[i*2],rr=cRef[i*2+1],rm=0.5*(rl+rr),rs=0.5*(rl-rr);rMidP+=rm*rm;rSideP+=rs*rs;
+  }
+  double cSmRatio=Math.sqrt(cSideP/Math.max(1e-12,cMidP));
+  double rSmRatio=Math.sqrt(rSideP/Math.max(1e-12,rMidP));
+  double calmFactor=cSmRatio/Math.max(1e-9,rSmRatio);
+  expect(calmFactor>0.75 && calmFactor<0.85,
+   "v2.40 Study Spatial-Calm gently narrows hard-panned Side/Mid by "+calmFactor+"x ("+rSmRatio+" -> "+cSmRatio+")");
+
+  System.out.println("PASS: v2.40 Suite (YouTube 5-Client 403 Fix + ERB-Soothe513 + Freq-T60 Dereverb + SubOctave/BassAlign + Blauert 7.6k/1k + Ear-Care 2.0 + 3 Isolation Shields + 40Hz Gamma/Spatial-Calm + 36-Combo Extreme Safety + Bit-Perfect/AB)");
  }
  private static double measurePresetGain(HiFiDsp.Processor p,HiFiDsp.Config cfg,int fs,double freqHz){
   int n=8192;

@@ -61,6 +61,9 @@ public final class UsbExclusive {
  public static void setEarCareMaxUacVol(Context c,int cap){int v=(cap==60||cap==70||cap==80||cap==100)?cap:70;if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("earCareMaxUacVol",v).apply();}
  public static int earCareRestMinutes(Context c){int v=c==null?60:c.getSharedPreferences("playback",0).getInt("earCareRestMinutes",60);return (v==0||v==30||v==45||v==60)?v:60;}
  public static void setEarCareRestMinutes(Context c,int min){int v=(min==0||min==30||min==45||min==60)?min:60;if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("earCareRestMinutes",v).apply();}
+ /** WHO-ITU H.870 敏感护耳模式：默认关闭（成人标准 80 dB(A)×40h），开启后切换至 75 dB(A)×40h 敏感人群参考标准。 */
+ public static boolean earCareSensitive(Context c){return c!=null && c.getSharedPreferences("playback",0).getBoolean("earCareSensitive",false);}
+ public static void setEarCareSensitive(Context c,boolean on){if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("earCareSensitive",on).apply();}
  public static int clampSafeUacVolume(int percent,boolean earCareOn,int cap){
   int p=Math.max(0,Math.min(100,percent));
   if(!earCareOn || cap>=100 || cap<=0)return p;
@@ -223,6 +226,45 @@ public final class UsbExclusive {
  public static void setTapeMode(Context c,boolean on){
   if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("v230TapeMode",on).apply();
  }
+ /** v2.40 Engine 7: 513-Bin Soothe2-Class Dynamic Resonance Melter (melts harsh narrow-band peaks without muffling). */
+ public static boolean sootheMode(Context c){
+  return c!=null && c.getSharedPreferences("playback",0).getBoolean("v240SootheMode",false);
+ }
+ public static void setSootheMode(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("v240SootheMode",on).apply();
+ }
+ /** v2.40 Engine 8: Habets/Nakatani STFT Blind Dereverberation (strips muddy room tail while keeping live transients). */
+ public static boolean dereverbMode(Context c){
+  return c!=null && c.getSharedPreferences("playback",0).getBoolean("v240DereverbMode",false);
+ }
+ public static void setDereverbMode(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("v240DereverbMode",on).apply();
+ }
+ /** v2.40 Engine 9: Phase-Locked 33-66 Hz Sub-Octave Foundation + <135 Hz Stereo Bass Phase Alignment. */
+ public static boolean subOctaveMode(Context c){
+  return c!=null && c.getSharedPreferences("playback",0).getBoolean("v240SubOctaveMode",false);
+ }
+ public static void setSubOctaveMode(Context c,boolean on){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putBoolean("v240SubOctaveMode",on).apply();
+ }
+ /** v2.40 Global 8-Core Intensity: 0 = 轻柔 (0.65x), 1 = 标准 (1.00x, default), 2 = 极致 (1.45x). */
+ public static final int STRENGTH_GENTLE=0,STRENGTH_STANDARD=1,STRENGTH_EXTREME=2;
+ public static final String[] STRENGTH_LABELS={"轻柔","标准","极致"};
+ public static int v240Strength(Context c){
+  int v=c==null?STRENGTH_STANDARD:c.getSharedPreferences("playback",0).getInt("v240Strength",STRENGTH_STANDARD);
+  return Math.max(STRENGTH_GENTLE,Math.min(STRENGTH_EXTREME,v));
+ }
+ public static void setV240Strength(Context c,int level){
+  if(c!=null)c.getSharedPreferences("playback",0).edit().putInt("v240Strength",Math.max(STRENGTH_GENTLE,Math.min(STRENGTH_EXTREME,level))).apply();
+ }
+ public static double v240StrengthScale(int level){
+  if(level<=STRENGTH_GENTLE)return 0.65;
+  if(level>=STRENGTH_EXTREME)return 1.45;
+  return 1.0;
+ }
+ public static String v240StrengthLabel(int level){
+  return STRENGTH_LABELS[Math.max(STRENGTH_GENTLE,Math.min(STRENGTH_EXTREME,level))];
+ }
  public static HiFiDsp.AdvParams loadAdvParams(Context c){
   int voc=stemVocalDbX10(c),harm=stemHarmonicDbX10(c),perc=stemPercussiveDbX10(c),width=stemBackingWidth(c);
   boolean sleepSoft=false,studySteady=false;
@@ -248,7 +290,8 @@ public final class UsbExclusive {
    headTrackingMode(c),phaseLinearMode(c),SofaHrtf.version(),
    sleepSoft,studySteady,betaMode,ambType,ambMix,
    paeMode(c),dynamicUnmask(c),EarCalibration.load(c),
-   veilMode(c),stage3dPro(c),bweMode(c),tapeMode(c));
+   veilMode(c),stage3dPro(c),bweMode(c),tapeMode(c),
+   sootheMode(c),dereverbMode(c),subOctaveMode(c),v240Strength(c));
  }
 
  /** Continuous headphone listening exposure tracker (WHO 60/60 rule: resets automatically after >=5 min rest). */
@@ -637,12 +680,15 @@ public final class UsbExclusive {
    .append(" · 头追 ").append(HeadTracker.MODE_SHORT[htm]);
   if(hm>HrtfEngine.MODE_OFF && HeadTracker.isActive())b.append(String.format(Locale.US,"(%.0f°)",HeadTracker.currentYawDeg()));
   b.append("\n");
-  b.append("【顶刊增强】")
-   .append("耳蜗掀窗帘 ").append(veilMode(context)?"开":"关")
-   .append(" · 3D脱塞舞台 ").append(stage3dPro(context)?"开":"关")
-   .append(" · 高频开天窗 ").append(bweMode(context)?"开":"关")
-   .append(" · 压烂歌解放 ").append(dm>0?DynamicRestorer.MODE_SHORT[dm]:"关")
-   .append(" · 模拟磁带味 ").append(tapeMode(context)?"开":"关")
+  b.append("【顶刊八核】力度 ").append(v240StrengthLabel(v240Strength(context)))
+   .append(" · 掀窗帘 ").append(veilMode(context)?"开":"关")
+   .append(" · 去毛刺 ").append(sootheMode(context)?"开":"关")
+   .append(" · 开天窗 ").append(bweMode(context)?"开":"关")
+   .append(" · 解放 ").append(dm>0?DynamicRestorer.MODE_SHORT[dm]:"关")
+   .append(" · 3D舞台 ").append(stage3dPro(context)?"开":"关")
+   .append(" · 去混响 ").append(dereverbMode(context)?"开":"关")
+   .append(" · 真下潜 ").append(subOctaveMode(context)?"开":"关")
+   .append(" · 磁带味 ").append(tapeMode(context)?"开":"关")
    .append("\n");
   b.append("【参考架构】")
    .append("Vicanek去压缩 · 动态解掩蔽 ").append(dynamicUnmask(context)?"开":"关")
@@ -652,7 +698,7 @@ public final class UsbExclusive {
    .append(" · 耳道HpTF ").append(earCal.isActive()?earCal.summary():"关")
    .append(" · 原生硬解 ").append(nativeLosslessDecode(context)?"开":"关")
    .append(" · DoP ").append(dsdDopEnabled(context)?"开":"关").append("\n");
-  b.append("【护耳保护】").append(earCareEnabled(context)?("已开启（3.4k/7.2k 防疲劳 + 防切歌突响 + -2.5dBTP 尖峰护盾 · USB上限 "+earCareCapLabel(earCareMaxUacVol(context))+(earCareRestMinutes(context)>0?" · 连听 "+earCareRestMinutes(context)+" 分钟提醒":"")+"）"):"未开启").append("\n");
+  b.append("【护耳 2.0】").append(earCareEnabled(context)?("已开启（高清动态去毛刺 + 1.2ms 尖峰防卫 + 1.2s 防炸耳软起声 + 久听渐进减压 · 全通道上限 "+earCareCapLabel(earCareMaxUacVol(context))+" · WHO "+(earCareSensitive(context)?"敏感 75dBA":"成人 80dBA")+(earCareRestMinutes(context)>0?" · 连听 "+earCareRestMinutes(context)+" 分钟提醒":"")+"）"):"未开启").append("\n");
   b.append("【解码引擎】").append(uacSession!=null && uacSession.healthy()?"UAC 原生硬件等时直驱 + 64bit 双精度管线":(hires?"Hi-Res 32bit 浮点直出 + 64bit 管线":"系统 MediaPlayer 兼容引擎"));
   if(engineDetail!=null && !engineDetail.isEmpty())b.append("（").append(engineDetail).append("）");
   b.append("\n");

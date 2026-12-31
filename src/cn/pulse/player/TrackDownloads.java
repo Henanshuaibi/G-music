@@ -38,12 +38,13 @@ public final class TrackDownloads {
    if(source.startsWith("auto:")){
     PlaylistImporter.ResolvedMedia rm=PlaylistImporter.resolveAutoTrack(app,track,false);
     source=rm.mediaUrl;mime=rm.mime;bili=rm.resolvedUrl.startsWith("bili:");yt=rm.resolvedUrl.startsWith("yt:");
-    ua=yt?YtClient.IOS_UA:BiliClient.CHROME_UA;
+    String rUa=rm.headers==null?null:rm.headers.get("User-Agent");
+    ua=(rUa!=null && !rUa.isEmpty())?rUa:(yt?YtClient.VISIONOS_UA:BiliClient.CHROME_UA);
     if(mime!=null && mime.contains("flac"))extension="flac";
     else if(mime!=null && mime.contains("webm"))extension="webm";
     else extension="m4a";
    }else if(bili){BiliClient.Result result=BiliClient.open(source.startsWith("bili:")?source.substring(5):BiliClient.shortLink(source.substring(10)));if(result.parts.size()!=1)throw new java.io.IOException("请先播放并展开合集，再下载其中的单曲");source=result.media;name=result.parts.get(result.selected).title;mime=result.mime;if(!mime.startsWith("audio/"))throw new java.io.IOException("此资源未提供独立音轨，请选择其他版本");extension=mime.contains("flac")?"flac":(mime.contains("webm")?"webm":"m4a");}
-   else if(yt){YtClient.Result result=YtClient.open(source);source=result.media;name=result.title;mime=result.mime;ua=YtClient.IOS_UA;extension=mime.contains("webm")?"webm":"m4a";}
+   else if(yt){YtClient.Result result=YtClient.open(source);source=result.media;name=result.title;mime=result.mime;String rUa=result.headers.get("User-Agent");ua=(rUa!=null && !rUa.isEmpty())?rUa:YtClient.VISIONOS_UA;extension=mime.contains("webm")?"webm":"m4a";}
    if(extension==null){String path=Uri.parse(source).getLastPathSegment();java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)\\.(mp3|m4a|aac|flac|ogg|opus|wav|webm|mp4)$").matcher(path==null?"":path);extension=m.find()?m.group(1).toLowerCase(Locale.ROOT):"m4a";}
    String safe=name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_");if(safe.length()>70)safe=safe.substring(0,70);if(safe.isEmpty())safe="歌曲";
    DownloadManager.Request request=new DownloadManager.Request(Uri.parse(source)).setTitle(name).setDescription("G music · 歌曲下载").setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED).setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,"G music/"+safe+"-"+System.currentTimeMillis()+"."+extension);

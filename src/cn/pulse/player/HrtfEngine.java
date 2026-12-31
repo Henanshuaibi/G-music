@@ -250,18 +250,24 @@ public final class HrtfEngine {
 
  /** Static-front convenience overload (compatible with v1.50 callers/tests). */
  public void processStereo(double[] lBuf,double[] rBuf,int frames,int sampleRate,int mode,int headScalePct,int pinnaDepthPct){
-  processStereo(lBuf,rBuf,frames,sampleRate,mode,headScalePct,pinnaDepthPct,0.0,null);
+  processStereo(lBuf,rBuf,frames,sampleRate,mode,headScalePct,pinnaDepthPct,0.0,null,1.0);
  }
 
  /** Full v2.30 360-degree spatial binaural processor (Frontal 0-deg 2026 externalization + Vicanek KEMAR + DVN + custom .sofa + 60Hz yawDeg). */
  public void processStereo(double[] lBuf,double[] rBuf,int frames,int sampleRate,int mode,
                            int headScalePct,int pinnaDepthPct,double yawDeg,SofaHrtf.Table customSofa){
+  processStereo(lBuf,rBuf,frames,sampleRate,mode,headScalePct,pinnaDepthPct,yawDeg,customSofa,1.0);
+ }
+
+ /** Full v2.40 spatial binaural processor with global strength scaling for MODE_FRONTAL_3D. */
+ public void processStereo(double[] lBuf,double[] rBuf,int frames,int sampleRate,int mode,
+                           int headScalePct,int pinnaDepthPct,double yawDeg,SofaHrtf.Table customSofa,double strengthScale){
   if(frames<=0 || mode<=MODE_OFF)return;
   ensureConfigured(sampleRate,mode,headScalePct,pinnaDepthPct);
 
-  // Path 0: v2.30 Wang (Trends in Hearing 2026) Frontal 0-deg Haas-Fused Out-of-Head Externalizer
+  // Path 0: v2.30/v2.40 Wang (Trends in Hearing June 2026) Frontal 0-deg Haas-Fused Out-of-Head Externalizer
   if(mode==MODE_FRONTAL_3D){
-   processFrontal3d(lBuf,rBuf,frames);
+   processFrontal3d(lBuf,rBuf,frames,strengthScale);
    return;
   }
 
@@ -308,16 +314,17 @@ public final class HrtfEngine {
  }
 
  /**
-  * v2.30 Wang (Trends in Hearing June 2026 PMC13451706) Frontal 0-Degree Out-of-Head Externalizer:
+  * v2.30/v2.40 Wang (Trends in Hearing June 2026 PMC13451706) Frontal 0-Degree Out-of-Head Externalizer:
   * - Separates frontal 0-deg Mid from lateral Side (so lateral DirAC ITD/ILD stays crisp and intact);
   * - Applies subtle frontal pinna distance relief on direct Mid (-1.1 dB @ 2.1kHz, +0.8 dB @ 4.6kHz, -1.5 dB @ 8.3kHz);
   * - Injects Haas-fused (2.9-30.2 ms) orthogonal 45-deg binaural early reflections onto Mid (>260 Hz),
   *   lowering frontal IC from 1.0 down into ~0.55-0.62 without perceptible echo or comb coloration,
   *   plus subtle contralateral DVN room air for seamless 3D stage depth.
   */
- private void processFrontal3d(double[] lBuf,double[] rBuf,int frames){
-  final double frMix=0.96;
-  final double dvnMix=0.11;
+ private void processFrontal3d(double[] lBuf,double[] rBuf,int frames,double strengthScale){
+  final double sc=Math.max(0.55,Math.min(1.30,strengthScale));
+  final double frMix=Math.max(0.68,Math.min(1.16,0.96*sc));
+  final double dvnMix=Math.max(0.07,Math.min(0.15,0.11*sc));
   final double energyNorm=1.0/Math.sqrt(1.0+frMix*frMix*0.54+dvnMix*dvnMix);
   final double[] dvnOut=new double[2];
   final int len=frLen;

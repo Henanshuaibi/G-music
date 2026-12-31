@@ -1,5 +1,29 @@
 # G music 更新日志
 
+## 2.40（油管断连根治 + 顶刊护耳 2.0 + 顶刊八核音质终极版）
+
+- **根治 YouTube 播到 1:00 附近触发 403 断点重连与 VPN 长连接抖动**（[YtClient.java](src/cn/pulse/player/YtClient.java)、[HttpAudioSource.java](src/cn/pulse/player/HttpAudioSource.java)、[TrackDownloads.java](src/cn/pulse/player/TrackDownloads.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：
+  1. **5 客户端级联免 403 协议栈**：主用 `VISIONOS 1.02 / 1.03 / 1.01` 并携带标准 `X-YouTube-Client-Name/Version` 与 `Origin` 头，异常时按顺序自动轮换至带 `params:"2AMB"` 参数的 `ANDROID` 与 `IOS` 客户端，解决旧版裸 `IOS` 客户端在播放约 1 MiB（~60 秒）后触发 `googlevideo.com` 403 截断的问题；
+  2. **`googlevideo` 原生 `&range=` 分块 + HTTP/1.1 Keep-Alive 长连接复用**：自动识别 `googlevideo.com/videoplayback` 并使用原生 `&range=start-end` 与 `&clen=` 解析，完整读完分块不再手动 `disconnect()` 拆掉 TLS 通道，大幅减少 VPN 环境下播 3 小时纯音乐的反复握手卡顿；
+  3. **`itag` 锁定 + 3 轮跨客户端即时刷新**：断流重连时自动标记劣化客户端、锁定当前 `itag` 音频格式避免中途切编码，并在 403 时绕过冷却立即跨客户端刷新直链。
+- **顶刊护耳 2.0（6 项临床声学防卫，不压闷音质真正护耳）**（[EarDoseMeter.java](src/cn/pulse/player/EarDoseMeter.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)、[SleepMode.java](src/cn/pulse/player/SleepMode.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)、[MainActivity.java](src/cn/pulse/player/MainActivity.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)、[ListeningStatsUi.java](src/cn/pulse/player/ListeningStatsUi.java)）：
+  1. **高清动态护耳（去静态闷感）**：将旧版静态 `-2.1 / -2.6 dB` 削减改为 `-0.6 / -0.7 dB` 轻柔底垫，并自动联动 **513 频点 Soothe 级动态融峰**，正常乐段零闷感，仅对刺耳窄带尖峰定点融化；
+  2. **`1.2 ms` 极速声学峰度尖峰防卫（早于人耳 30 ms 镫骨肌反射）**：在 `2.0–6.5 kHz` 耳蜗突触高危频段实时监测高波峰因数突发冲击，1.2 ms 内定点压制瞬态刺峰（最高 `-6.5 dB`），常规音乐零干预；
+  3. **全通道安全音量锁 + `1.2 s` 防炸耳软起声**：安全音量上限不再仅限 USB 小尾巴，现已覆盖 **USB 独占 + 蓝牙耳机 + 有线耳机系统媒体音量**（插入耳机自动压限、硬件音量加键实时拦截）；开启护耳后起播与重连自动应用 `1.2 s` 平滑余弦软起声；
+  4. **WHO-ITU H.870 实时 A 计权周声剂量计**：内置 IEC 61672 六级双线性 A 计权滤波器，按当前耳机灵敏度档案（IE 200 / 美人鱼 / 蓝牙 / 通用）估算实时 `dB(A)` 与近 7 日滚动 `Pa²·h` 声剂量百分比，支持一键切换 **成人 80 dB(A)** / **敏感 75 dB(A)** 参考标准；
+  5. **连听 30 分钟耳蜗渐进减压 + 锁屏静默透气闭环**：连听满 30 分钟起每 15 分钟以 4 秒极缓斜坡微降 `-0.5 dB`（封顶 `-2.0 dB`）并轻柔收亮 `5.5 kHz`；达到久听阈值即使息屏也发出静默通知，通知栏/主屏横幅/调音台均可一键开启 **「暂停透气 5 分钟」** 实时倒计时，满 5 分钟自动清零回血；
+  6. **耳机灵敏度校准的 ISO 226:2023 等响**：小音量补偿按高敏入耳（IE 200 / 美人鱼）与蓝牙耳机灵敏度差自动偏置，小声清晰不轰头。
+- **顶刊八核音质终极版（4×2 对称矩阵 + 3 档全局力度 + 顶刊参数精调）**（[jni/gmusic_hpss.h](jni/gmusic_hpss.h)、[StemMixerEngine.java](src/cn/pulse/player/StemMixerEngine.java)、[MasteringEngine.java](src/cn/pulse/player/MasteringEngine.java)、[HrtfEngine.java](src/cn/pulse/player/HrtfEngine.java)、[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)）：
+  1. **新增 3 大顶刊声学核**（纯 C/NEON 零 `libm` + Java 位一致同步）：**丝滑去毛刺**（513 频点 **Glasberg-Moore ERB 临界频带自适应步长** Soothe2 级动态融峰，连 `6–9 kHz` 宽金属齿音峰也能精准融化）、**贴耳去混响**（Habets 2009 / Lemercier 2024 **频率相关房间衰减** STFT 盲去混响 × Pulkki 扩散度门控，深清低中频闷尾同时留住高频空气感）、**箱体真下潜**（STFT `<135 Hz` 无 `atan2` 代数低频相位对齐 + `MasteringEngine` 零延迟锁相 `33–66 Hz` 超低潜基频合成与 `185 Hz` 去浑浊）；
+  2. **3D 脱塞舞台升级顶棚高度感与正前方人声锚定**：DirAC 环境流对齐 Blauert **`7.6 kHz +1.8 dB` 顶棚高度带 / `10.6 kHz -1.8 dB` 后方消混淆谷**，并对正中直达人声加入 **2026 *JASA* 1000 Hz 前后异象修正**，主唱稳锁额头正前方不飘脑后；
+  3. **对称 4×2 八核矩阵 + 右上角一键「力度：轻柔 0.65× / 标准 1.00× / 极致 1.45×」**：八大听感模式自动匹配最佳八核组合，纯原声直通与 A/B 对比 100% 逐位旁路。
+- **睡眠 & 学习双模式「顶刊心理声学频段隔音盾」（0 MB 离线合成 + 音乐空隙自适应托底）**（[SleepAmbientEngine.java](src/cn/pulse/player/SleepAmbientEngine.java)、[SleepMode.java](src/cn/pulse/player/SleepMode.java)、[SleepModeUi.java](src/cn/pulse/player/SleepModeUi.java)、[StudyMode.java](src/cn/pulse/player/StudyMode.java)、[StudyModeUi.java](src/cn/pulse/player/StudyModeUi.java)）：
+  1. **低频隔噪盾（暖棕噪 `<850 Hz` · 睡眠/学习双用）**：针对 2026《*SLEEP*》宾大试验（整夜 50 dBA 宽频粉红噪减损 REM）与 PMC12901012，采用采样率无关 `-6 dB/oct` 暖棕噪 + `36 Hz` 防压耳高通 + `63–320 Hz` 车流/空调/鼾声专攻曲线 + **3 阶 `850 Hz` 陡切低通**彻底切除 `>2 kHz` 易唤醒嘶声，低频声道相干不晕耳，支持叠歌或纯听；
+  2. **语声隔音盾（LP-SSN 升级版 · 学习防人声）**：依据大阪大学石黑浩团队（*Frontiers* 2024, PMC10803579）升级 `35–135 Hz` 低频主导降烦躁 + `420 Hz` 元音共振峰 + `2.2–5.0 kHz` 辅音可懂度定向掩蔽 + 3 阶 `5.4 kHz` 零嘶声截止；
+  3. **溪流隔音盾（自然水声 · 学习最护脑）**：依据 Haapakangas/Hongisto（*Frontiers* 2017, PMC5515102）与 DeLoach（*JASA* 2015）实证，0 MB 合成 `260 Hz–4.5 kHz` 稳态自然水流掩蔽人声，久听零烦躁不占工作记忆；
+  4. **音乐空隙自适应底噪互补**：三种隔音盾叠加在纯音乐/歌曲下时，乐段响起轻让 `-2.8 dB` 不抢戏，进入安静音符空隙时平滑补满隔音层，防止外界说话声与车流声趁虚而入；
+  5. **学习专注神经声学升级（40 Hz Gamma 乐音 + 空间静谧收敛 + 纯隔音盾潜意识律动）**（[StudyMode.java](src/cn/pulse/player/StudyMode.java)、[StudyModeUi.java](src/cn/pulse/player/StudyModeUi.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[HiResPlayer.java](src/cn/pulse/player/HiResPlayer.java)）：依据 Yokota 等（*Front. Hum. Neurosci.* 2024, PMC10808749）新增 **「40 Hz 深度编码（Gamma 乐音）」**，仅对 `180 Hz–4.2 kHz` 钢琴/弦乐谐波频段施加柔和 `18%` 40 Hz 锁相调制，稳住低频与丝滑高频零嗡鸣（明确剔除千人试验结论不佳的双耳节拍）；学习模式期间自动收束极端左右拉扯声像（`Side ×0.80` / DirAC `×0.55`）降低视觉-听觉空间注意冲突，且纯听离线隔音盾时亦可同步叠加微弱 16 Hz / 40 Hz 潜意识节律。
+
 ## 2.30（一耳朵质变版：6 大顶刊声学引擎全开 + 5 颗白话直开开关与内联说明）
 
 - **单层调音台新增「顶刊声学增强 · 一键直开」5 颗快捷开关 + 安静内联白话说明条**（[SoundConsoleUi.java](src/cn/pulse/player/SoundConsoleUi.java)、[UsbExclusive.java](src/cn/pulse/player/UsbExclusive.java)、[HiFiDsp.java](src/cn/pulse/player/HiFiDsp.java)、[PlayerService.java](src/cn/pulse/player/PlayerService.java)）：

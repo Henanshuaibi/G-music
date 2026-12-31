@@ -25,6 +25,8 @@ public final class SleepMode {
  public static final String URL_RAIN="ambient:rain";
  public static final String URL_PINK="ambient:pink";
  public static final String URL_SSN="ambient:ssn";
+ public static final String URL_ISOLATE="ambient:isolate";
+ public static final String URL_STREAM="ambient:stream";
 
  private SleepMode(){}
 
@@ -42,15 +44,18 @@ public final class SleepMode {
   if(c!=null)prefs(c).edit().putInt("defaultMinutes",Math.max(5,Math.min(120,mins))).apply();
  }
 
+ private static boolean isSleepAmbientType(int v){
+  return v==SleepAmbientEngine.OFF || v==SleepAmbientEngine.OCEAN_01HZ || v==SleepAmbientEngine.RAIN
+   || v==SleepAmbientEngine.PINK || v==SleepAmbientEngine.SLEEP_ISOLATE;
+ }
  public static int ambientType(Context c){
   if(c==null)return SleepAmbientEngine.OCEAN_01HZ;
   int v=prefs(c).getInt("ambientType",SleepAmbientEngine.OCEAN_01HZ);
-  if(v<SleepAmbientEngine.OFF || v>SleepAmbientEngine.PINK)return SleepAmbientEngine.OCEAN_01HZ;
-  return v;
+  return isSleepAmbientType(v)?v:SleepAmbientEngine.OCEAN_01HZ;
  }
  public static void setAmbientType(Context c,int type){
   if(c==null)return;
-  int clamped=(type>=SleepAmbientEngine.OFF && type<=SleepAmbientEngine.PINK)?type:SleepAmbientEngine.OFF;
+  int clamped=isSleepAmbientType(type)?type:SleepAmbientEngine.OFF;
   prefs(c).edit().putInt("ambientType",clamped).apply();
  }
 
@@ -181,27 +186,66 @@ public final class SleepMode {
   return restoredUac;
  }
 
- /** Applies sleep volume lock cap immediately to system media stream when not in UAC mode. */
+ /** Returns the effective system STREAM_MUSIC volume cap (1..100) combining Sleep Mode & Ear Care 2.0 (on external headphones). */
+ public static int effectiveSystemCap(Context c,boolean externalHeadphone){
+  int cap=100;
+  if(c==null)return cap;
+  if(isActive(c)){
+   int sc=volCapPct(c);
+   if(sc>0 && sc<cap)cap=sc;
+  }
+  if(externalHeadphone && UsbExclusive.earCareEnabled(c)){
+   int ec=UsbExclusive.earCareMaxUacVol(c);
+   if(ec>0 && ec<cap)cap=ec;
+  }
+  return cap;
+ }
+
+ public static boolean isSystemCapActive(Context c,AudioManager am){
+  if(c==null || am==null)return false;
+  boolean ext=false;
+  try{ext=UsbExclusive.hasExternalOutput(am);}catch(Exception ignored){}
+  return effectiveSystemCap(c,ext)<100;
+ }
+
+ public static String activeSystemCapLabel(Context c,AudioManager am){
+  if(c==null || am==null)return "";
+  boolean ext=false;
+  try{ext=UsbExclusive.hasExternalOutput(am);}catch(Exception ignored){}
+  int eff=effectiveSystemCap(c,ext);
+  if(eff>=100)return "";
+  if(isActive(c)){
+   int sc=volCapPct(c);
+   if(sc>0 && sc<=eff)return "睡眠音量锁 ≤"+eff+"%";
+  }
+  return "护耳全通道上限 ≤"+eff+"%";
+ }
+
+ /** Applies active Sleep Mode or Ear-Care 2.0 (BT/wired headphone) volume cap immediately to system media stream. */
  public static void clampSystemVolumeIfNeeded(Context c,AudioManager am){
-  if(c==null || am==null || !isActive(c))return;
-  int capPct=volCapPct(c);
-  if(capPct<=0)return;
+  if(c==null || am==null)return;
+  boolean ext=false;
+  try{ext=UsbExclusive.hasExternalOutput(am);}catch(Exception ignored){}
+  int capPct=effectiveSystemCap(c,ext);
+  if(capPct<=0 || capPct>=100)return;
   try{
    int max=am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
    int cur=am.getStreamVolume(AudioManager.STREAM_MUSIC);
    int lim=computeSysVolCapStep(max,capPct);
    if(cur>lim){
     am.setStreamVolume(AudioManager.STREAM_MUSIC,lim,0);
-    prefs(c).edit().putBoolean("snapSysClamped",true).apply();
+    if(isActive(c))prefs(c).edit().putBoolean("snapSysClamped",true).apply();
    }
   }catch(Exception ignored){}
  }
 
- /** Returns true if raising system volume would exceed the active Sleep Mode volume cap. */
+ /** Returns true if raising system volume would exceed the active Sleep Mode or Ear-Care 2.0 volume cap. */
  public static boolean wouldExceedSystemCap(Context c,AudioManager am){
-  if(c==null || am==null || !isActive(c))return false;
-  int capPct=volCapPct(c);
-  if(capPct<=0)return false;
+  if(c==null || am==null)return false;
+  boolean ext=false;
+  try{ext=UsbExclusive.hasExternalOutput(am);}catch(Exception ignored){}
+  int capPct=effectiveSystemCap(c,ext);
+  if(capPct<=0 || capPct>=100)return false;
   try{
    int max=am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
    int cur=am.getStreamVolume(AudioManager.STREAM_MUSIC);
@@ -218,6 +262,8 @@ public final class SleepMode {
   if(URL_RAIN.equals(url))return SleepAmbientEngine.RAIN;
   if(URL_PINK.equals(url))return SleepAmbientEngine.PINK;
   if(URL_SSN.equals(url))return SleepAmbientEngine.SPEECH_MASK;
+  if(URL_ISOLATE.equals(url))return SleepAmbientEngine.SLEEP_ISOLATE;
+  if(URL_STREAM.equals(url))return SleepAmbientEngine.STREAM_MASK;
   return SleepAmbientEngine.OFF;
  }
 
@@ -226,6 +272,8 @@ public final class SleepMode {
   if(type==SleepAmbientEngine.RAIN)return URL_RAIN;
   if(type==SleepAmbientEngine.PINK)return URL_PINK;
   if(type==SleepAmbientEngine.SPEECH_MASK)return URL_SSN;
+  if(type==SleepAmbientEngine.SLEEP_ISOLATE)return URL_ISOLATE;
+  if(type==SleepAmbientEngine.STREAM_MASK)return URL_STREAM;
   return URL_OCEAN;
  }
 
@@ -233,7 +281,9 @@ public final class SleepMode {
   switch(type){
    case SleepAmbientEngine.RAIN: return new PlayerService.Track("自然轻雨声（纯声景）","离线实时合成",URL_RAIN,0);
    case SleepAmbientEngine.PINK: return new PlayerService.Track("极柔粉红噪（睡前过渡）","离线实时合成",URL_PINK,0);
-   case SleepAmbientEngine.SPEECH_MASK: return new PlayerService.Track("低音语声掩蔽（宿舍/自习室）","离线实时合成",URL_SSN,0);
+   case SleepAmbientEngine.SPEECH_MASK: return new PlayerService.Track("语声隔音盾（LP-SSN · 防人声）","离线实时合成",URL_SSN,0);
+   case SleepAmbientEngine.SLEEP_ISOLATE: return new PlayerService.Track("低频隔噪盾（暖棕噪 <850Hz）","专盾车流/空调/鼾声 · 不伤 REM",URL_ISOLATE,0);
+   case SleepAmbientEngine.STREAM_MASK: return new PlayerService.Track("溪流隔音盾（自然水声 · 护脑）","260Hz-4.5kHz 稳态掩蔽人声",URL_STREAM,0);
    default: return new PlayerService.Track("0.1Hz 呼吸海浪（助眠声景）","4秒轻涨 · 6秒缓退",URL_OCEAN,0);
   }
  }

@@ -48,6 +48,9 @@ final class HiResPlayer implements AudioPlayer {
  private volatile HiFiDsp.Config dspConfig;private volatile HiFiDsp.AdvParams advParams;private final HiFiDsp.Processor dsp=new HiFiDsp.Processor();
  private final LoudnessEngine.Tracker r128=new LoudnessEngine.Tracker();
  private final PcmAnalyzer.LiveFeed liveAnalysis=new PcmAnalyzer.LiveFeed();
+ private final EarDoseMeter.AWeightFilter aWeightFilter=new EarDoseMeter.AWeightFilter();
+ private volatile double lastAWeightedPwr=0.0;
+ private volatile int activeDspRate=48000,activeDspCh=2;
  private volatile long dspInteractiveUntilMs=0L;
  private volatile int lastSeenAbVer=0;
  private volatile boolean dopActive=false;
@@ -75,7 +78,7 @@ final class HiResPlayer implements AudioPlayer {
  private final Runnable fadeStep=new Runnable(){
   public void run(){
    if(released || !wantPlay){resumeFade=1f;return;}
-   float step=UsbExclusive.earCareEnabled(app)?0.09f:0.17f;
+   float step=UsbExclusive.earCareEnabled(app)?0.025f:0.17f;
    float next=Math.min(1f,resumeFade+step);resumeFade=next;
    AAudioOutput aa=aaudio;if(aa!=null)aa.setGain(focusGain*sleepGain*next);
    AudioTrack t=track;if(t!=null && !usbBitPerfect)try{t.setVolume(focusGain*sleepGain*next);}catch(Exception ignored){}
@@ -89,6 +92,7 @@ final class HiResPlayer implements AudioPlayer {
   this.listeningVolLevel=UsbExclusive.uacVolume(this.app)/100f;
   this.dspConfig=HiFiDsp.load(this.app);
   this.advParams=UsbExclusive.loadAdvParams(this.app);
+  this.dsp.setActiveProfile(HiFiDsp.activeProfile(this.app));
   AudioManager am=(AudioManager)this.app.getSystemService(Context.AUDIO_SERVICE);
   this.btOutputActive=UsbExclusive.hasBluetoothOutput(am) && UsbExclusive.btEnhance(this.app);
   this.speakerSafeActive=am!=null && !UsbExclusive.hasExternalOutput(am);
@@ -98,6 +102,12 @@ final class HiResPlayer implements AudioPlayer {
  void setUacSession(UsbDacDriver.Session session){this.uacSession=session;}
  void setUacGain(float g){this.uacGain=Math.max(0f,Math.min(1f,g));}
  void setListeningVolume(float level){this.listeningVolLevel=Math.max(0f,Math.min(1f,level));}
+ void setEarCareContinuousMinutes(int minutes){this.dsp.setEarCareContinuousMinutes(minutes);}
+ double liveAWeightedPower(){return (!prepared || released || !wantPlay)?0.0:lastAWeightedPwr;}
+ private int startRampFrames(int rate,int baseMs){
+  int ms=UsbExclusive.earCareEnabled(app)?Math.max(baseMs,1200):baseMs;
+  return Math.max(1,(int)((long)Math.max(8000,rate)*ms/1000L));
+ }
  void setAnalysisActive(boolean on){liveAnalysis.setActive(on);}
  void setAutoTuneCallback(AutoTuneCallback cb){this.autoTuneCallback=cb;}
  void armAutoTune(boolean listen,String trackUrl){
@@ -149,6 +159,7 @@ final class HiResPlayer implements AudioPlayer {
   HiFiDsp.AdvParams nextAdv=UsbExclusive.loadAdvParams(this.app);
   this.dspConfig=cfg;
   this.advParams=nextAdv;
+  this.dsp.setActiveProfile(HiFiDsp.activeProfile(this.app));
   boolean onlyMixChanged=(prevCfg!=null && cfg!=null
    && HiFiDsp.Processor.configHash(prevCfg,false)==HiFiDsp.Processor.configHash(cfg,false)
    && prevAdv!=null && nextAdv!=null && prevAdv.hash()==nextAdv.hash());
@@ -218,6 +229,11 @@ final class HiResPlayer implements AudioPlayer {
   if(db>meterMaxPeakDb)meterMaxPeakDb=db;
   float prev=meterPeakDb;
   meterPeakDb=(db>=prev)?db:Math.max(db,prev-1.6f);
+  if(count>0 && activeDspRate>0 && activeDspCh>0){
+   double ap=aWeightFilter.measurePower(buf,off,count,activeDspCh,activeDspRate);
+   double lp=lastAWeightedPwr;
+   lastAWeightedPwr=(lp<=0.0)?ap:(lp+0.35*(ap-lp));
+  }
  }
  static int findFirstAudibleSample(float[] buf,int off,int lim,int ch,float threshold){
   for(int i=off;i+ch<=lim;i+=ch){
@@ -778,7 +794,9 @@ final class HiResPlayer implements AudioPlayer {
    byte[] byteBuf=(!useUac && (useAa || outEnc==AudioFormat.ENCODING_PCM_FLOAT))?null:new byte[blockFrames*outCh*4];
    float[] nsState=new float[Math.max(2,outCh)*5];
    int[] rngHolder={ditherState};
-   int rampTotal=Math.max(1,outSampleRate*25/1000),rampPos=0;
+   activeDspRate=outSampleRate;activeDspCh=outCh;
+   int rampTotal=startRampFrames(outSampleRate,25),rampPos=0;
+   double ambModPhase=0.0;
    int floatOff=0,floatLim=0,packedOff=0,packedLen=0,packedBps=0;
 
    prepared=true;
@@ -807,6 +825,19 @@ final class HiResPlayer implements AudioPlayer {
 
     if(floatOff>=floatLim){
      synth.fillStereo(pcm,0,blockFrames,outCh,outSampleRate,ambType,0.85f);
+     HiFiDsp.AdvParams curAdv=advParams;
+     int bm=(curAdv!=null && !curAdv.sleepSoft)?curAdv.studyBetaMode:StudyMode.BETA_OFF;
+     if(bm>StudyMode.BETA_OFF){
+      double rateHz=StudyMode.modulationRateHz(bm);
+      double dep=(bm==StudyMode.GAMMA_40HZ)?0.12:(bm==StudyMode.BETA_STANDARD?0.14:0.09);
+      double inc=2.0*Math.PI*rateHz/Math.max(8000,outSampleRate),twoPi=2.0*Math.PI;
+      for(int f=0;f<blockFrames;f++){
+       float m=(float)(1.0-dep*0.5*(1.0-Math.cos(ambModPhase)));
+       int base=f*outCh;
+       for(int c=0;c<outCh;c++)pcm[base+c]*=m;
+       ambModPhase+=inc;if(ambModPhase>=twoPi)ambModPhase-=twoPi;
+      }
+     }
      int totalSamples=blockFrames*outCh;
      for(int i=0;i<totalSamples;i++){
       if(pcm[i]>0.708f)pcm[i]=0.708f;else if(pcm[i]<-0.708f)pcm[i]=-0.708f;
@@ -1030,7 +1061,8 @@ final class HiResPlayer implements AudioPlayer {
    }else{
     pending=decoded;floatLim=decLim;
    }
-   int rampTotal=Math.max(1,dspRate*6/1000),rampPos=0;
+   activeDspRate=dspRate;activeDspCh=outCh;
+   int rampTotal=startRampFrames(dspRate,6),rampPos=0;
    if(floatLim>0)rampPos=applyRamp(pending,floatLim/outCh,outCh,0,rampTotal);
 
    float[] scaleScratch=new float[outCh*2048];
@@ -1374,6 +1406,7 @@ final class HiResPlayer implements AudioPlayer {
            uri=gNext.mediaUrl;headers=gNext.headers;trackKey=gNext.trackUrl;urlRefresher=gNext.urlRefresher;
            inRate=nxRate;inChannels=nxCh;codecEnc=nxEnc;spec=nxSpec;lossless16=spec.lossless && spec.bitDepth==16;
            dspRate=hqDsdOn?inRate:outSampleRate;
+           activeDspRate=dspRate;activeDspCh=outCh;
            inputEnd=nxInEnd;outputEnd=nxOutEnd;rsFlushed=false;tailFlushed=false;drainDeadline=0L;drainTailUntilMs=0L;
            firstAudioSeen=false;skippedLeadFrames=0L;trailingSilentFrames=0L;rsState.reset();
            HiFiDsp.Config cNow=dspConfig;HiFiDsp.AdvParams aNow=advParams;
@@ -1740,7 +1773,8 @@ final class HiResPlayer implements AudioPlayer {
    }else{
     pending=decoded;floatLim=decLim;
    }
-   int rampTotal=Math.max(1,dspRate*6/1000),rampPos=0;
+   activeDspRate=dspRate;activeDspCh=outCh;
+   int rampTotal=startRampFrames(dspRate,6),rampPos=0;
    if(floatLim>0)rampPos=applyRamp(pending,floatLim/outCh,outCh,0,rampTotal);
 
    float[] scaleScratch=new float[outCh*2048];
